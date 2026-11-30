@@ -6,6 +6,7 @@
 #include <core/pack/clear.hpp>
 #include <core/pack/crypto.hpp>
 #include <core/pack/poly1305.hpp>
+#include <core/pack/poly1305_avx2.hpp>
 #include <platform/entropy.hpp>
 #include <monocypher.h>
 #include <algorithm>
@@ -43,7 +44,8 @@ return reinterpret_cast<const std::uint8_t*>(span.data());
 }
 // size bytes as whole Poly1305 blocks, the last one completed with zeros (RFC 8439 2.8's padding: the zeros are part of the MAC's
 // input, so that block keeps its 2^128 bit like every other).
-void mac_padded(detail::Poly1305& mac,const std::uint8_t* bytes,std::size_t size) noexcept
+template<class Mac>
+void mac_padded(Mac& mac,const std::uint8_t* bytes,std::size_t size) noexcept
 {
 const std::size_t whole=size&~std::size_t{15};
 mac.blocks(bytes,whole);
@@ -54,10 +56,12 @@ mac.blocks(last,16);
 }
 }
 // The RFC 8439 2.8 tag: Poly1305 over aad, zeros to a multiple of 16, cipher, zeros to a multiple of 16, then both lengths. That
-// input is whole blocks only, so it goes straight to the block function (poly1305.hpp), with no partial-block buffering.
-void aead_tag(std::uint8_t tag[16],const std::uint8_t poly_key[32],std::span<const std::byte> aad,const std::uint8_t* cipher,std::size_t size) noexcept
+// input is whole blocks only, so it goes straight to the block function (Mac: poly1305.hpp's or poly1305_avx2.hpp's), with no
+// partial-block buffering.
+template<class Mac>
+void aead_tag_with(std::uint8_t tag[16],const std::uint8_t poly_key[32],std::span<const std::byte> aad,const std::uint8_t* cipher,std::size_t size) noexcept
 {
-detail::Poly1305 mac(poly_key);
+Mac mac(poly_key);
 mac_padded(mac,bytes_of(aad),aad.size());
 mac_padded(mac,cipher,size);
 std::uint8_t lengths[16];
@@ -66,6 +70,16 @@ store64(lengths+8,size);
 mac.blocks(lengths,16);
 // finish wipes the state.
 mac.finish(tag);
+}
+void aead_tag(std::uint8_t tag[16],const std::uint8_t poly_key[32],std::span<const std::byte> aad,const std::uint8_t* cipher,std::size_t size) noexcept
+{
+#if defined(ZODIAC_CRYPTO_SIMD)
+if(detail::poly1305_dispatched_avx2()){
+aead_tag_with<detail::Poly1305Avx2>(tag,poly_key,aad,cipher,size);
+return;
+}
+#endif
+aead_tag_with<detail::Poly1305>(tag,poly_key,aad,cipher,size);
 }
 // out = in ^ keystream for the data bytes the lead batch covers (block 1 onwards of it).
 void xor_lead(std::uint8_t* out,const std::uint8_t* in,const std::uint8_t* lead,std::size_t size) noexcept
@@ -88,6 +102,27 @@ crypto_chacha20_ietf(out,in,size,key,nonce,counter);
 void poly1305_monocypher(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept
 {
 crypto_poly1305(tag,message,size,key);
+}
+
+bool poly1305_dispatched_avx2() noexcept
+{
+#if defined(ZODIAC_CRYPTO_SIMD)
+static const bool chosen=cpu_has_avx2();
+return chosen;
+#else
+return false;
+#endif
+}
+
+void poly1305(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept
+{
+#if defined(ZODIAC_CRYPTO_SIMD)
+if(poly1305_dispatched_avx2()){
+poly1305_avx2(tag,message,size,key);
+return;
+}
+#endif
+poly1305_donna(tag,message,size,key);
 }
 
 const Keystream& dispatched() noexcept

@@ -3,7 +3,8 @@
 # study (pack_read_random_seek and pack_read_sequential with chunks of 16, 64 and 256 KiB, 3 passes of one process per size from its own
 # copy, the order rotated per pass) and the cryptography (crypto_chunk, poly1305_chunk, kdf_open). With windows_limits and
 # linux_limits set (the gate's --limit values per system, space-separated, as ci.yml passes them) every job gates at its system's,
-# so the run counts false failures; without, the gate is report-only.
+# so the run counts false failures; without, the gate is report-only. With base=<ref>, that commit's bench_files runs against this
+# one's on each runner (alternating processes A B B A A B, each from its own copy): a same-runner A/B of the pack reads.
 # A last job merges every job's files into one artifact, bench-files-study. Trigger:
 #   gh workflow run bench-files-study.yml --ref <branch> [-f chunks=true] [-f windows_limits="pack_read_sequential=X pack_read_random_seek=Y"]
 #   [-f linux_limits="..."]
@@ -21,6 +22,9 @@ on:
       linux_limits:
         description: "check_bench.py --limit values for the Linux jobs, space-separated (empty: report-only)"
         default: ""
+      base:
+        description: "A ref or sha whose bench_files runs against this one, alternating processes on the same runner (empty: none)"
+        default: ""
 
 permissions:
   contents: read
@@ -30,6 +34,7 @@ env:
   CHUNKS: ${{ inputs.chunks || 'true' }}
   WINDOWS_LIMITS: ${{ inputs.windows_limits || '' }}
   LINUX_LIMITS: ${{ inputs.linux_limits || '' }}
+  BASE: ${{ inputs.base || '' }}
 
 jobs:
   study:
@@ -117,6 +122,49 @@ jobs:
           cp "$BENCH" "out/copies/crypto$ext"
           "out/copies/crypto$ext" --op crypto_chunk --op poly1305_chunk --op kdf_open --out out/chunks/crypto.json 2> out/chunks/crypto-stderr.txt || { cat out/chunks/crypto-stderr.txt; exit 2; }
           cat out/chunks/crypto-stderr.txt
+      # Same-runner A/B (base set): base's bench_files (A) against this one (B) in alternating processes A B B A A B, each from its own
+      # copy, both read operations; the analysis takes each side's median new_ns (the pack's ns per read).
+      - name: Check out the base
+        if: env.BASE != ''
+        run: |
+          git fetch origin "$BASE"
+          git worktree add base-src "$BASE"
+      # The base's presets find the toolchain in its own tree: a junction on Windows, a symbolic link on Linux.
+      - name: Link the toolchain into the base (Windows)
+        if: env.BASE != '' && runner.os == 'Windows'
+        shell: pwsh
+        run: New-Item -ItemType Junction -Path base-src/.tools -Target (Resolve-Path .tools) | Out-Null
+      - name: Link the toolchain into the base (Linux)
+        if: env.BASE != '' && runner.os == 'Linux'
+        run: ln -s "$PWD/.tools" base-src/.tools
+      - name: Build the base's bench_files
+        if: env.BASE != ''
+        run: |
+          # A path cmake reads on Windows too (D:/a/..., not Git Bash's /d/a/...).
+          root=$(pwd -W 2>/dev/null || pwd)
+          preset=linux-release
+          if [ "$RUNNER_OS" = Windows ]; then preset=windows-release; fi
+          deps="$root/.deps/$preset"
+          (cd base-src && "$root/.tools/cmake/bin/cmake" --preset "$preset" -B "$root/build/base" "-DFETCHCONTENT_BASE_DIR=$root/build/base/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src")
+          .tools/cmake/bin/cmake --build build/base --target bench_files
+          exe=build/base/tests/bench/bench_files
+          if [ "$RUNNER_OS" = Windows ]; then exe="$exe.exe"; fi
+          echo "BASE_BENCH=$exe" >> "$GITHUB_ENV"
+      - name: A/B against the base
+        if: env.BASE != ''
+        run: |
+          mkdir -p out/ab out/copies
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=".exe"; fi
+          n=0
+          for side in a b b a a b; do
+            n=$((n+1))
+            src="$BENCH"
+            if [ "$side" = a ]; then src="$BASE_BENCH"; fi
+            cp "$src" "out/copies/ab-$n$ext"
+            "out/copies/ab-$n$ext" --op pack_read_sequential --op pack_read_random_seek --out "out/ab/$side-$n.json" 2> "out/ab/$side-$n-stderr.txt" || { cat "out/ab/$side-$n-stderr.txt"; exit 2; }
+            grep "pack_read" "out/ab/$side-$n-stderr.txt"
+          done
       - name: Name the files after the job
         if: always()
         env:

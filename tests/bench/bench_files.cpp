@@ -9,9 +9,10 @@
 //   candidate, each a timed window of the same reps (calibrated once so the reference's window takes at least 2 ms), so a drift of
 //   the machine's speed during a round weighs on both sides alike. Per candidate: ratio is the median over rounds of
 //   (B + B) / (A + A), its 10th and 90th percentiles, and the median nanoseconds of one seal plus open of each side.
-// - poly1305_chunk: Poly1305 over 64 KiB, crypto::detail::poly1305 (poly1305-donna-64, the AEAD's) against Monocypher's
-//   crypto::detail::poly1305_monocypher (reference), first checked to give the same tag (exit 3 otherwise), then timed as crypto_chunk is
-//   (A B B A rounds of equal reps, the reference's window at least 2 ms). It tells how much of a chunk's time Poly1305 is.
+// - poly1305_chunk: Poly1305 over 64 KiB, crypto::detail::poly1305_donna (poly1305-donna-64) and, on a CPU that runs it,
+//   crypto::detail::poly1305_avx2 (HACL*'s) against Monocypher's crypto::detail::poly1305_monocypher (reference), each first
+//   checked to give the same tag (exit 3 otherwise), then timed as crypto_chunk is (A B B A rounds of equal reps, the reference's
+//   window at least 2 ms). It tells how much of a chunk's time Poly1305 is; "dispatched" names the one the AEAD uses.
 // - kdf_open: crypto::derive_password_key with the defaults (kDefaultKdfKib, kDefaultKdfPasses), one untimed run then 11 timed ones:
 //   the median, lowest and highest milliseconds. Task 13 records it against the spec's "well under 100 ms" (here at most 50 ms).
 // - The read operations (gated): a 32 MiB file of seeded random bytes on disk, in a folder mounted read only at "disk" (a
@@ -31,7 +32,8 @@
 //   when given; stderr gets a readable summary.
 //   {"op":"crypto_chunk","bytes":65536,"rounds":n,"reps":n,"reference_ns":n,"dispatched":name,
 //    "candidates":[{"name":name,"ns":n,"ratio":r,"ratio_p10":r,"ratio_p90":r}...]}
-//   {"op":"poly1305_chunk","bytes":65536,"rounds":n,"reps":n,"reference_ns":n,"candidates":[{"name":"donna64",...}]}
+//   {"op":"poly1305_chunk","bytes":65536,"rounds":n,"reps":n,"reference_ns":n,"dispatched":"avx2"|"donna64",
+//    "candidates":[{"name":"donna64",...},{"name":"avx2",...}]}
 //   {"op":"kdf_open","kib":n,"passes":n,"runs":11,"ms":m,"min_ms":m,"max_ms":m}
 //   {"op":"pack_read_sequential","new_ns":n,"addon_ns":n,"ratio":r,"ratio_p10":r,"ratio_p90":r,"calibrate":"time","window_ms":w,
 //    "pack_reps":n,"disk_reps":n,"rounds":n,"chunk_log2":c,"file_bytes":33554432,"read_bytes":65536,"reads":512}
@@ -299,36 +301,53 @@ const auto* message=reinterpret_cast<const std::uint8_t*>(chunk.plain.data());
 std::uint8_t key[32];
 std::memcpy(key,chunk.key.data(),32);
 MacFunction* const reference_mac=&crypto::detail::poly1305_monocypher;
-MacFunction* const donna_mac=&crypto::detail::poly1305;
+struct Candidate{
+const char* name;
+MacFunction* run;
+};
+std::vector<Candidate> candidates{{"donna64",&crypto::detail::poly1305_donna}};
+#if defined(ZODIAC_CRYPTO_SIMD)
+if(crypto::detail::cpu_has_avx2())candidates.push_back({"avx2",&crypto::detail::poly1305_avx2});
+#endif
 std::uint8_t expected[16];
-std::uint8_t tag[16];
 reference_mac(expected,message,kChunk,key);
-donna_mac(tag,message,kChunk,key);
-if(std::memcmp(expected,tag,16)!=0)fail(3,"poly1305_chunk: donna64 disagrees with the reference");
+for(const Candidate& candidate:candidates){
+std::uint8_t tag[16];
+candidate.run(tag,message,kChunk,key);
+if(std::memcmp(expected,tag,16)!=0)fail(3,std::string("poly1305_chunk: ")+candidate.name+" disagrees with the reference");
+}
 unsigned sink=0;
 int reps=1;
 while(time_mac(reference_mac,message,key,reps,sink)<2'000'000&&reps<(1<<20))reps*=2;
-std::vector<double> ratios;
-std::vector<double> donna_ns;
+std::vector<std::vector<double>> ratios(candidates.size());
+std::vector<std::vector<double>> candidate_ns(candidates.size());
 std::vector<double> reference_ns;
 for(int round=0;round<rounds;++round){
+for(std::size_t c=0;c<candidates.size();++c){
 const std::int64_t a1=time_mac(reference_mac,message,key,reps,sink);
-const std::int64_t b1=time_mac(donna_mac,message,key,reps,sink);
-const std::int64_t b2=time_mac(donna_mac,message,key,reps,sink);
+const std::int64_t b1=time_mac(candidates[c].run,message,key,reps,sink);
+const std::int64_t b2=time_mac(candidates[c].run,message,key,reps,sink);
 const std::int64_t a2=time_mac(reference_mac,message,key,reps,sink);
-ratios.push_back(static_cast<double>(b1+b2)/static_cast<double>(a1+a2));
-donna_ns.push_back(static_cast<double>(b1+b2)/(2.0*reps));
+ratios[c].push_back(static_cast<double>(b1+b2)/static_cast<double>(a1+a2));
+candidate_ns[c].push_back(static_cast<double>(b1+b2)/(2.0*reps));
 reference_ns.push_back(static_cast<double>(a1+a2)/(2.0*reps));
 }
+}
 const double reference=quantile(reference_ns,0.5);
-const double ns=quantile(donna_ns,0.5);
-const double ratio=quantile(ratios,0.5);
-const double p10=quantile(ratios,0.1);
-const double p90=quantile(ratios,0.9);
-std::fprintf(stderr,"bench_files: poly1305_chunk: one 64 KiB Poly1305, %d rounds of A B B A, %d reps per window; reference (Monocypher) %.0f ns (%.0f MB/s), donna64 %.0f ns (%.0f MB/s), paired ratio %.4f (p10 %.4f, p90 %.4f)\n",rounds,reps,reference,kChunk/reference*1000.0,ns,kChunk/ns*1000.0,ratio,p10,p90);
+std::fprintf(stderr,"bench_files: poly1305_chunk: one 64 KiB Poly1305, %d rounds of A B B A, %d reps per window; reference (Monocypher) %.0f ns (%.0f MB/s); the AEAD uses %s\n",rounds,reps,reference,kChunk/reference*1000.0,crypto::detail::poly1305_dispatched_avx2()?"avx2":"donna64");
+std::string line="{\"op\":\"poly1305_chunk\",\"bytes\":"+std::to_string(kChunk)+",\"rounds\":"+std::to_string(rounds)+",\"reps\":"+std::to_string(reps)+",\"reference_ns\":"+number(reference,0)+",\"dispatched\":\""+(crypto::detail::poly1305_dispatched_avx2()?"avx2":"donna64")+"\",\"candidates\":[";
+for(std::size_t c=0;c<candidates.size();++c){
+const double ns=quantile(candidate_ns[c],0.5);
+const double ratio=quantile(ratios[c],0.5);
+const double p10=quantile(ratios[c],0.1);
+const double p90=quantile(ratios[c],0.9);
+std::fprintf(stderr,"bench_files: poly1305_chunk: %s %.0f ns (%.0f MB/s), paired ratio to the reference %.4f (p10 %.4f, p90 %.4f)\n",candidates[c].name,ns,kChunk/ns*1000.0,ratio,p10,p90);
+if(c!=0)line+=",";
+line+="{\"name\":\""+std::string(candidates[c].name)+"\",\"ns\":"+number(ns,0)+",\"ratio\":"+number(ratio,4)+",\"ratio_p10\":"+number(p10,4)+",\"ratio_p90\":"+number(p90,4)+"}";
+}
 crypto::wipe(key,sizeof key);
 if(sink==0xFFFFFFFFu)std::fprintf(stderr,"bench_files: sink %u\n",sink);
-return "{\"op\":\"poly1305_chunk\",\"bytes\":"+std::to_string(kChunk)+",\"rounds\":"+std::to_string(rounds)+",\"reps\":"+std::to_string(reps)+",\"reference_ns\":"+number(reference,0)+",\"candidates\":[{\"name\":\"donna64\",\"ns\":"+number(ns,0)+",\"ratio\":"+number(ratio,4)+",\"ratio_p10\":"+number(p10,4)+",\"ratio_p90\":"+number(p90,4)+"}]}";
+return line+"]}";
 }
 
 // ---- kdf_open ----

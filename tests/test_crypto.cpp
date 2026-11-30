@@ -5,12 +5,15 @@
 // - with the vectorized ChaCha20 compiled in, its keystream and seal against Monocypher's on 64 random buffers of a fixed
 //   seed, at every length from 0 to 1024 and at 65536, from counters 0, 1 and 0xFFFFFFFE;
 // - Poly1305 after poly1305-donna-64 (poly1305.hpp) against the RFC 8439 vectors and against Monocypher's on random inputs of every
-//   length from 0 to 1024 and 65536 and on extreme keys and messages, in one call and block by block;
+//   length from 0 to 1024 and 65536 and on extreme keys and messages, in one call and block by block; HACL*'s AVX2 Poly1305
+//   (poly1305_avx2.hpp, on a CPU that runs it) against donna-64 and Monocypher at every length from 0 to 4096 and 65536, in one
+//   call and in random pieces; the RFC 8439 vectors on every path; seal's tag (the dispatched path) against Monocypher's Poly1305;
 // - Argon2id through derive_password_key against single-lane vectors of Monocypher 4.0.2's test suite (generated from
 //   libsodium), its determinism, its salt dependence and its limits; BLAKE2b-256 and the file key against Python's hashlib.
 #include <core/library/random.hpp>
 #include <core/pack/crypto.hpp>
 #include <core/pack/poly1305.hpp>
+#include <core/pack/poly1305_avx2.hpp>
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <array>
@@ -203,19 +206,109 @@ CHECK(out==(*v)["polykey"]);
 }
 }
 
-TEST_CASE("Poly1305 gives the RFC 8439 vectors")
+using MacFunction=void(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept;
+struct MacPath{
+const char* name;
+MacFunction* run;
+};
+// Every Poly1305 path compiled in that this CPU runs, the dispatched one and Monocypher's.
+std::vector<MacPath> mac_paths()
 {
+std::vector<MacPath> paths{{"donna64",&crypto::detail::poly1305_donna},{"dispatched",&crypto::detail::poly1305},{"monocypher",&crypto::detail::poly1305_monocypher}};
+#if defined(ZODIAC_CRYPTO_SIMD)
+if(crypto::detail::cpu_has_avx2())paths.push_back({"avx2",&crypto::detail::poly1305_avx2});
+#endif
+return paths;
+}
+
+TEST_CASE("Poly1305 gives the RFC 8439 vectors on every path")
+{
+for(const MacPath& path:mac_paths()){
+INFO(path.name);
 for(const Vector* v:vectors_of("poly1305")){
 INFO(v->name);
 const Bytes& message=(*v)["message"];
 std::uint8_t tag[16];
-crypto::detail::poly1305(tag,message.data(),message.size(),(*v)["key"].data());
+path.run(tag,message.data(),message.size(),(*v)["key"].data());
 CHECK(Bytes(tag,tag+16)==(*v)["tag"]);
+}
+}
+#if defined(ZODIAC_CRYPTO_SIMD)
+// The AEAD's Poly1305 is the AVX2 one exactly where its keystream is.
+CHECK(crypto::detail::poly1305_dispatched_avx2()==crypto::detail::cpu_has_avx2());
+#else
+CHECK_FALSE(crypto::detail::poly1305_dispatched_avx2());
+#endif
+}
+
+#if defined(ZODIAC_CRYPTO_SIMD)
+TEST_CASE("the AVX2 Poly1305 gives donna-64's and Monocypher's tags at every length to 4096 and 65536, in one call or split")
+{
+if(!crypto::detail::cpu_has_avx2()){
+MESSAGE("this CPU has no AVX2: the AVX2 Poly1305 is not run here");
+return;
+}
+zodiac::Xoshiro256 random;
+random.seed(0xA7A2u);
+const auto fill=[&](std::uint8_t* bytes,std::size_t size){
+for(std::size_t i=0;i<size;++i)bytes[i]=static_cast<std::uint8_t>(random.next()>>56);
+};
+Bytes data(65536);
+std::size_t compared=0;
+const auto agree=[&](const Bytes& message,const std::uint8_t key[32]){
+std::uint8_t donna[16];
+crypto::detail::poly1305_donna(donna,message.data(),message.size(),key);
 std::uint8_t monocypher[16];
-crypto::detail::poly1305_monocypher(monocypher,message.data(),message.size(),(*v)["key"].data());
-CHECK(Bytes(monocypher,monocypher+16)==(*v)["tag"]);
+crypto::detail::poly1305_monocypher(monocypher,message.data(),message.size(),key);
+REQUIRE(Bytes(donna,donna+16)==Bytes(monocypher,monocypher+16));
+std::uint8_t tag[16];
+crypto::detail::poly1305_avx2(tag,message.data(),message.size(),key);
+CHECK(Bytes(tag,tag+16)==Bytes(donna,donna+16));
+// Split: whole blocks in random pieces (16 bytes to 4 KiB, so the 4-way loop starts and stops anywhere), then the partial end.
+crypto::detail::Poly1305Avx2 mac(key);
+const std::size_t whole=message.size()&~std::size_t{15};
+for(std::size_t at=0;at<whole;){
+const std::size_t piece=std::min<std::size_t>(whole-at,16*(1+random.next()%256));
+mac.blocks(message.data()+at,piece);
+at+=piece;
+}
+if(message.size()!=whole)mac.last_partial(message.data()+whole,message.size()-whole);
+std::uint8_t pieces[16];
+mac.finish(pieces);
+CHECK(Bytes(pieces,pieces+16)==Bytes(donna,donna+16));
+++compared;
+};
+for(std::size_t length=0;length<=4096;++length){
+INFO("length "<<length);
+std::uint8_t key[32];
+fill(key,sizeof key);
+fill(data.data(),length);
+agree(Bytes(data.begin(),data.begin()+static_cast<std::ptrdiff_t>(length)),key);
+}
+for(int sample=0;sample<16;++sample){
+INFO("65536, sample "<<sample);
+std::uint8_t key[32];
+fill(key,sizeof key);
+fill(data.data(),data.size());
+agree(data,key);
+}
+// The extreme keys and messages of the donna-64 test: the limbs and the final reduction at their edges.
+std::uint8_t widest[32];
+std::fill(widest,widest+32,std::uint8_t{0xFF});
+std::uint8_t zero_key[32]{};
+std::uint8_t unit[32]{};
+unit[0]=1;
+std::fill(unit+16,unit+32,std::uint8_t{0xFF});
+for(const std::uint8_t* key:{static_cast<const std::uint8_t*>(widest),static_cast<const std::uint8_t*>(zero_key),static_cast<const std::uint8_t*>(unit)}){
+for(const std::size_t length:{std::size_t{0},std::size_t{15},std::size_t{16},std::size_t{63},std::size_t{64},std::size_t{65},std::size_t{127},std::size_t{128},std::size_t{1023},std::size_t{65536}}){
+INFO("extreme key "<<static_cast<int>(key[0])<<", length "<<length);
+agree(Bytes(length,0xFF),key);
+agree(Bytes(length,0x00),key);
 }
 }
+CHECK(compared==4097+16+60);
+}
+#endif
 
 TEST_CASE("seal's tag is Monocypher's Poly1305 over RFC 8439 2.8's padded input on random lengths")
 {
@@ -269,7 +362,7 @@ const auto agree=[](const Bytes& message,const std::uint8_t key[32]){
 std::uint8_t expected[16];
 crypto::detail::poly1305_monocypher(expected,message.data(),message.size(),key);
 std::uint8_t tag[16];
-crypto::detail::poly1305(tag,message.data(),message.size(),key);
+crypto::detail::poly1305_donna(tag,message.data(),message.size(),key);
 CHECK(Bytes(tag,tag+16)==Bytes(expected,expected+16));
 // The same message given to the class one block at a time, then its partial end.
 crypto::detail::Poly1305 mac(key);

@@ -46,9 +46,11 @@
 // - dispatched() is the one seal and open use, chosen once: AVX2 when the CPU has it, else SSE2, else the reference.
 // - seal_with and open_with are seal and open on a given keystream (bench_files measures the reference against the
 //   dispatched one with them).
-// - poly1305 is the Poly1305 seal and open use, after poly1305-donna-64 (poly1305.hpp; Task 13 measured it against Monocypher's in
-//   bench_files' poly1305_chunk); poly1305_monocypher is Monocypher's crypto_poly1305, kept as test_crypto's cross-check on random
-//   inputs and bench_files' reference.
+// - Poly1305: poly1305_donna is poly1305.cpp's, after poly1305-donna-64; with ZODIAC_CRYPTO_SIMD, poly1305_avx2 is HACL*'s 4-way
+//   AVX2 one (poly1305_avx2.hpp; CPUs with AVX2 only). poly1305_dispatched_avx2() tells which seal and open use, chosen once with
+//   the keystream's test (cpu_has_avx2: AVX2 and the operating system saving the YMM registers), donna-64 otherwise; poly1305 is
+//   that one over a whole message. poly1305_monocypher is Monocypher's crypto_poly1305, kept as test_crypto's cross-check and
+//   bench_files' reference.
 #pragma once
 #include <array>
 #include <cstddef>
@@ -99,7 +101,8 @@ KeystreamFunction chacha20_reference;
 #if defined(ZODIAC_CRYPTO_SIMD)
 KeystreamFunction chacha20_sse2;
 KeystreamFunction chacha20_avx2;
-// Whether this CPU runs chacha20_avx2.
+// Whether this CPU and its operating system run AVX2 (CPUID's AVX2, AVX and OSXSAVE, and XCR0's XMM and YMM state): chacha20_avx2
+// and poly1305_avx2.
 bool cpu_has_avx2() noexcept;
 #endif
 struct Keystream {
@@ -117,6 +120,11 @@ const Keystream& dispatched() noexcept;
 void seal_with(const Keystream& stream,const Key& key,const Nonce& nonce,std::span<const std::byte> aad,std::span<const std::byte> plain,std::span<std::byte> cipher,Tag& tag) noexcept;
 [[nodiscard]] bool open_with(const Keystream& stream,const Key& key,const Nonce& nonce,std::span<const std::byte> aad,std::span<const std::byte> cipher,const Tag& tag,std::span<std::byte> plain) noexcept;
 void poly1305(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept;
+void poly1305_donna(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept;
+#if defined(ZODIAC_CRYPTO_SIMD)
+void poly1305_avx2(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept;
+#endif
+bool poly1305_dispatched_avx2() noexcept;
 void poly1305_monocypher(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept;
 }
 }

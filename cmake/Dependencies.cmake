@@ -33,6 +33,17 @@ URL https://monocypher.org/download/monocypher-4.0.2.tar.gz https://github.com/L
 URL_HASH SHA256=38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c
 DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
+# HACL* packages (Cryspen's distribution of HACL*, the formally verified crypto of INRIA, CMU and Microsoft; MIT, or Apache-2.0;
+# THIRD_PARTY_LICENSES), pinned to commit 05c3d8fb321ed65e3db3a6a8b853019e86fb40a2 of github.com/cryspen/hacl-packages: only its
+# 4-way AVX2 Poly1305 (src/Hacl_MAC_Poly1305_Simd256.c with the headers of include/ and karamel/include/) is compiled, through
+# src/core/pack/poly1305_avx2.c, on x86-64. The SHA256 is of the GitHub archive of that commit, downloaded twice (the archive URL
+# and codeload's) with the same hash, and the C file in it is byte for byte the one the GitHub API serves at that commit.
+FetchContent_Declare(hacl_packages
+URL https://codeload.github.com/cryspen/hacl-packages/tar.gz/05c3d8fb321ed65e3db3a6a8b853019e86fb40a2
+URL_HASH SHA256=30d09554dad2adcbd250c58cc369a1a369ef1c60ca8524b4afe4ebee1ca53e7f
+DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+SOURCE_SUBDIR zodiac-no-cmake-here
+)
 set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
 set(DOCTEST_WITH_MAIN_IN_STATIC_LIB ON CACHE BOOL "" FORCE)
 set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
@@ -43,6 +54,10 @@ unset(CMAKE_POLICY_VERSION_MINIMUM)
 # The tarball has no CMakeLists.txt, so this only downloads and extracts it.
 FetchContent_MakeAvailable(monocypher)
 set(ZODIAC_MONOCYPHER_DIR "${monocypher_SOURCE_DIR}/src")
+# hacl-packages has a CMakeLists of its own, which builds all of HACL*: SOURCE_SUBDIR names a folder it does not have, so this only
+# downloads and extracts it.
+FetchContent_MakeAvailable(hacl_packages)
+set(ZODIAC_HACL_DIR "${hacl_packages_SOURCE_DIR}")
 FetchContent_GetProperties(angelscript_sdk)
 if(NOT angelscript_sdk_POPULATED)
 FetchContent_MakeAvailable(angelscript_sdk)

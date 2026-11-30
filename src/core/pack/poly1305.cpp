@@ -1,8 +1,9 @@
 // Poly1305 after poly1305-donna-64 (contract in poly1305.hpp): donna's 44/44/42-bit limbs and arithmetic, its loads and stores as
-// little-endian 64-bit words.
+// little-endian 64-bit words. Also the C++ side of HACL*'s AVX2 Poly1305 (poly1305_avx2.hpp), which only calls poly1305_avx2.c.
 #include <core/pack/clear.hpp>
 #include <core/pack/crypto.hpp>
 #include <core/pack/poly1305.hpp>
+#include <core/pack/poly1305_avx2.hpp>
 #include <bit>
 #include <cstring>
 
@@ -157,7 +158,7 @@ store64(tag+8,(h1>>20)|(h2<<24));
 clear(this,sizeof *this);
 }
 
-void poly1305(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept
+void poly1305_donna(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept
 {
 Poly1305 mac(key);
 const std::size_t whole=size&~std::size_t{15};
@@ -165,4 +166,51 @@ mac.blocks(message,whole);
 if(size!=whole)mac.last_partial(message+whole,size-whole);
 mac.finish(tag);
 }
+
+#if defined(ZODIAC_CRYPTO_SIMD)
+Poly1305Avx2::Poly1305Avx2(const std::uint8_t key[32]) noexcept
+{
+std::memcpy(key_,key,32);
+zodiac_poly1305_avx2_init(context_,key_);
+}
+
+Poly1305Avx2::~Poly1305Avx2()
+{
+clear(context_,sizeof context_);
+clear(key_,sizeof key_);
+}
+
+void Poly1305Avx2::blocks(const std::uint8_t* message,std::size_t bytes) noexcept
+{
+// HACL*'s update takes a 32-bit length: pieces of 1 GiB, a multiple of its 64-byte step.
+constexpr std::size_t kPiece=std::size_t{1}<<30;
+while(bytes>kPiece){
+zodiac_poly1305_avx2_update(context_,message,static_cast<std::uint32_t>(kPiece));
+message+=kPiece;
+bytes-=kPiece;
+}
+if(bytes!=0)zodiac_poly1305_avx2_update(context_,message,static_cast<std::uint32_t>(bytes));
+}
+
+void Poly1305Avx2::last_partial(const std::uint8_t* message,std::size_t bytes) noexcept
+{
+zodiac_poly1305_avx2_update(context_,message,static_cast<std::uint32_t>(bytes));
+}
+
+void Poly1305Avx2::finish(std::uint8_t tag[16]) noexcept
+{
+zodiac_poly1305_avx2_finish(tag,key_,context_);
+clear(context_,sizeof context_);
+clear(key_,sizeof key_);
+}
+
+void poly1305_avx2(std::uint8_t tag[16],const std::uint8_t* message,std::size_t size,const std::uint8_t key[32]) noexcept
+{
+Poly1305Avx2 mac(key);
+const std::size_t whole=size&~std::size_t{15};
+mac.blocks(message,whole);
+if(size!=whole)mac.last_partial(message+whole,size-whole);
+mac.finish(tag);
+}
+#endif
 }

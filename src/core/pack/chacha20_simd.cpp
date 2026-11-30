@@ -14,6 +14,7 @@
 #include <core/pack/clear.hpp>
 #include <core/pack/crypto.hpp>
 #include <monocypher.h>
+#include <cpuid.h>
 #include <immintrin.h>
 #include <cstring>
 
@@ -287,9 +288,20 @@ else if(size!=0)tail128(out,in,size,key,state);
 clear(&state,sizeof state);
 }
 
+// AVX2 needs the CPU's instructions and the operating system saving the YMM registers on a switch: CPUID leaf 1 ECX bit 27 (OSXSAVE)
+// and bit 28 (AVX), XCR0 bits 1 and 2 (XMM and YMM state, read by XGETBV), and leaf 7 EBX bit 5 (AVX2). The ChaCha20 and the
+// Poly1305 dispatches (crypto.cpp) both ask this once.
 bool cpu_has_avx2() noexcept
 {
-__builtin_cpu_init();
-return __builtin_cpu_supports("avx2");
+unsigned a=0,b=0,c=0,d=0;
+if(!__get_cpuid(1,&a,&b,&c,&d))return false;
+constexpr unsigned osxsave=1u<<27;
+constexpr unsigned avx=1u<<28;
+if((c&(osxsave|avx))!=(osxsave|avx))return false;
+unsigned xcr0_low=0,xcr0_high=0;
+asm volatile("xgetbv":"=a"(xcr0_low),"=d"(xcr0_high):"c"(0));
+if((xcr0_low&6u)!=6u)return false;
+if(!__get_cpuid_count(7,0,&a,&b,&c,&d))return false;
+return (b&(1u<<5))!=0;
 }
 }

@@ -23,6 +23,11 @@ set(ZODIAC_CRYPTO_SIMD OFF)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
 set(ZODIAC_CRYPTO_SIMD ON)
 list(APPEND ZODIAC_CORE_SOURCES pack/chacha20_simd.cpp)
+# HACL*'s 4-way AVX2 Poly1305 (pack/poly1305_avx2.c includes its source; cmake/Dependencies.cmake pins it), compiled for AVX2 (only
+# this file) and run only where cpu_has_avx2 says so. Its headers stay private to this file; the generated C compiles without
+# Zodiac's warnings.
+list(APPEND ZODIAC_CORE_SOURCES pack/poly1305_avx2.c pack/poly1305_avx2.hpp)
+set_source_files_properties(pack/poly1305_avx2.c PROPERTIES COMPILE_OPTIONS "-mavx;-mavx2;-w" INCLUDE_DIRECTORIES "${ZODIAC_HACL_DIR}/src;${ZODIAC_HACL_DIR}/include;${ZODIAC_HACL_DIR}/karamel/include;${ZODIAC_HACL_DIR}/karamel/krmllib/dist/minimal")
 endif()
 # zodiac_core is the dev configuration (zodiac.exe); zodiac_core_release is the configuration linked into release executables (lib/release in the kit).
 # Both come from the same sources; the release one adds the static module record walk and ZODIAC_RELEASE=1, which plan 4's dev-only checks key on.
