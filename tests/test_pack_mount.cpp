@@ -1607,28 +1607,33 @@ CHECK(after);
 MESSAGE("one-moment lookup fallback checked ("<<c.calls<<" changes)");
 }
 
-// Removes the writable pack's file "levels" on the first call only: the first attempt of a lookup below it met a file where a folder
-// should be, every later one meets nothing.
+// On the first call only: removes the host file levels (the root folder's, under both packs) and changes the writable pack (a file
+// added and removed), so the lookup's attempt that met the file is dropped and every later one meets nothing there.
 struct RemoveOnce{
+fs::path host_file;
 pack::PackStorage* storage=nullptr;
 int calls=0;
 };
 void remove_once(void* context)
 {
 RemoveOnce& r=*static_cast<RemoveOnce*>(context);
-if(r.calls++==0)CHECK(r.storage->remove("levels"));
+if(r.calls++!=0)return;
+std::error_code error;
+CHECK(fs::remove(r.host_file,error));
+CHECK(r.storage->add("other.txt",span_of("x"),0));
+CHECK(r.storage->remove("other.txt"));
 }
 
 TEST_CASE("a dropped attempt leaves nothing in the answer: a file met only before the retry is not_found, not not_a_directory")
 {
 Layered l;
-// A file named levels in the writable pack, over the shipped pack's folder levels/: a lookup of levels/x meets a file where a
-// folder should be (not_a_directory), and the shipped pack has no levels/x.
-REQUIRE(l.writable->add("levels",span_of("a file"),0));
+// A host file named levels in the root folder (the oldest mount), under the packs: a lookup of levels/x asks both packs (neither
+// has it) and meets the folder's file where a folder should be (not_a_directory).
+put_bytes(l.m.root()/"levels","a file");
 const auto met=l.m.vfs.list("levels/x",ListKind::files);
 REQUIRE_FALSE(met);
 REQUIRE(met.error().code==FileError::not_a_directory);
-RemoveOnce r{l.writable.get(),0};
+RemoveOnce r{l.m.root()/"levels",l.writable.get(),0};
 zodiac::vfs::testing::set_decide_hook(&remove_once,&r);
 const auto listed=l.m.vfs.list("levels/x",ListKind::files);
 zodiac::vfs::testing::set_decide_hook(nullptr,nullptr);
