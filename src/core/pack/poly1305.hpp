@@ -11,9 +11,10 @@
 // - The limbs are donna-64's: h and r in three limbs of 44, 44 and 42 bits, 64 x 64 -> 128-bit products (unsigned __int128,
 //   which clang has on every 64-bit target Zodiac builds for). The block function, the final carry, the h - p selection (constant
 //   time) and the addition of s are donna's arithmetic unchanged; the class around them is Zodiac's.
-// - Why (Task 13's Poly1305 ruling, bench-files-study 46020098583): Monocypher's Poly1305 was 39-61 % of a pack's sequential
-//   64 KiB read (median 52 % on Windows, 54 % on Linux), over the 10 % bar; this one takes a median 0.904 of its time on Windows and
-//   0.859 on Linux (0.82-0.93 on most runners, 1.035-1.037 on the EPYC 9V45 under Windows).
+// - Role: the fallback of the AEAD's Poly1305 where AVX2 is missing (HACL*'s AVX2 one, poly1305_avx2.hpp, is used elsewhere). Task
+//   13 adopted it because Monocypher's Poly1305 was over 10 % of a sequential pack read. On the final dataset (bench-files-study
+//   46396731987, 8 Windows and 8 Linux runners, poly1305_chunk over 64 KiB) it takes a median 0.790 of Monocypher's time on
+//   Windows and 0.936 on Linux.
 // - Secrets: finish wipes r, s and h. Registers and compiler spills inside blocks cannot be wiped portably (crypto.hpp's note).
 #pragma once
 #include <cstddef>

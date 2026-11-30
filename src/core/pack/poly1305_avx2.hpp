@@ -9,6 +9,10 @@
 // - HACL*'s state is 25 vectors of 256 bits (800 bytes) in the object; finish and the destructor wipe it and the copy of the key
 //   (clear.hpp). Registers and spills inside HACL*'s code cannot be wiped portably (crypto.hpp's note).
 // - Constant time: HACL*'s code is verified free of branches and memory accesses that depend on secrets.
+// - Kept by measurement (Task 13 follow-up, bench-files-study 46396731987, 8 Windows and 8 Linux runners): a 64 KiB Poly1305 takes
+//   0.234-0.282 of Monocypher's time (0.30 of donna-64's), and in a same-runner A/B against donna-64 (commit 97b2a53) a sequential
+//   pack read takes a median 0.658 of its time on Windows and 0.659 on Linux, random seeks 0.684 and 0.661 (the bar: 10 % faster on
+//   both). Poly1305 is then 18-24 % of a sequential read.
 #pragma once
 #include <cstddef>
 #include <cstdint>

@@ -1565,7 +1565,9 @@ if(c.restore)CHECK(c.storage->remove(name,true));
 TEST_CASE("a lookup whose packs change under every optimistic attempt decides on held changes, one moment's answer")
 {
 Layered l;
-// Every shipped file hidden by a marker in the writable pack: the folder is not shown anywhere.
+// Every shipped file hidden by a marker in the writable pack: the folder is not shown anywhere. A file there first, so the delete
+// finds the folder in the writable pack (the shipped one's is read-only).
+REQUIRE(l.m.vfs.write_file("levels/old1.txt",span_of("mine")));
 REQUIRE(l.m.vfs.delete_directory("levels",true));
 REQUIRE(l.m.vfs.stat("levels").error().code==FileError::not_found);
 Churn c;
