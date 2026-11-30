@@ -309,9 +309,12 @@ jobs:
           set -o pipefail
           deps="$PWD/.deps/linux-debug"
           .tools/cmake/bin/cmake --preset linux-debug -B build/hooks -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src"
-          .tools/cmake/bin/cmake --build build/hooks --target test_pack test_elevation zodiac_core_release
+          .tools/cmake/bin/cmake --build build/hooks --target test_pack test_pack_mount test_elevation zodiac_core_release
           build/hooks/tests/test_pack "--test-case=no file key and nonce pair is ever sealed twice" | tee pack-hooks.txt
           grep -q "pack seal log checked" pack-hooks.txt || { echo "::error::the pack nonce test did not run"; exit 1; }
+          # The Vfs's one-moment lookups: a hook changes the packs under every optimistic attempt, so the held fallback decides.
+          build/hooks/tests/test_pack_mount "--test-case=a lookup whose packs change under every optimistic attempt*" -s | tee lookup-hooks.txt
+          grep -q "one-moment lookup fallback checked" lookup-hooks.txt || { echo "::error::the lookup fallback test did not run"; exit 1; }
           # restart_as_admin's guard, started, declined and failed paths, which an elevated runner never takes (test_hook_elevation).
           build/hooks/tests/test_elevation "--test-case=*through the elevation hook*" -s | tee elevation-hooks.txt
           grep -q "elevation hook paths checked" elevation-hooks.txt || { echo "::error::the elevation hook tests did not run"; exit 1; }

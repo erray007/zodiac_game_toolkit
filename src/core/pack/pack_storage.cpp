@@ -297,6 +297,23 @@ return static_cast<std::int64_t>(wanted);
 }
 }
 
+// One published change of what lookups read (pack_storage.hpp, Threads): the changes mutex, then the shared mutex, both
+// exclusively; the change count rises in the destructor's body, before the members release the two (in reverse order).
+class PackStorage::Publish{
+public:
+explicit Publish(const PackStorage& storage):storage_(storage),changes_(storage.changes_mutex_),lookups_(storage.mutex_){}
+~Publish()
+{
+storage_.changes_.fetch_add(1,std::memory_order_release);
+}
+Publish(const Publish&)=delete;
+Publish& operator=(const Publish&)=delete;
+private:
+const PackStorage& storage_;
+std::unique_lock<std::shared_mutex> changes_;
+std::unique_lock<std::shared_mutex> lookups_;
+};
+
 std::expected<std::shared_ptr<PackStorage>,PackError> PackStorage::open(const std::filesystem::path& host,KeySource key,bool create,const PackOptions& options,std::optional<PackLocation> window)
 {
 struct Wipe{
@@ -882,7 +899,7 @@ const bool fresh=static_cast<bool>(node);
 // The entry replaced, freed after the shared mutex is released.
 Entry previous;
 {
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 // A set's insert and extract of a node allocate nothing.
 if(marker_node)markers_.insert(std::move(marker_node));
 else if(was_marker&&!marker)dropped_marker=markers_.extract(existing->first);
@@ -984,7 +1001,7 @@ dropped.reserve(folder_depth(fold.view()));
 // Freed after the shared mutex is released.
 EntryNode removed;
 {
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 wasted_+=found->second.stored;
 --files_;
 uncount_locked(found->first,false,dropped);
@@ -1101,7 +1118,7 @@ if(found==entries_.end()||found->second.record.deleted)return std::unexpected(vf
 if(to_fold==from_fold){
 // Another spelling of the same name.
 {
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 found->second.record.name.swap(name);
 }
 dirty_=true;
@@ -1117,7 +1134,7 @@ EntryNode moved;
 EntryNode replaced;
 MarkerNode dropped_marker;
 {
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 if(const auto old=entries_.find(to_fold);old!=entries_.end()&&old->second.record.deleted)dropped_marker=markers_.extract(to_fold);
 // The reserve is all that can throw (growing the bucket array, rarely), and it comes before any change. entries_ never grows
 // here: one node leaves before it (or another) goes back.
@@ -1158,7 +1175,7 @@ removed.reserve(doomed.size());
 FolderNodes dropped;
 dropped.reserve(folders_.size());
 {
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 for(const auto it:doomed){
 wasted_+=it->second.stored;
 --files_;
@@ -1236,7 +1253,7 @@ dropped.reserve(folders_.size()+folders.size());
 std::vector<EntryNode> removed;
 removed.reserve(doomed.size());
 {
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 // The reserves are all that can throw (growing a bucket array, rarely), and they come before any change.
 folders_.reserve(folders_.size()+folders.size());
 entries_.reserve(entries_.size()+fresh.size());
@@ -1395,7 +1412,7 @@ index_offset_=end_;
 index_length_=*length;
 end_+=*length+kFooterSize;
 dirty_=false;
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 wasted_=wasted;
 return {};
 }
@@ -1512,7 +1529,7 @@ end_=position+*length+kFooterSize;
 dirty_=false;
 truncate_pending_=false;
 {
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 file_.swap(next);
 entries_.swap(fresh);
 wasted_=0;
@@ -1538,7 +1555,7 @@ const std::lock_guard writing(writer_mutex_);
 if(auto writable=writable_writing();!writable)return std::unexpected(writable.error());
 if(metadata.size()>std::numeric_limits<std::uint32_t>::max())return std::unexpected(FileError::io);
 {
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 metadata_.swap(metadata);
 }
 dirty_=true;
@@ -1563,7 +1580,7 @@ Markers dropped_markers;
 // The storage lets go of the file here; readers may keep it open, but not its lock, which is released below.
 std::shared_ptr<platform::File> file;
 {
-const std::unique_lock lock(mutex_);
+const Publish publish(*this);
 closed_=true;
 entries_.swap(dropped);
 folders_.swap(dropped_folders);

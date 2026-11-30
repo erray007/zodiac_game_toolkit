@@ -1509,3 +1509,97 @@ REQUIRE(reader);
 // The reader itself (one make_shared), nothing else.
 CHECK(opened==1);
 }
+
+// A shipped (read-only) pack with levels/old0-7.txt under a writable one, as the race test lays them out.
+struct Layered{
+Mounted m;
+std::shared_ptr<pack::PackStorage> release;
+std::shared_ptr<pack::PackStorage> writable;
+Layered()
+{
+std::vector<std::pair<std::string,std::string>> shipped;
+for(int i=0;i<8;++i)shipped.emplace_back("levels/old"+std::to_string(i)+".txt","shipped");
+release=pack_of(m.packs()/"release.zpk",88,shipped);
+writable=pack_of(m.packs()/"save.zpk",89,{});
+REQUIRE(m.vfs.mount("/",pack::make_pack_source(release,false),false,&owner_a));
+REQUIRE(m.vfs.mount("/",pack::make_pack_source(writable,true),true,&owner_b));
+}
+};
+
+TEST_CASE("a lookup over several packs checks for changes without allocating")
+{
+Layered l;
+REQUIRE(l.m.vfs.stat("levels/old1.txt"));
+REQUIRE(l.m.vfs.stat("Levels"));
+const std::uint64_t before=allocations;
+// The writable pack answers nothing, the shipped one a file: two mounts asked, their change counts compared.
+const auto file=l.m.vfs.stat("levels/old1.txt");
+// A folder of the shipped pack: folder_shown's count check, the change counts compared.
+const auto folder=l.m.vfs.stat("Levels");
+const std::uint64_t allocated=allocations-before;
+REQUIRE(file);
+CHECK(file->kind==EntryKind::file);
+REQUIRE(folder);
+CHECK(folder->kind==EntryKind::directory);
+CHECK(allocated==0);
+}
+
+#if defined(ZODIAC_TEST_HOOKS)
+// What the decide hook changes: the writable pack, through the storage (the hook may make no lookup).
+struct Churn{
+pack::PackStorage* storage=nullptr;
+// restore: each change is undone at once (marker -> file -> marker, an A-B-A no count of entries can see); otherwise each call
+// adds one more file.
+bool restore=true;
+int calls=0;
+};
+void churn(void* context)
+{
+Churn& c=*static_cast<Churn*>(context);
+++c.calls;
+const std::string name=c.restore?"levels/old3.txt":"levels/new"+std::to_string(c.calls)+".txt";
+CHECK(c.storage->add(name,span_of("written"),0));
+if(c.restore)CHECK(c.storage->remove(name,true));
+}
+
+TEST_CASE("a lookup whose packs change under every optimistic attempt decides on held changes, one moment's answer")
+{
+Layered l;
+// Every shipped file hidden by a marker in the writable pack: the folder is not shown anywhere.
+REQUIRE(l.m.vfs.delete_directory("levels",true));
+REQUIRE(l.m.vfs.stat("levels").error().code==FileError::not_found);
+Churn c;
+c.storage=l.writable.get();
+// A-B-A: every attempt's change is undone before the counts are read again, so only the change count tells, and after the
+// optimistic attempts the lookup holds the changes and answers the (unchanged) state: no folder.
+const std::uint64_t fallbacks=zodiac::vfs::testing::decide_fallbacks();
+zodiac::vfs::testing::set_decide_hook(&churn,&c);
+const auto aba=l.m.vfs.stat("levels");
+zodiac::vfs::testing::set_decide_hook(nullptr,nullptr);
+CHECK(c.calls>=4);
+CHECK(zodiac::vfs::testing::decide_fallbacks()>fallbacks);
+REQUIRE_FALSE(aba);
+CHECK(aba.error().code==FileError::not_found);
+// The same for a delete: no read_only_pack from a folder that was never shown.
+c.calls=0;
+zodiac::vfs::testing::set_decide_hook(&churn,&c);
+const auto removed=l.m.vfs.delete_directory("levels",true);
+zodiac::vfs::testing::set_decide_hook(nullptr,nullptr);
+CHECK(c.calls>=4);
+REQUIRE_FALSE(removed);
+CHECK(removed.error().code==FileError::not_found);
+// Changes that stay: the answer is the state the held attempt saw, a folder of the writable pack, which a lookup after the hook
+// agrees with.
+c=Churn{l.writable.get(),false,0};
+const std::uint64_t before=zodiac::vfs::testing::decide_fallbacks();
+zodiac::vfs::testing::set_decide_hook(&churn,&c);
+const auto growing=l.m.vfs.stat("levels");
+zodiac::vfs::testing::set_decide_hook(nullptr,nullptr);
+CHECK(zodiac::vfs::testing::decide_fallbacks()>before);
+REQUIRE(growing);
+CHECK(growing->kind==EntryKind::directory);
+const auto after=l.m.vfs.delete_directory("levels",true);
+CHECK(after);
+MESSAGE("one-moment lookup fallback checked ("<<c.calls<<" changes)");
+}
+#endif

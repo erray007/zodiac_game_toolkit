@@ -18,6 +18,21 @@
 
 namespace zodiac::vfs {
 namespace {
+// Set while this thread's decide holds every tracked source's changes (its fallback), so the lookups made inside it take nothing more.
+thread_local bool t_holding_changes=false;
+#if defined(ZODIAC_TEST_HOOKS)
+std::atomic<void (*)(void*)> decide_hook{nullptr};
+std::atomic<void*> decide_hook_context{nullptr};
+std::atomic<std::uint64_t> decide_fallback_count{0};
+void run_decide_hook()
+{
+if(const auto hook=decide_hook.load())hook(decide_hook_context.load());
+}
+void count_decide_fallback() noexcept
+{
+decide_fallback_count.fetch_add(1);
+}
+#endif
 bool fall_through(FileError error) noexcept
 {
 return error==FileError::not_found||error==FileError::not_a_directory;
@@ -351,6 +366,24 @@ bool Source::holds_markers() const noexcept
 return false;
 }
 
+std::uint64_t Source::change_generation() const noexcept
+{
+return 0;
+}
+
+void Source::hold_changes() noexcept
+{
+}
+
+void Source::release_changes() noexcept
+{
+}
+
+const void* Source::changes_owner() const noexcept
+{
+return this;
+}
+
 void Source::files_below(std::string_view relative,std::vector<std::string>& out)
 {
 // Depth first through an explicit stack of (the folder below the source's root, the same folder below relative).
@@ -456,38 +489,47 @@ std::unordered_map<Key,bool,Hash> shown;
 template<class Ask>
 Vfs::Decided Vfs::decide(const Table& table,const VfsPath& p,const Mount* after,Ask&& ask,ShownMemo* memo)
 {
-// Each source answers on its own, so a change of a newer source between its answer and an older folder's decision could mix two
-// moments: a writable pack that held only markers answers nothing, a write there then turns one marker into a file, and the older
-// pack's folder counts one marker fewer and is taken for shown (a delete_directory then failed with read_only_pack, the race test
-// of test_pack_mount). So when an older mount's folder is decided, the newer mounts that answered nothing are asked again whether
-// they now hold a file below p; one that does changed meanwhile, and the lookup starts over on the sources' new state (at most
-// kAttempts times; the last answer stands, as a lookup made just before the change would have given it). Positions past 64 in
-// the visit order are not re-asked (no table holds that many mounts of one path).
-constexpr int kAttempts=4;
+// One moment (the guarantee in vfs.hpp's Threads paragraph). Each source answers on its own, so a lookup that asks several could
+// mix two moments: a writable pack that held only markers answers nothing, a write there turns one marker into a file, and the older
+// read-only pack's folder, counting one marker fewer, is taken for shown (a racing delete_directory failed with read_only_pack). So:
+// - Optimistic attempts (kOptimistic): the change counts (Source::change_generation) of the table's marker-holding sources, the
+//   only ones whose changes can make another mount's entry look shown or hidden, are read before an attempt and again after it
+//   when it asked more than one mount or decided a folder (folder_shown reads other sources too). Equal counts mean no change
+//   happened in between (they only grow, so no A-B-A), and the answer is that of one moment. Otherwise the attempt is dropped,
+//   with what it decided about folders, and made again.
+// - Then the fallback: every tracked source's changes are held (Source::hold_changes, in the order of changes_owner, so two
+//   lookups never wait on each other; a change waits only for the hold) and one attempt decides on the frozen state. Lookups made
+//   inside it (folder_shown's own decides) see nothing change and take nothing more.
+// The usual lookup (one mount answers, or a table without packs) reads the counts once, compares nothing and allocates nothing; up
+// to kTracked sources are tracked on the stack, and a table with more goes straight to the fallback, which allocates.
+constexpr int kOptimistic=4;
+constexpr std::size_t kTracked=32;
 std::optional<ShownMemo> own;
-for(int attempt=1;;++attempt){
+bool asked_several=false;
+bool decided_folder=false;
+const auto attempt=[&]()->Decided{
 Decided decided;
 bool past=after==nullptr;
 // A newer deletion marker hides the older files of the name, not its folders.
 bool hidden=false;
-// The positions (in visit order) of the mounts that answered nothing.
-std::uint64_t answered_none=0;
-int position=-1;
+int asked=0;
+asked_several=false;
+decided_folder=false;
 // Made by the first folder this lookup decides, when no caller's memo is given.
 const auto shown=[&](const Target& target){
+decided_folder=true;
 if(!memo)memo=&own.emplace();
 return folder_shown(table,p,target.mount,target.sub,memo);
 };
 visit_covering(table,p,[&](const Target& target){
-++position;
 if(!past){
 past=target.mount==after;
 return false;
 }
+asked_several=++asked>1;
 const Seen seen=ask(target);
 switch(seen){
 case Seen::none:
-if(position<64)answered_none|=std::uint64_t{1}<<position;
 return false;
 case Seen::marker:
 hidden=true;
@@ -512,19 +554,66 @@ break;
 decided=Decided{target,seen};
 return true;
 });
-if(decided.seen!=Seen::directory||answered_none==0||attempt==kAttempts)return decided;
-bool changed=false;
-int again=-1;
-visit_covering(table,p,[&](const Target& target){
-++again;
-if(target.mount==decided.target.mount)return true;
-if(again<64&&(answered_none>>again&1)&&target.mount->source->count_below(target.sub).files>0)changed=true;
-return changed;
-});
-if(!changed)return decided;
-// The sources changed under this lookup: what was decided about folders no longer holds either.
+return decided;
+};
+// Inside a fallback's hold nothing tracked can change: one attempt is the answer.
+if(t_holding_changes)return attempt();
+std::array<const Source*,kTracked> sources;
+std::array<std::uint64_t,kTracked> counts;
+std::size_t tracked=0;
+bool too_many=false;
+for(const auto& entry:table.mounts){
+const Mount& mount=*entry;
+if(!mount.alive()||!mount.source->holds_markers())continue;
+if(tracked==kTracked){
+too_many=true;
+break;
+}
+sources[tracked++]=mount.source.get();
+}
+if(tracked==0)return attempt();
+if(!too_many){
+for(int round=0;round<kOptimistic;++round){
+for(std::size_t i=0;i<tracked;++i)counts[i]=sources[i]->change_generation();
+Decided decided=attempt();
+if(!asked_several&&!decided_folder)return decided;
+#if defined(ZODIAC_TEST_HOOKS)
+run_decide_hook();
+#endif
+bool same=true;
+for(std::size_t i=0;i<tracked&&same;++i)same=sources[i]->change_generation()==counts[i];
+if(same)return decided;
+// The sources changed under this attempt: what it decided about folders no longer holds either.
 if(memo)memo->shown.clear();
 }
+}
+#if defined(ZODIAC_TEST_HOOKS)
+count_decide_fallback();
+#endif
+// Every marker-holding source of the table, once per owner, in the owners' order.
+std::vector<std::pair<const void*,Source*>> held;
+held.reserve(table.mounts.size());
+for(const auto& entry:table.mounts){
+const Mount& mount=*entry;
+if(mount.alive()&&mount.source->holds_markers())held.emplace_back(mount.source->changes_owner(),mount.source.get());
+}
+std::sort(held.begin(),held.end(),[](const auto& a,const auto& b){return std::less<const void*>{}(a.first,b.first);});
+held.erase(std::unique(held.begin(),held.end(),[](const auto& a,const auto& b){return a.first==b.first;}),held.end());
+struct Hold{
+std::vector<std::pair<const void*,Source*>>& held;
+explicit Hold(std::vector<std::pair<const void*,Source*>>& sources) noexcept:held(sources)
+{
+for(auto& [owner,source]:held)source->hold_changes();
+t_holding_changes=true;
+}
+~Hold()
+{
+t_holding_changes=false;
+for(auto it=held.rbegin();it!=held.rend();++it)it->second->release_changes();
+}
+} hold(held);
+if(memo)memo->shown.clear();
+return attempt();
 }
 
 bool Vfs::folder_shown(const Table& table,const VfsPath& p,const Mount* mount,std::string_view sub,ShownMemo* memo)
@@ -1650,4 +1739,17 @@ if(auto removed=source.remove_directory_leaving(target.sub,markers);!removed)ret
 return {};
 });
 }
+
+#if defined(ZODIAC_TEST_HOOKS)
+void testing::set_decide_hook(void (*hook)(void* context),void* context) noexcept
+{
+decide_hook_context.store(context);
+decide_hook.store(hook);
+}
+
+std::uint64_t testing::decide_fallbacks() noexcept
+{
+return decide_fallback_count.load();
+}
+#endif
 }

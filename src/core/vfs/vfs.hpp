@@ -66,10 +66,13 @@
 // Threads: the file operations, mount and unmount may be called from any thread at any time. The mount table is copy-on-write
 // behind a shared_mutex: a lookup copies a shared_ptr<const Table> under the shared lock and resolves without holding it, so a
 // lookup sees the table of one moment and an unmount never waits for (or breaks) a read in progress; a reader keeps its source
-// alive. The setters run before the Vfs is shared with other threads. Sources change under a lookup (a write in a writable pack
-// replaces a marker with a file): a lookup that takes an older mount's folder checks that no newer mount which answered nothing
-// holds a file below the path by then, and starts over when one does (at most 4 times), so it never mixes two moments of the
-// sources into a folder that was never shown (decide in vfs.cpp).
+// alive. The setters run before the Vfs is shared with other threads.
+// One moment: every lookup's answer is one the mounts gave together at one moment between its start and its end, as far as the
+// sources with deletion markers (packs) go, whose changes are what can make one mount's entry hide or show another's. A lookup that
+// asked several mounts or decided a folder checks their change counts (Source::change_generation) and starts over when one
+// moved; after 4 tries it holds their changes (Source::hold_changes, in one order) and decides on the frozen state, so the
+// guarantee needs no luck and no lookup waits forever. A host folder that another program changes is seen as the system shows it
+// at each ask (no lock can freeze it); its changes alone never make another mount's entry look shown or hidden.
 #pragma once
 #include <core/vfs/path.hpp>
 #include <zodiac/plugin.h>
@@ -210,6 +213,19 @@ virtual void files_below(std::string_view relative,std::vector<std::string>& out
 // older files of those names stay hidden and a file another thread writes later is never replaced by one. Every name is checked
 // first: on any failure nothing has changed. Only asked of a source that holds_markers; the default is remove_directory.
 virtual std::expected<void,FileError> remove_directory_leaving(std::string_view relative,const std::vector<std::string>& markers);
+// For lookups that ask several sources (Vfs::decide), whose answers must be of one moment. A source with deletion markers (a pack):
+// - change_generation counts every change of what its lookups see. It is raised inside the exclusive section that publishes the
+//   change, so a lookup that saw the new state reads the new count afterwards, and it only grows, so two reads that agree mean
+//   nothing changed between them (no A-B-A).
+// - hold_changes shares a lock every such section takes exclusively, so nothing changes while it is held; release_changes lets go.
+//   A holder may still make lookups of the source (they take another lock), but must not change it.
+// - changes_owner is what the count and the lock belong to (one storage mounted twice gives one), for taking several in one order.
+// The defaults (a source without markers, whose own changes can never make an older mount's folder or file look shown when it was
+// not) are 0, nothing, nothing and this.
+virtual std::uint64_t change_generation() const noexcept;
+virtual void hold_changes() noexcept;
+virtual void release_changes() noexcept;
+virtual const void* changes_owner() const noexcept;
 };
 struct Failure{
 FileError code=FileError::io;
@@ -451,4 +467,14 @@ std::mutex warned_mutex_;
 std::unordered_set<std::string> spelling_warned_;
 std::unordered_set<std::string> pack_warned_;
 };
+#if defined(ZODIAC_TEST_HOOKS)
+namespace testing {
+// Test hook (a ZODIAC_TEST_HOOKS tree only): hook(context) runs in every optimistic attempt of a lookup that tracks sources, after
+// the sources answered and before their change counts are read again, so a test can change a source exactly there (it must not
+// make a lookup itself, and runs on the lookup's thread). nullptr removes it. decide_fallbacks counts the lookups that gave up on
+// optimism and decided while holding every tracked source's changes.
+void set_decide_hook(void (*hook)(void* context),void* context) noexcept;
+std::uint64_t decide_fallbacks() noexcept;
+}
+#endif
 }

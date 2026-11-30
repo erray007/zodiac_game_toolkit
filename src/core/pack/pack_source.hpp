@@ -26,6 +26,8 @@
 //   leaves a deletion marker in the file's place, so the name stays gone; a later write replaces the marker.
 // - writable sets read_only() to its opposite; the Vfs routes writes by the flag given to Vfs::mount, which mount_pack sets
 //   to the same value.
+// - change_generation, hold_changes and release_changes are the storage's, and changes_owner is the storage, so one storage under
+//   several mounts is held once (vfs.hpp's one-moment lookups).
 // Every function may be called from several threads at once (the storage is thread-safe); a write target by one at a time.
 #pragma once
 #include <core/pack/pack_storage.hpp>

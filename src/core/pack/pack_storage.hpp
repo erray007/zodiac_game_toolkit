@@ -124,14 +124,18 @@
 // only to publish its result (a record, a swapped file), so a lookup never waits for a write's I/O or encryption. A change makes
 // the nodes it adds before taking it exclusively and frees the ones it drops after releasing it: inside, it links and unlinks
 // nodes and counts, and allocates only when a hash table's bucket array must grow (a reserve, amortized like a vector's
-// growth and rare). The scans of list_folder and remove_folder read without the exclusive lock. Lock order:
-// the registry's mutex, then a storage's writer mutex, then its shared mutex; none is held while taking an earlier one.
+// growth and rare). The scans of list_folder and remove_folder read without the exclusive lock. Every publish also takes the
+// changes mutex exclusively first and raises the change count before releasing both (change_generation, hold_changes: the Vfs's
+// one-moment lookups). Lock order: the registry's mutex, then a storage's writer mutex, then its changes mutex, then its shared
+// mutex; none is held while taking an earlier one. A Vfs lookup holds several storages' changes mutexes (shared, in address order)
+// and takes their shared mutexes inside; a publish never takes another storage's lock.
 #pragma once
 #include <core/pack/crypto.hpp>
 #include <core/pack/pack_format.hpp>
 #include <core/vfs/vfs.hpp>
 #include <platform/file.hpp>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -211,6 +215,12 @@ std::expected<void,vfs::FileError> set_metadata(std::string metadata);
 std::expected<void,vfs::FileError> close();
 bool is_open() const;
 bool read_only() const noexcept{return read_only_;}
+// For Vfs lookups (vfs::Source::change_generation, hold_changes): a count raised by every change of what lookups read (inside the
+// exclusive section that publishes it), and a shared hold under which nothing changes. A holder may look up but must not change
+// the storage (its own change would wait for its own hold).
+std::uint64_t change_generation() const noexcept{return changes_.load(std::memory_order_acquire);}
+void hold_changes() const noexcept{changes_mutex_.lock_shared();}
+void release_changes() const noexcept{changes_mutex_.unlock_shared();}
 // Where a failure of the closing flush on release is reported: once set, later calls change nothing. The line is
 // `error: cannot write "<name>": <reason>`.
 void set_log(std::string name,Log log);
@@ -305,6 +315,12 @@ bool truncate_pending_=false;
 std::mutex log_mutex_;
 std::string log_name_;
 Log log_;
+// Every change of what lookups read is published by a Publish (pack_storage.cpp): changes_mutex_ exclusively, then mutex_
+// exclusively, and changes_ raised before both are released. hold_changes shares changes_mutex_ (never mutex_, so its holder can
+// still look up), which no publish can then take.
+mutable std::shared_mutex changes_mutex_;
+mutable std::atomic<std::uint64_t> changes_{0};
+class Publish;
 // What lookups read: changed only with writer_mutex_ held and this taken exclusively, so a writer reads it without this.
 mutable std::shared_mutex mutex_;
 std::shared_ptr<platform::File> file_;

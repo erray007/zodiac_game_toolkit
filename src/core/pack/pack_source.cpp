@@ -156,6 +156,10 @@ const auto removed=storage_->remove_folder_leaving(relative,markers);
 if(!removed)return std::unexpected(removed.error());
 return {};
 }
+std::uint64_t change_generation() const noexcept override{return storage_->change_generation();}
+void hold_changes() noexcept override{storage_->hold_changes();}
+void release_changes() noexcept override{storage_->release_changes();}
+const void* changes_owner() const noexcept override{return storage_.get();}
 private:
 std::shared_ptr<PackStorage> storage_;
 bool read_only_;
