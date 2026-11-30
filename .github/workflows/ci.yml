@@ -314,8 +314,11 @@ jobs:
           build/hooks/tests/test_pack "--test-case=no file key and nonce pair is ever sealed twice" | tee pack-hooks.txt
           grep -q "pack seal log checked" pack-hooks.txt || { echo "::error::the pack nonce test did not run"; exit 1; }
           # The Vfs's one-moment lookups: a hook changes the packs under every optimistic attempt, so the held fallback decides.
-          build/hooks/tests/test_pack_mount "--test-case=a lookup whose packs change under every optimistic attempt*" -s | tee lookup-hooks.txt
-          grep -q "one-moment lookup fallback checked" lookup-hooks.txt || { echo "::error::the lookup fallback test did not run"; exit 1; }
+          # Also: a dropped attempt's state never reaches the answer, and a writer on another thread waits for a fallback's hold.
+          build/hooks/tests/test_pack_mount "--test-case=a lookup whose packs change under every optimistic attempt*,a dropped attempt leaves nothing*,a fallback's hold keeps*" -s | tee lookup-hooks.txt
+          for line in "one-moment lookup fallback checked" "dropped attempt state checked" "held writer checked"; do
+            grep -q "$line" lookup-hooks.txt || { echo "::error::a lookup hook test did not run ($line)"; exit 1; }
+          done
           # restart_as_admin's guard, started, declined and failed paths, which an elevated runner never takes (test_hook_elevation).
           build/hooks/tests/test_elevation "--test-case=*through the elevation hook*" -s | tee elevation-hooks.txt
           grep -q "elevation hook paths checked" elevation-hooks.txt || { echo "::error::the elevation hook tests did not run"; exit 1; }
@@ -361,8 +364,8 @@ jobs:
       # As in the windows job, and gating here too (unlike bench_types): the pack/disk ratios are far from their limits' 25 % margin.
       # Linux limits from the same data: sequential 10.4522 (Xeon 6975P-C) -> 13.1, random seek 23.3044 (Xeon 6975P-C) -> 29.2.
       # Known weakness: the Linux ratios differ by runner class far more than the margin (seek 11.4 on an EPYC 9V74 against 23.3 on a
-      # Xeon 6975P-C), so a pack read slowdown of up to about 2.5 times on the faster-ratio classes would still pass here; the Windows
-      # job's tighter spread is the sensitive check.
+      # Xeon 6975P-C), so on the low-ratio classes (the EPYC 9V74's 11.4 against the 29.2 limit) a pack read slowdown of up to about
+      # 2.5 times would still pass here; the Windows job's tighter spread is the sensitive check.
       - name: Benchmark pack reads against disk
         run: python -I tools/bench_files_gate.py --bench build/linux-release/tests/bench/bench_files --out-dir bench-files-gate --limit pack_read_sequential=13.1 --limit pack_read_random_seek=29.2
       - name: Upload the pack read results

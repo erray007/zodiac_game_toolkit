@@ -1584,10 +1584,12 @@ REQUIRE_FALSE(aba);
 CHECK(aba.error().code==FileError::not_found);
 // The same for a delete: no read_only_pack from a folder that was never shown.
 c.calls=0;
+const std::uint64_t before_delete=zodiac::vfs::testing::decide_fallbacks();
 zodiac::vfs::testing::set_decide_hook(&churn,&c);
 const auto removed=l.m.vfs.delete_directory("levels",true);
 zodiac::vfs::testing::set_decide_hook(nullptr,nullptr);
 CHECK(c.calls>=4);
+CHECK(zodiac::vfs::testing::decide_fallbacks()>before_delete);
 REQUIRE_FALSE(removed);
 CHECK(removed.error().code==FileError::not_found);
 // Changes that stay: the answer is the state the held attempt saw, a folder of the writable pack, which a lookup after the hook
@@ -1603,5 +1605,97 @@ CHECK(growing->kind==EntryKind::directory);
 const auto after=l.m.vfs.delete_directory("levels",true);
 CHECK(after);
 MESSAGE("one-moment lookup fallback checked ("<<c.calls<<" changes)");
+}
+
+// Removes the writable pack's file "levels" on the first call only: the first attempt of a lookup below it met a file where a folder
+// should be, every later one meets nothing.
+struct RemoveOnce{
+pack::PackStorage* storage=nullptr;
+int calls=0;
+};
+void remove_once(void* context)
+{
+RemoveOnce& r=*static_cast<RemoveOnce*>(context);
+if(r.calls++==0)CHECK(r.storage->remove("levels"));
+}
+
+TEST_CASE("a dropped attempt leaves nothing in the answer: a file met only before the retry is not_found, not not_a_directory")
+{
+Layered l;
+// A file named levels in the writable pack, over the shipped pack's folder levels/: a lookup of levels/x meets a file where a
+// folder should be (not_a_directory), and the shipped pack has no levels/x.
+REQUIRE(l.writable->add("levels",span_of("a file"),0));
+const auto met=l.m.vfs.list("levels/x",ListKind::files);
+REQUIRE_FALSE(met);
+REQUIRE(met.error().code==FileError::not_a_directory);
+RemoveOnce r{l.writable.get(),0};
+zodiac::vfs::testing::set_decide_hook(&remove_once,&r);
+const auto listed=l.m.vfs.list("levels/x",ListKind::files);
+zodiac::vfs::testing::set_decide_hook(nullptr,nullptr);
+// The first attempt met the file and was dropped (its count moved); the answering one meets no file and no folder.
+CHECK(r.calls>=2);
+REQUIRE_FALSE(listed);
+CHECK(listed.error().code==FileError::not_found);
+MESSAGE("dropped attempt state checked");
+}
+
+// The fallback's hold, seen from another thread: while the lookup holds the packs' changes, a writer of the writable pack started
+// then must not publish until the hold ends.
+struct HeldWriter{
+pack::PackStorage* storage=nullptr;
+std::thread writer;
+std::atomic<bool> started{false};
+std::atomic<bool> published{false};
+std::uint64_t generation_at_start=0;
+bool blocked=false;
+};
+void start_writer_while_held(void* context)
+{
+HeldWriter& h=*static_cast<HeldWriter*>(context);
+if(h.writer.joinable())return;
+h.generation_at_start=h.storage->change_generation();
+h.writer=std::thread([&h]{
+h.started.store(true);
+const auto added=h.storage->add("levels/during_hold.txt",span_of("written while held"),0);
+h.published.store(static_cast<bool>(added));
+});
+// Bounded waits: the writer must have started, and in the next 300 ms (far longer than an add of 18 bytes takes) it must not have
+// published, since its publish waits for this hold.
+const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+while(!h.started.load()&&std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+std::this_thread::sleep_for(std::chrono::milliseconds(300));
+h.blocked=h.started.load()&&!h.published.load()&&h.storage->change_generation()==h.generation_at_start;
+}
+
+TEST_CASE("a fallback's hold keeps another thread's change of a pack waiting until the lookup is done")
+{
+Layered l;
+REQUIRE(l.m.vfs.write_file("levels/old1.txt",span_of("mine")));
+REQUIRE(l.m.vfs.delete_directory("levels",true));
+Churn c;
+c.storage=l.writable.get();
+HeldWriter h;
+h.storage=l.writable.get();
+const std::uint64_t before=zodiac::vfs::testing::decide_fallbacks();
+zodiac::vfs::testing::set_decide_hook(&churn,&c);
+zodiac::vfs::testing::set_held_hook(&start_writer_while_held,&h);
+// A file lookup (the writable pack's marker hides the shipped file): two mounts asked and no folder decided, so no lookup runs
+// inside this one and the only fallback is its own.
+const auto held=l.m.vfs.stat("levels/old3.txt");
+zodiac::vfs::testing::set_held_hook(nullptr,nullptr);
+zodiac::vfs::testing::set_decide_hook(nullptr,nullptr);
+REQUIRE(h.writer.joinable());
+h.writer.join();
+CHECK(zodiac::vfs::testing::decide_fallbacks()>before);
+// The held lookup answered the frozen state (the shipped file still hidden), the writer waited for it, and published after.
+CHECK(h.blocked);
+REQUIRE_FALSE(held);
+CHECK(held.error().code==FileError::not_found);
+CHECK(h.published.load());
+CHECK(l.writable->change_generation()>h.generation_at_start);
+const auto now=l.m.vfs.stat("levels/during_hold.txt");
+REQUIRE(now);
+CHECK(now->kind==EntryKind::file);
+MESSAGE("held writer checked");
 }
 #endif

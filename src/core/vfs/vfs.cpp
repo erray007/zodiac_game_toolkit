@@ -24,9 +24,15 @@ thread_local bool t_holding_changes=false;
 std::atomic<void (*)(void*)> decide_hook{nullptr};
 std::atomic<void*> decide_hook_context{nullptr};
 std::atomic<std::uint64_t> decide_fallback_count{0};
+std::atomic<void (*)(void*)> held_hook{nullptr};
+std::atomic<void*> held_hook_context{nullptr};
 void run_decide_hook()
 {
 if(const auto hook=decide_hook.load())hook(decide_hook_context.load());
+}
+void run_held_hook()
+{
+if(const auto hook=held_hook.load())hook(held_hook_context.load());
 }
 void count_decide_fallback() noexcept
 {
@@ -486,8 +492,8 @@ return std::hash<std::string_view>{}(key.fold)^(std::hash<const void*>{}(key.mou
 std::unordered_map<Key,bool,Hash> shown;
 };
 
-template<class Ask>
-Vfs::Decided Vfs::decide(const Table& table,const VfsPath& p,const Mount* after,Ask&& ask,ShownMemo* memo)
+template<class Ask,class Start>
+Vfs::Decided Vfs::decide(const Table& table,const VfsPath& p,const Mount* after,Ask&& ask,ShownMemo* memo,Start start)
 {
 // One moment (the guarantee in vfs.hpp's Threads paragraph). Each source answers on its own, so a lookup that asks several could
 // mix two moments: a writable pack that held only markers answers nothing, a write there turns one marker into a file, and the older
@@ -508,6 +514,7 @@ std::optional<ShownMemo> own;
 bool asked_several=false;
 bool decided_folder=false;
 const auto attempt=[&]()->Decided{
+start();
 Decided decided;
 bool past=after==nullptr;
 // A newer deletion marker hides the older files of the name, not its folders.
@@ -612,6 +619,9 @@ t_holding_changes=false;
 for(auto it=held.rbegin();it!=held.rend();++it)it->second->release_changes();
 }
 } hold(held);
+#if defined(ZODIAC_TEST_HOOKS)
+run_held_hook();
+#endif
 if(memo)memo->shown.clear();
 return attempt();
 }
@@ -1505,6 +1515,7 @@ table=snapshot();
 if(!leads_to_mount(*table,*p)){
 std::optional<Failure> failure;
 // A mount that meets a file where the folder should be: when no mount decides, the answer is not_a_directory.
+// Of the attempt that answers only: each attempt starts it anew (decide's start).
 bool met_file=false;
 const Decided decided=decide(*table,*p,nullptr,[&](const Target& target){
 const auto info=target.mount->source->stat(target.sub);
@@ -1515,7 +1526,7 @@ failure=info.error()==FileError::ambiguous?ambiguous_failure(path,target):Failur
 return Seen::stop;
 }
 return seen_of(*info);
-});
+},nullptr,[&]{met_file=false;});
 if(decided.seen==Seen::stop)return std::unexpected(std::move(*failure));
 if(decided.seen==Seen::file)return failed(FileError::not_a_directory);
 if(decided.seen!=Seen::directory)return failed(met_file?FileError::not_a_directory:FileError::not_found);
@@ -1750,6 +1761,12 @@ decide_hook.store(hook);
 std::uint64_t testing::decide_fallbacks() noexcept
 {
 return decide_fallback_count.load();
+}
+
+void testing::set_held_hook(void (*hook)(void* context),void* context) noexcept
+{
+held_hook_context.store(context);
+held_hook.store(hook);
 }
 #endif
 }

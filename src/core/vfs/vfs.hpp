@@ -425,9 +425,14 @@ struct ShownMemo;
 // after, when after is set) through ask(Target)->Seen, until one decides: a file that no newer marker hides, a folder that
 // folder_shown shows, or stop. A marker hides the older mounts' files of the name; a folder not shown and everything else
 // passes the lookup on. seen is none when no mount decided. memo is the lookup's (folder_shown's own lookups pass theirs);
-// without one, decide keeps one for itself.
-template<class Ask>
-static Decided decide(const Table& table,const VfsPath& p,const Mount* after,Ask&& ask,ShownMemo* memo=nullptr);
+// without one, decide keeps one for itself. decide may make several attempts (the one-moment rule, see Threads), asking the same
+// mounts again: start() runs before each attempt, so an ask that keeps state across mounts (list_directory's met_file) starts
+// it anew and a dropped attempt leaves nothing in the answer.
+struct NoStart{
+void operator()() const noexcept{}
+};
+template<class Ask,class Start=NoStart>
+static Decided decide(const Table& table,const VfsPath& p,const Mount* after,Ask&& ask,ShownMemo* memo=nullptr,Start start=Start{});
 // A source's folder that an open_read found (is_directory): marked_directory when a marker of its name lies there too (stat's
 // EntryInfo::marked), else directory. Asked only for folders, so file reads cost nothing more.
 static Seen folder_seen(Source& source,std::string_view sub);
@@ -475,6 +480,9 @@ namespace testing {
 // optimism and decided while holding every tracked source's changes.
 void set_decide_hook(void (*hook)(void* context),void* context) noexcept;
 std::uint64_t decide_fallbacks() noexcept;
+// hook(context) runs in a fallback while it holds every tracked source's changes, before its attempt (on the lookup's thread; it
+// may start other threads that change sources, which must then wait for the hold). nullptr removes it.
+void set_held_hook(void (*hook)(void* context),void* context) noexcept;
 }
 #endif
 }
