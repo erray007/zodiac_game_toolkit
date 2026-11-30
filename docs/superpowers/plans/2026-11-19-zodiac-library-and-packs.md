@@ -738,18 +738,30 @@
 
 **Outcome:** (Task 13; all measurements on GitHub CI, the owner's PC runs no benches)
 - **Method.** The gate follows the current spec 8.4 design, not the old one-retry rule: bench_files' read ops are equal-time calibrated per side (window 10 ms), run in 3 processes each from its own copy of the build (tools/bench_files_gate.py), and gated by check_bench.py (`--limit OP=RATIO`, new) on the median of the 3 ratios, with no retry. new_ns is the pack's ns per read, addon_ns the disk's.
-- **Limit ruling** (per operation and system: the highest 3-process median measured on that system × 1.25, rounded up to 0.1; per system rather than one value for both, because Windows' 4 KiB ReadFile, about 4 µs, puts its seek ratio near 7 where Linux's 0.6 µs pread puts it near 30). Data at the final code: bench-files-study 46032850913 (8 Windows, 8 Linux jobs) and CI 46032831267.
-  - Windows: pack_read_sequential 5.81-8.75 (max EPYC 7763) → **11.0**; pack_read_random_seek 6.16-7.13 (max Xeon 8573C) → **9.0**.
-  - Linux: pack_read_sequential 7.70-12.33 (max Xeon 6975P-C) → **15.5**; pack_read_random_seek 17.72-36.64 (max Xeon 8573C) → **45.9**.
-  - Validation: bench-files-study 46040308898 gating at these limits, 16 jobs (8 per system, 6 runner classes), 0 false failures (largest: Windows 8.21 / 7.52, Linux 11.83 / 36.04), plus CI 46040289555 green on both systems.
-  - Raw per-read times (Windows EPYC 7763): pack 80.4 µs per 64 KiB read against disk 9.6 µs; pack 27.1 µs per 4 KiB seek against disk 4.2 µs.
-- **Poly1305 ruling (from Task 6).** Monocypher's Poly1305 was 39-61 % of pack_read_sequential (median 52 % Windows, 54 % Linux; bench-files-study 46020098583), over the 10 % bar, so the AEAD now uses Poly1305 after poly1305-donna-64 (src/core/pack/poly1305.cpp). It is checked against the RFC 8439 vectors, against Monocypher on random and extreme inputs, and through seal's tags. It takes a median 0.856 of Monocypher's time on Windows and 0.874 on Linux, but 1.036-1.045 on the EPYC 9V45.
-- **Chunk size.** 16 KiB made pack_read_random_seek 0.339 (Windows) and 0.308 (Linux) of 64 KiB's time, more than 10 % faster on both, so `kDefaultChunkLog2` is now **14**. Sequential reads cost 1.081 and 1.029 of 64 KiB's time. 256 KiB was 3.66-3.76 times slower at seeks.
-- **kdf_open** (Argon2id 8 MiB, 3 passes): Windows 9.4-16.7 ms, Linux 8.5-14.5 ms (median of 11 per job), well under 50 ms.
+- **One dataset.** Every current number below (and in the comments of pack_format.hpp, poly1305.hpp, poly1305_avx2.hpp and ci.yml) is from bench-files-study **46396731987** (8 Windows, 8 Linux jobs) at the final code, unless another run is named. The code's final head is **2c25884**; later commits touch this plan only.
+- **Limit ruling** (per operation and system: the highest 3-process median measured on that system × 1.25, rounded up to 0.1 in exact decimals by tools/bench_files_limits.py; per system rather than one value for both, because Windows' 4 KiB ReadFile, about 4 µs, puts its seek ratio near 4.5 where Linux's 0.6 µs pread puts it near 20).
+  - Windows: pack_read_sequential 3.4344-5.5264 (max EPYC 7763) → **7.0**; pack_read_random_seek 4.2994-4.9809 (max Xeon 8573C) → **6.3**.
+  - Linux: pack_read_sequential 4.4362-10.4522 (max Xeon 6975P-C) → **13.1**; pack_read_random_seek 11.3948-23.3044 (max Xeon 6975P-C) → **29.2**.
+  - The first limits (before the AVX2 Poly1305; study 46032850913) were Windows 11.0 and 9.0, Linux 15.5 and 45.9. The Linux seek limit came from an exact median of **36.6402**: 36.6402 × 1.25 = 45.80025, which rounds up to 45.9 (the 45.8 of a review was 36.640, the printed 3-decimal value).
+  - Validation: bench-files-study **46400141561** gating at these limits, 16 jobs (8 per system; EPYC 7763, 9V45, Xeon 6975P-C, 8573C), **0 false failures**. Largest: Windows 5.648 / 4.922, Linux 9.255 / 24.329. CI 46400122758 green on both systems.
+  - Raw per-read times (Windows EPYC 7763, validation job 4): pack 52.3 µs per 64 KiB read against disk 9.5 µs; pack 18.2 µs per 4 KiB seek against disk 4.1 µs.
+  - **Known weakness, Linux:** the ratios differ by runner class far more than the 25 % margin (seek 11.4 on an EPYC 9V74 against 23.3 on a Xeon 6975P-C; sequential 4.4 against 10.5). A pack read slowdown of up to about 2.5 times on the low-ratio classes would still pass the Linux gate. The Windows gate (spread 4.3-5.0 on seek) is the sensitive check.
+- **Poly1305.**
+  - Task 6's ruling: Monocypher's Poly1305 was 39-61 % of pack_read_sequential (study 46020098583), over the 10 % bar. So the AEAD's Poly1305 became poly1305-donna-64 (src/core/pack/poly1305.cpp), the fallback today: 0.790 (Windows) and 0.936 (Linux) of Monocypher's time.
+  - Owner decision (follow-up): HACL*'s AVX2 Poly1305 (cryspen/hacl-packages 05c3d8f, MIT, formally verified; src/core/pack/poly1305_avx2.c) on CPUs whose CPUID and XCR0 allow AVX2. It takes 0.234-0.282 of Monocypher's time for 64 KiB.
+  - Same-runner A/B against donna-64 (97b2a53): pack_read_sequential 0.658 (Windows) and 0.659 (Linux) of its time; random seeks 0.684 and 0.661. Over the 10 % bar on both, so it is **kept**.
+  - Poly1305 is now 18-24 % of a sequential read.
+- **Chunk size.** 16 KiB makes pack_read_random_seek 0.370 (Windows) and 0.317 (Linux) of 64 KiB's time, more than 10 % faster on both, so `kDefaultChunkLog2` is **14**. Whole-file reads cost 1.143 and 1.051 of 64 KiB's time; 256 KiB is 3.56-3.73 times slower at seeks.
+- **kdf_open** (Argon2id 8 MiB, 3 passes): Windows 15.0-18.2 ms, Linux 9.9-11.4 ms (median of 11 per job), under 50 ms.
 - **SIMD ChaCha20** is kept (Task 6's ruling stands).
-- **hello.exe**: 3 497 984 bytes at the final head 20134cc (kit-clean-machine, CI 46047506314; 3 485 184 at a4e2868), under 5 242 880.
-- **Race fixed on the way** (Task 11/12 code): a lookup could take an older read-only folder as shown while a newer writable pack turned a marker into a file (test_pack_mount's delete/write race, CI 46045703407). Vfs::decide now starts over when a newer mount that answered nothing holds a file below the path by then.
-- **bench_types against main c380dd9** (gate-replica 46032896179, main=c380dd9, 8 Windows jobs, each process from its own copy). The geometric mean of best/best is 0.830-0.863 (CI 46040289555: 0.836).
-  - string_code_ascii is above 1.02 in 3 of 8 jobs (max 1.058) and string_byte_ascii in 2 (max 1.042), all on EPYC 7763s. Both are beyond their largest A/A' sample (1.041, 1.023) and inside their A/A'-derived limits (1.08, 1.06).
-  - The comparison is report-only, because c380dd9 calibrates both sides together.
+- **hello.exe**: **3 556 352 bytes** at 2c25884 (kit-clean-machine, CI 46400122758), under 5 242 880. It was 3 497 984 before the AVX2 Poly1305 and 3 484 672 at Task 13's base.
+- **One-moment lookups** (Task 11/12 code, fixed in Task 13; test_pack_mount's delete/write race failed CI 46045703407).
+  - A lookup that asks several mounts or decides a folder compares the pack sources' change counts (only growing, so no A-B-A) before and after each attempt.
+  - After 4 optimistic attempts it holds every pack's changes (one shared lock per storage, taken in address order) and decides on the frozen state.
+  - The usual lookup allocates nothing. A hooks test changes the packs under every attempt and checks the held answer.
+- **bench_types against BASE 370f121** (gate-replica 46400147485, main=370f121, same calibration, 8 Windows jobs: 4 EPYC 7763, 3 9V74, 1 Xeon 8573C). The regression gate passed in all 8. Geometric mean best/best 0.997-1.014, median 1.003 (A/A' samples 0.982-1.017).
+  - string_code_ascii: median 1.002, max 1.043 in 2 of 8 jobs (EPYC 7763), limit 1.08.
+  - string_byte_ascii: median 0.991, max 1.042 in 1 of 8 (EPYC 9V74), limit 1.06.
+  - Task 13 changed none of their code, so this is placement noise, not a regression; recorded, not fixed.
+- **bench_types against main c380dd9** (gate-replica 46032896179, report-only since c380dd9 calibrates both sides together): geometric mean 0.830-0.863.
 - **Identity.** blood_bath_style is identical to zodiac run (stdout, stderr and exit code) in the embedded, external and plain pack modes, each run with its own empty data:/. The cased read of Sounds/A.OGG gives the same stdout in all three modes, and only zodiac run prints its case warning. The plain mode found that copied assets lost their modification time; build now keeps it.
