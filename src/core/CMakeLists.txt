@@ -27,7 +27,8 @@ list(APPEND ZODIAC_CORE_SOURCES pack/chacha20_simd.cpp)
 # this file) and run only where cpu_has_avx2 says so. Its headers stay private to this file; the generated C compiles without
 # Zodiac's warnings.
 list(APPEND ZODIAC_CORE_SOURCES pack/poly1305_avx2.c pack/poly1305_avx2.hpp)
-set_source_files_properties(pack/poly1305_avx2.c PROPERTIES COMPILE_OPTIONS "-mavx;-mavx2;-w" INCLUDE_DIRECTORIES "${ZODIAC_HACL_DIR}/src;${ZODIAC_HACL_DIR}/include;${ZODIAC_HACL_DIR}/karamel/include;${ZODIAC_HACL_DIR}/karamel/krmllib/dist/minimal")
+# _DEFAULT_SOURCE: glibc declares le64toh and the other <endian.h> functions karamel's headers use only with it in strict C.
+set_source_files_properties(pack/poly1305_avx2.c PROPERTIES COMPILE_OPTIONS "-mavx;-mavx2;-w" COMPILE_DEFINITIONS "_DEFAULT_SOURCE" INCLUDE_DIRECTORIES "${ZODIAC_HACL_DIR}/src;${ZODIAC_HACL_DIR}/include;${ZODIAC_HACL_DIR}/karamel/include;${ZODIAC_HACL_DIR}/karamel/krmllib/dist/minimal")
 endif()
 # zodiac_core is the dev configuration (zodiac.exe); zodiac_core_release is the configuration linked into release executables (lib/release in the kit).
 # Both come from the same sources; the release one adds the static module record walk and ZODIAC_RELEASE=1, which plan 4's dev-only checks key on.
