@@ -1,0 +1,129 @@
+# Exceptions
+
+Throwing your own script exceptions, and reading the text of the one you caught. Every error this reference lists under "Errors" is such an exception. Part of the [Zodiac reference](index.md).
+
+## Contents
+
+- [About exceptions](#about-exceptions)
+- [Exception functions](#exception-functions)
+  - [throw](#throw)
+  - [exception_info](#exception_info)
+  - [getExceptionInfo](#getexceptioninfo)
+
+## About exceptions
+
+A function that fails throws a script exception with a one-line text. Catch it with `try` and `catch`, and read the text with [exception_info](#exception_info) inside the `catch` block:
+
+```angelscript
+void main()
+{
+array<int> empty_list;
+try
+{
+empty_list.remove_last();
+}
+catch
+{
+string reason = exception_info(); // "index out of range"
+}
+}
+```
+
+An exception nobody catches ends `main()`. The game then reports `<script>:<line>: runtime error: <text>`, followed by one line per function on the call stack, `  at <function> (<script>:<line>)`, and exits with code 1. A release built with `[build] strip_debug_info` cannot name lines: it reports ` (line unknown)` after the text.
+
+[Back to contents](#contents)
+
+## Exception functions
+
+Throwing and reading exceptions.
+
+[Back to contents](#contents)
+
+### throw
+
+```declaration
+void throw(const string&in)
+```
+
+Throws a script exception with your own text. Code after it does not run; the nearest `catch` gets it.
+
+- Parameters: the text of the exception.
+
+```angelscript
+int parse_level(const string&in text)
+{
+if(!text.is_digits())
+{
+throw("the level must be a whole number");
+}
+return int(text.to_int());
+}
+void main()
+{
+int level = 1;
+try
+{
+level = parse_level("two");
+}
+catch
+{
+string reason = exception_info(); // "the level must be a whole number"
+}
+}
+```
+
+[Back to contents](#contents)
+
+### exception_info
+
+```declaration
+string exception_info()
+```
+
+The text of the exception being handled. Call it inside a `catch` block.
+
+- Returns: the text, or `""` when there is none.
+
+```angelscript
+void main()
+{
+dictionary settings;
+const dictionary@ fixed = settings;
+try
+{
+int64 volume = int64(fixed["volume"]);
+}
+catch
+{
+string reason = exception_info(); // "key \"volume\" not found"
+}
+}
+```
+
+[Back to contents](#contents)
+
+### getExceptionInfo
+
+```declaration
+string getExceptionInfo()
+```
+
+Another name for [exception_info](#exception_info), kept for scripts written for AngelScript's sample add-ons.
+
+- Returns: the same text as `exception_info()`.
+
+```angelscript
+void main()
+{
+try
+{
+throw("old style");
+}
+catch
+{
+string reason = getExceptionInfo(); // "old style"
+}
+}
+```
+
+[Back to contents](#contents)
