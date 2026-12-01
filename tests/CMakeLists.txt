@@ -158,6 +158,19 @@ target_compile_definitions(test_script_runtime PRIVATE
 "ZODIAC_TEST_FIXTURE_DIR=\"${ZODIAC_TEST_MODULE_DIR}\""
 )
 add_dependencies(test_script_runtime zodiac_mod_example zodiac_mod_ref_object)
+# The script API reference (docs/api) against the runtime as shipped: the core and every module the kit ships (modules/CMakeLists.txt,
+# zodiac_ship_module), joined with commas since a list's semicolons would split the definition.
+get_property(zodiac_api_docs_modules GLOBAL PROPERTY ZODIAC_SHIPPED_MODULES)
+list(JOIN zodiac_api_docs_modules "," zodiac_api_docs_module_text)
+zodiac_add_test(test_api_docs SOURCES test_api_docs.cpp LIBRARIES zodiac_core)
+target_compile_definitions(test_api_docs PRIVATE
+"ZODIAC_TEST_MODULE_DIR=\"${CMAKE_BINARY_DIR}/modules\""
+"ZODIAC_DOCS_API_DIR=\"${PROJECT_SOURCE_DIR}/docs/api\""
+"ZODIAC_SHIPPED_MODULES=\"${zodiac_api_docs_module_text}\""
+)
+foreach(name IN LISTS zodiac_api_docs_modules)
+add_dependencies(test_api_docs zodiac_mod_${name})
+endforeach()
 add_executable(echo_args fixtures/tools/echo_args.cpp)
 zodiac_target_warnings(echo_args)
 if(WIN32)
@@ -254,6 +267,35 @@ endif()
 find_package(Python3 3.9 COMPONENTS Interpreter)
 if(NOT Python3_FOUND)
 message(FATAL_ERROR "Python 3.9 or newer is required for the end-to-end tests: install Python 3.9+ and make it findable.")
+endif()
+# The user reference (docs/api): links, anchors and page shape, and a heading for every zodiac.toml section and key project_file.cpp reads
+# (tools/check_docs.py check). test_api_docs checks the script declarations and examples, cli_e2e the help text.
+add_test(NAME docs_check COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/tools/check_docs.py" check "${PROJECT_SOURCE_DIR}/docs/api" --project-file "${PROJECT_SOURCE_DIR}/src/core/project_file.cpp")
+# The C and C++ examples of docs/api (the plugin page), extracted when CMake configures (a changed page configures again) and compiled
+# against the plugin headers with warnings as errors, so none can rot. Compile only: each one is a module's whole source file.
+file(GLOB zodiac_doc_pages CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/docs/api/*.md")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${zodiac_doc_pages} "${PROJECT_SOURCE_DIR}/tools/check_docs.py")
+execute_process(COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/tools/check_docs.py" extract "${PROJECT_SOURCE_DIR}/docs/api" "${CMAKE_CURRENT_BINARY_DIR}/doc_examples" RESULT_VARIABLE zodiac_doc_result OUTPUT_VARIABLE zodiac_doc_output ERROR_VARIABLE zodiac_doc_error)
+if(NOT zodiac_doc_result EQUAL 0)
+message(FATAL_ERROR "cannot extract the examples of docs/api: ${zodiac_doc_error}")
+endif()
+string(REGEX MATCHALL "[^\r\n]+" zodiac_doc_examples "${zodiac_doc_output}")
+set(zodiac_doc_c_examples ${zodiac_doc_examples})
+list(FILTER zodiac_doc_c_examples INCLUDE REGEX "\\.c$")
+set(zodiac_doc_cpp_examples ${zodiac_doc_examples})
+list(FILTER zodiac_doc_cpp_examples INCLUDE REGEX "\\.cpp$")
+if(zodiac_doc_cpp_examples)
+add_library(docs_cpp_examples OBJECT ${zodiac_doc_cpp_examples})
+target_link_libraries(docs_cpp_examples PRIVATE zodiac_plugin_abi)
+zodiac_target_warnings(docs_cpp_examples)
+target_compile_options(docs_cpp_examples PRIVATE -Werror)
+endif()
+if(zodiac_doc_c_examples)
+add_library(docs_c_examples OBJECT ${zodiac_doc_c_examples})
+set_target_properties(docs_c_examples PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_link_libraries(docs_c_examples PRIVATE zodiac_plugin_abi)
+zodiac_target_warnings(docs_c_examples)
+target_compile_options(docs_c_examples PRIVATE -Werror -pedantic-errors)
 endif()
 add_test(NAME cli_e2e COMMAND ${Python3_EXECUTABLE} -I -m unittest discover -v -s ${CMAKE_CURRENT_SOURCE_DIR}/e2e -p "test_cli.py")
 set_tests_properties(cli_e2e PROPERTIES ENVIRONMENT "ZODIAC_EXE=$<TARGET_FILE:zodiac>;ZODIAC_MODULE_DIR=${CMAKE_BINARY_DIR}/modules;ZODIAC_TEST_MODULE_DIR=${ZODIAC_TEST_MODULE_DIR};ZODIAC_VERSION=${PROJECT_VERSION};PYTHONIOENCODING=utf-8")

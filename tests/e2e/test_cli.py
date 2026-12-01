@@ -412,6 +412,20 @@ class CliTest(unittest.TestCase):
         self.assertIn("zodiac build [project_dir|file.zs]: build a release of the game (default output: <project>/release)", out.splitlines())
         self.assertTrue(any("--config <file>" in line for line in out.splitlines()), out)
 
+    def test_help_text_is_documented(self):
+        """docs/api/command-line.md quotes zodiac help line by line in its help block, and has a heading for every command: the page
+        cannot fall behind the code's own help text."""
+        code, out, err = zodiac("help")
+        self.assertEqual((code, err), (0, ""))
+        page = (Path(__file__).resolve().parents[2] / "docs" / "api" / "command-line.md").read_text(encoding="utf-8")
+        blocks = [block.split("\n```", 1)[0].splitlines() for block in page.split("```text\n")[1:]]
+        quoted = [lines for lines in blocks if "zodiac help: show this list" in lines]
+        self.assertEqual(len(quoted), 1, "command-line.md needs exactly one text block quoting zodiac help")
+        self.assertEqual(quoted[0], out.splitlines(), "the help block of command-line.md must hold the lines of zodiac help, in order")
+        headings = {line[3:] for line in page.splitlines() if line.startswith("## ")}
+        for command in ("zodiac new", "zodiac run", "zodiac build", "zodiac build --patch", "zodiac modules", "zodiac help", "zodiac --version"):
+            self.assertIn(command, headings, command)
+
     @unittest.skipIf(os.name == "nt", "Windows builds releases; see test_build.py")
     def test_build_not_supported_on_this_host(self):
         project = self.root / "game"
