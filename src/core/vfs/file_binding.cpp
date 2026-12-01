@@ -39,7 +39,7 @@ constexpr char kNotOpen[]="file is not open";
 constexpr char kNotWritable[]="file is not open for writing";
 constexpr char kOutOfMemory[]="out of memory";
 constexpr asPWORD files_slot=0x5A46494C;
-// The read buffer of a file object: a power of two, so refills start at aligned offsets (a pack's 64 KiB chunks, a disk's pages).
+// The read buffer of a file object: a power of two, so refills start at aligned offsets (four of a pack's 16 KiB chunks, a disk's pages).
 constexpr std::size_t kBufferSize=65536;
 constexpr std::uint64_t kMaxText=static_cast<std::uint64_t>(String::max_byte_length);
 

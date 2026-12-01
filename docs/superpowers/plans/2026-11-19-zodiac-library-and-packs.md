@@ -341,7 +341,7 @@
   - **Header, 64 bytes:**
     - Magic `"ZDPACK\x1a\n"`, then `u32 version=1`.
     - `u32 flags`: bit 0 is compression, reserved. Any set bit gives `unsupported pack (newer format)`.
-    - `u8 chunk_log2` (16, which is 64 KiB), `u8 kdf` (0 is a raw 256-bit key, 1 is Argon2id), `u16 0`.
+    - `u8 chunk_log2` (14 by default, which is 16 KiB, per Task 13's Outcome; it was 16, 64 KiB, until then), `u8 kdf` (0 is a raw 256-bit key, 1 is Argon2id), `u16 0`.
     - `u32 kdf_kib`, `u32 kdf_passes`, a 16-byte random salt, then 20 zero bytes.
     - An opener refuses `kdf_kib>65536` (64 MiB), `kdf_passes>8` or `chunk_log2` outside 12..24 as damaged, so a crafted mod pack cannot stall the game.
   - **Chunks:**

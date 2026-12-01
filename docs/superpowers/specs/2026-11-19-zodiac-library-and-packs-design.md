@@ -109,7 +109,7 @@ Plugins keep full freedom to use their own pack systems. The owner's `tg_audio` 
 - **One file:** a header, then data, an encrypted index, and a footer that points at the index.
   - The header holds a magic number, a format version, flags (compression is reserved and unused) and a random per-pack salt.
 - **Cipher:** ChaCha20-Poly1305 (RFC 8439).
-  - Each file's data is split into fixed-size chunks (64 KiB, or whatever measures best). Each chunk is encrypted and authenticated on its own, with a nonce derived from the file's entry id and the chunk number.
+  - Each file's data is split into fixed-size chunks (16 KiB by default, the size Task 13 measured best; the header records each pack's own). Each chunk is encrypted and authenticated on its own, with a nonce derived from the file's entry id and the chunk number.
   - Seeking reads and verifies only the chunks it touches, so audio streaming works.
   - The index (names, sizes, offsets) is encrypted and authenticated as one record. A pack opened with the wrong key fails at open with "wrong key or damaged pack".
   - A chunk that fails authentication makes the read fail. The `file` object returns an error or throws, following the 8.7 failure rule. It never returns unauthenticated bytes.
