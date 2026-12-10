@@ -40,6 +40,10 @@ static std::uint32_t index_size(const Dictionary& dictionary)
 {
 return dictionary.index_?dictionary.mask_+1:0;
 }
+static std::uint64_t generation(const Dictionary& dictionary)
+{
+return dictionary.generation_;
+}
 };
 }
 
@@ -748,4 +752,447 @@ CHECK(call(check,false));
 CHECK(call(drop,true));
 REQUIRE(fixture.run(source,"bool loop()")==asEXECUTION_FINISHED);
 CHECK(fixture.context->GetReturnByte()!=0);
+}
+
+// ---- The NVGT plugin's additions (Task 15): type_of, key_after/key_before, rename, sort_keys, sort, set_sorted, clone ----
+
+namespace {
+void suspend_now()
+{
+if(asIScriptContext* context=asGetActiveContext())context->Suspend();
+}
+void abort_now()
+{
+if(asIScriptContext* context=asGetActiveContext())context->Abort();
+}
+// How many objects the garbage collector holds (new and old generations).
+asUINT gc_objects()
+{
+asUINT current=0;
+if(asIScriptContext* context=asGetActiveContext())context->GetEngine()->GetGCStatistics(&current);
+return current;
+}
+// A counted reference type whose copy (its copy factory) fails without an exception of its own while g_box_copy_fails is set.
+struct TestBox {
+int refs=1;
+int value=0;
+};
+bool g_box_copy_fails=false;
+int g_boxes=0;
+TestBox* box_factory()
+{
+++g_boxes;
+return new TestBox();
+}
+TestBox* box_copy(const TestBox& other)
+{
+if(g_box_copy_fails)return nullptr;
+++g_boxes;
+auto* box=new TestBox();
+box->value=other.value;
+return box;
+}
+void box_add_ref(TestBox* box)
+{
+++box->refs;
+}
+void box_release(TestBox* box)
+{
+if(--box->refs==0){
+--g_boxes;
+delete box;
+}
+}
+void set_box_copy_fails(bool fails)
+{
+g_box_copy_fails=fails;
+}
+void register_sort_helpers(asIScriptEngine* engine)
+{
+REQUIRE(engine->RegisterGlobalFunction("void suspend_now()",asFUNCTION(suspend_now),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void abort_now()",asFUNCTION(abort_now),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("uint gc_objects()",asFUNCTION(gc_objects),asCALL_CDECL)>=0);
+}
+// Runs function decl of the module fixture.run built last on a new context and returns its string result.
+std::string call_string(ScriptFixture& fixture,const char* decl)
+{
+asIScriptModule* module=fixture.engine->GetModule("test");
+REQUIRE(module!=nullptr);
+asIScriptFunction* function=module->GetFunctionByDecl(decl);
+REQUIRE(function!=nullptr);
+asIScriptContext* context=fixture.engine->CreateContext();
+REQUIRE(context!=nullptr);
+REQUIRE(context->Prepare(function)>=0);
+const int state=context->Execute();
+std::string result;
+if(state==asEXECUTION_FINISHED)result=static_cast<const zodiac::String*>(context->GetAddressOfReturnValue())->bytes();
+else result="state "+std::to_string(state);
+context->Release();
+return result;
+}
+// The comparisons and models the sort tests share.
+constexpr std::string_view sort_globals=
+"int calls=0;uint seed=12345;\n"
+"int rnd(int n){seed=seed*1103515245+12345;return int((seed>>8)%uint(n));}\n"
+"string join(const array<string>&in a){string s;for(int i=0;i<a.length();++i){if(i>0)s+=\",\";s+=a[i];}return s;}\n"
+"bool by_value(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){++calls;return int64(a)<int64(b);}\n"
+"bool by_key_down(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){++calls;return bk<ak;}\n"
+"bool chaos(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){++calls;return rnd(2)==0;}\n"
+"bool moody(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){++calls;return calls%3==0||(calls%7<3&&ak<bk);}\n"
+"bool checked(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){++calls;if(string(a)!=ak||string(b)!=bk)throw(\"mismatch\");return ak<bk;}\n"
+// The same keys, in the same order, each once.
+"bool same_keys(const dictionary&in d,const array<string>&in before){array<string>@ k=d.keys();if(k.length()!=before.length()||k.length()!=d.length())return false;"
+"array<string> a=before;array<string> b=k;a.sort();b.sort();if(join(a)!=join(b))return false;for(int i=0;i<k.length();++i){if(d.index_of(k[i])!=i||d.key_at(i)!=k[i])return false;}return true;}\n";
+}
+
+TEST_CASE("the NVGT plugin's additions are registered: the methods, the dictionary_type enum and the dictionary_less funcdef")
+{
+ScriptFixture fixture;
+CHECK(compiles(fixture,"dictionary d;dictionary_type t=d.type_of(\"a\");string n;bool a=d.key_after(\"a\",n);bool b=d.key_before(\"a\",n);bool r=d.rename(\"a\",\"b\");d.sort_keys();d.sort_keys(true);"
+"dictionary_less@ f=function(ak,a,bk,b){return ak<bk;};d.sort(f);d.set_sorted(\"k\",1);d.set_sorted(\"k\",int64(1));d.set_sorted(\"k\",1.5);d.set_sorted(\"k\",\"s\");dictionary@ c=d.clone();"
+"const dictionary@ cd=d;t=cd.type_of(\"a\");a=cd.key_after(\"a\",n);dictionary@ cc=cd.clone();"));
+// Methods that change the dictionary are not const.
+for(std::string_view call:{"c.rename(\"a\",\"b\");","c.sort_keys();","c.set_sorted(\"a\",1);","c.sort(null);"}){
+CAPTURE(call);
+CHECK_FALSE(compiles(fixture,"dictionary d;const dictionary@ c=d;"+std::string(call)));
+}
+CHECK(value_of(fixture,"return \"\"+int(dt_missing)+\",\"+int(dt_none)+\",\"+int(dt_bool)+\",\"+int(dt_int64)+\",\"+int(dt_double)+\",\"+int(dt_string)+\",\"+int(dt_dictionary)+\",\"+int(dt_array)+\",\"+int(dt_object);")
+=="-1,0,1,2,3,4,5,6,7");
+}
+
+TEST_CASE("type_of names the kind of every value, null handles included")
+{
+ScriptFixture fixture;
+CHECK(value_of(fixture,
+"dictionary d;d.set(\"b\",true);d.set(\"i\",42);d.set(\"u8\",uint8(3));d.set(\"big\",uint64(18446744073709551615));d.set(\"e\",green);d.set(\"f\",1.5f);d.set(\"x\",2.5);d.set(\"s\",\"t\");\n"
+"dictionary inner;d.set(\"dv\",inner);d.set(\"dh\",@inner);dictionary@ nd;d.set(\"dn\",@nd);const dictionary@ cd=inner;d.set(\"dc\",@cd);\n"
+"array<int> a={1};d.set(\"av\",a);d.set(\"ah\",@a);array<Item@>@ na;d.set(\"an\",@na);array<Item> ai;d.set(\"ai\",ai);array<dictionary@> ad;d.set(\"ad\",ad);\n"
+"Item it;d.set(\"o\",it);d.set(\"oh\",@it);Item@ none;d.set(\"on\",@none);d[\"empty\"];d[\"later\"];d[\"later\"]=\"now a string\";\n"
+"array<string>@ k=d.keys();string r;for(int i=0;i<k.length();++i)r+=k[i]+\"=\"+int(d.type_of(k[i]))+\" \";\n"
+"const dictionary@ c=d;return r+\"missing=\"+int(c.type_of(\"missing\"))+\" \"+(c.type_of(\"x\")==dt_double);",
+"enum Color{red,green}\n")
+=="b=1 i=2 u8=2 big=2 e=2 f=3 x=3 s=4 dv=5 dh=5 dn=5 dc=5 av=6 ah=6 an=6 ai=6 ad=6 o=7 oh=7 on=7 empty=0 later=4 missing=-1 true");
+}
+
+TEST_CASE("key_after and key_before give a key's neighbours, and an empty string at either end or for a missing key")
+{
+ScriptFixture fixture;
+CHECK(value_of(fixture,
+"dictionary d={{\"a\",1},{\"b\",2},{\"c\",3}};\n"
+"string r=after(d,\"a\")+\",\"+after(d,\"c\")+\",\"+before(d,\"c\")+\",\"+before(d,\"a\")+\",\"+after(d,\"zz\")+\",\"+before(d,\"zz\")+\"|\";\n"
+"d.move(\"a\",2);d.remove(\"b\");d.set(\"b\",4);r+=show(d)+\":\"+after(d,\"c\")+\",\"+before(d,\"c\")+\",\"+after(d,\"a\")+\",\"+before(d,\"b\")+\"|\";\n"
+"dictionary one={{\"k\",1}};dictionary none;r+=after(one,\"k\")+\",\"+before(one,\"k\")+\",\"+after(none,\"\")+\"|\";\n"
+// A walk by key_after from the first key visits keys() in order; one by key_before from the last visits it backwards.
+"dictionary w;for(int i=0;i<50;++i)w.set(\"w\"+(i*37%50),i);w.move(\"w3\",10);string forward=w.key_at(0);string at=forward;while(w.key_after(at,at))forward+=\",\"+at;\n"
+"at=w.key_at(w.length()-1);array<string> back={at};while(w.key_before(at,at))back.insert_at(0,at);\n"
+"array<string>@ k=w.keys();return r+(forward==join(k))+\",\"+(join(back)==join(k))+\",\"+after(w,k[0]);",
+"string join(const array<string>&in a){string s;for(int i=0;i<a.length();++i){if(i>0)s+=\",\";s+=a[i];}return s;}\n"
+"string after(const dictionary&in d,const string&in k){string n=\"x\";bool found=d.key_after(k,n);return found+\":\"+n;}\n"
+"string before(const dictionary&in d,const string&in k){string n=\"x\";bool found=d.key_before(k,n);return found+\":\"+n;}\n")
+=="true:b,false:,true:b,false:,false:,false:|c,a,b:true:a,false:,true:b,true:a|false:,false:,false:|true,true,true:w37");
+}
+
+TEST_CASE("rename checks a missing key, the same name and a taken name in that order, and keeps the value and the place")
+{
+ScriptFixture fixture;
+CHECK(value_of(fixture,
+"dictionary d={{\"a\",1},{\"b\",2},{\"c\",3}};string r;\n"
+"r+=d.rename(\"x\",\"y\")+\",\"+d.rename(\"x\",\"a\")+\",\"+d.rename(\"b\",\"b\")+\",\"+d.rename(\"b\",\"c\")+\",\"+d.rename(\"b\",\"B\")+\"|\";\n"
+"r+=show(d)+\",\"+int(d[\"B\"])+\",\"+d.exists(\"b\")+\",\"+d.index_of(\"B\")+\"|\";\n"
+"string long_name;for(int i=0;i<40;++i)long_name+=\"\xC5\x9F\";r+=d.rename(\"B\",long_name)+\",\"+d.index_of(long_name)+\",\"+int(d[long_name])+\",\"+d.rename(long_name,\"\xC4\xB1\")+\",\"+show(d)+\",\"+d.exists(long_name)+\"|\";\n"
+"r+=d.rename(\"a\",\"\")+\",\"+show(d)+\",\"+int(d[\"\"])+\",\"+d.rename(\"\",\"a\");\n"
+"return r;")
+=="false,false,true,false,true|a,B,c,2,false,1|true,1,2,true,a,\xC4\xB1,c,false|true,,\xC4\xB1,c,1,true");
+// Thousands of renames against a model: every key renamed once and half of them back, values and order kept, the index
+// consistent (each old name gone, each new name found).
+CHECK(value_of(fixture,
+"dictionary d;array<int> m;for(int i=0;i<3000;++i){d.set(\"k\"+i,i);m.insert_last(i);}d.move(\"k7\",2000);m.remove_at(7);m.insert_at(2000,7);\n"
+"for(int i=0;i<3000;++i){if(!d.rename(\"k\"+i,\"renamed key number \"+i))return \"rename \"+i;}\n"
+"for(int i=0;i<3000;i+=2){if(!d.rename(\"renamed key number \"+i,\"k\"+i))return \"back \"+i;}\n"
+"for(int i=0;i<3000;++i){string now=i%2==0?\"k\"+i:\"renamed key number \"+i;string old=i%2==0?\"renamed key number \"+i:\"k\"+i;if(!d.exists(now)||d.exists(old)||int(d[now])!=i)return \"key \"+i;}\n"
+"for(int i=0;i<m.length();++i){int n=m[i];string now=n%2==0?\"k\"+n:\"renamed key number \"+n;if(d.key_at(i)!=now)return \"order \"+i;}\n"
+"return \"ok \"+d.length();")
+=="ok 3000");
+}
+
+TEST_CASE("sort_keys orders the keys by their bytes, does nothing to sorted keys, and with nested reaches every dictionary once")
+{
+ScriptFixture fixture;
+// Unsigned byte order: upper case before lower case, a prefix before its longer keys, bytes from 0x80 (Turkish letters) last;
+// keys sharing their first 8 bytes compare by the bytes after them; the empty key first. The same order as array<string>'s sort().
+CHECK(value_of(fixture,
+"dictionary d;array<string> keys={\"b\",\"a\",\"\xC3\xA7\",\"Z\",\"aa\",\"ab\",\"A\",\"\",\"a b\",\"same_prefix_2\",\"same_prefix_10\",\"same_prefix_1\",\"same_pre\",\"same_prefix\",\"ab\\x00\",\"ab\\x01\",\"\xC4\xB1\",\"z\"};\n"
+"for(int i=0;i<keys.length();++i)d.set(keys[i],i);d.sort_keys();keys.sort();string expected;for(int i=0;i<keys.length();++i){if(i>0)expected+=\",\";expected+=keys[i];}\n"
+"bool values=true;for(int i=0;i<keys.length();++i){if(d.key_at(i)!=keys[i])values=false;}\n"
+"return (show(d)==expected)+\",\"+values+\",\"+show(d);")
+=="true,true,,A,Z,a,a b,aa,ab,ab"+std::string("\0",1)+",ab\x01,b,same_pre,same_prefix,same_prefix_1,same_prefix_10,same_prefix_2,z,\xC3\xA7,\xC4\xB1");
+// The values stay with their keys; sorted keys stay as they are; 0, 1 and 2 keys.
+CHECK(value_of(fixture,
+"dictionary d={{\"c\",3},{\"a\",1},{\"b\",2}};d.sort_keys();string r=show(d)+\":\"+int(d[\"a\"])+int(d[\"b\"])+int(d[\"c\"])+\"|\";d.sort_keys();r+=show(d)+\"|\";\n"
+"dictionary e;e.sort_keys();dictionary one={{\"x\",1}};one.sort_keys(true);dictionary two={{\"y\",1},{\"x\",2}};two.sort_keys();return r+show(e)+\",\"+show(one)+\",\"+show(two);")
+=="a,b,c:123|a,b,c|,x,x,y");
+// nested: through handles, values held by value, array<dictionary@> (null elements included) and array<dictionary>, through
+// cycles; without it only the dictionary itself.
+const std::string build=
+"dictionary root={{\"z\",1},{\"a\",2}};dictionary@ child=dictionary();child.set(\"y\",1);child.set(\"b\",2);root.set(\"child\",@child);child.set(\"parent\",@root);child.set(\"self\",@child);\n"
+"array<dictionary@> list={dictionary(),null,child};list[0].set(\"q\",1);list[0].set(\"c\",2);root.set(\"list\",@list);\n"
+"array<dictionary> vals(2);vals[0].set(\"n\",1);vals[0].set(\"m\",2);root.set(\"vals\",@vals);dictionary byvalue={{\"k\",1},{\"j\",2}};root.set(\"byvalue\",byvalue);\n"
+"dictionary@ deep=dictionary();deep.set(\"2\",1);deep.set(\"1\",1);dictionary@ holder=dictionary();holder.set(\"deep\",@deep);list[0].set(\"holder\",@holder);\n";
+CHECK(value_of(fixture,build+
+"root.sort_keys(true);return show(root)+\"|\"+show(child)+\"|\"+show(list[0])+\"|\"+show(vals[0])+\"|\"+show(cast<dictionary>(root[\"byvalue\"]))+\"|\"+show(deep)+\"|\"+show(holder);")
+=="a,byvalue,child,list,vals,z|b,parent,self,y|c,holder,q|m,n|j,k|1,2|deep");
+CHECK(value_of(fixture,build+
+"root.sort_keys();return show(root)+\"|\"+show(child)+\"|\"+show(list[0])+\"|\"+show(vals[0]);")
+=="a,byvalue,child,list,vals,z|y,b,parent,self|q,c,holder|n,m");
+}
+
+TEST_CASE("sort_keys changes nothing, not even the generation, when the keys are sorted")
+{
+ScriptFixture fixture;
+REQUIRE(fixture.run("dictionary@ make(){dictionary@ d=dictionary();for(int i=0;i<100;++i)d.set(\"k\"+(1000+i),i);return d;}","dictionary@ make()")==asEXECUTION_FINISHED);
+auto* dictionary=static_cast<zodiac::Dictionary*>(fixture.context->GetReturnObject());
+REQUIRE(dictionary!=nullptr);
+dictionary->add_ref();
+fixture.release_context();
+const std::uint64_t before=zodiac::DictionaryTestAccess::generation(*dictionary);
+dictionary->sort_keys(false);
+dictionary->sort_keys(true);
+CHECK(zodiac::DictionaryTestAccess::generation(*dictionary)==before);
+CHECK(dictionary->move(zodiac::String("k1000"),5));
+const std::uint64_t moved=zodiac::DictionaryTestAccess::generation(*dictionary);
+CHECK(moved!=before);
+dictionary->sort_keys(false);
+CHECK(zodiac::DictionaryTestAccess::generation(*dictionary)!=moved);
+CHECK(*dictionary->key_at(0)==zodiac::String("k1000"));
+dictionary->release();
+}
+
+TEST_CASE("sort is a stable merge sort by the comparison, and a sorted dictionary costs length()-1 calls")
+{
+ScriptFixture fixture;
+CHECK(value_of(fixture,
+"dictionary d={{\"a\",2},{\"b\",1},{\"c\",2},{\"d\",1},{\"e\",0}};d.sort(@by_value);string r=show(d)+\"|\";d.sort(@by_key_down);r+=show(d)+\"|\";\n"
+"dictionary s;for(int i=0;i<100;++i)s.set(\"s\"+i,i);calls=0;s.sort(@by_value);r+=calls+\",\";calls=0;s.sort(@by_key_down);int down=calls;calls=0;s.sort(@by_key_down);r+=calls+\"|\";\n"
+"dictionary e;e.sort(@by_value);dictionary one={{\"x\",1}};calls=0;one.sort(@by_value);r+=show(e)+\",\"+show(one)+\",\"+calls+\"|\";\n"
+"dictionary_less@ lambda=function(ak,a,bk,b){return double(a)>double(b);};dictionary f={{\"p\",1.5},{\"q\",2.5},{\"r\",0.5}};f.sort(lambda);r+=show(f)+\"|\";\n"
+"Sorter sorter;sorter.down=true;dictionary g={{\"x\",1},{\"y\",3},{\"z\",2}};g.sort(dictionary_less(sorter.less));r+=show(g)+\",\"+sorter.used;\n"
+"return r;",
+std::string(sort_globals)+"class Sorter{bool down;int used=0;bool less(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){++used;return down?int64(a)>int64(b):int64(a)<int64(b);}}\n")
+=="e,b,d,a,c|e,d,c,b,a|99,99|,x,0|q,p,r|y,z,x,4");
+// 2000 random values against array<string>'s stable sort by the same comparison; the comparison sees each key with its own value.
+CHECK(value_of(fixture,
+"for(int i=0;i<2000;++i)model.set(\"k\"+i,int64(rnd(300)));array<string> m=model.keys();\n"
+"m.sort(function(x,y){return int64(model[x])<int64(model[y]);});\n"
+"calls=0;model.sort(@by_value);if(show(model)!=join(m))return \"order\";string r=\"ok \"+(calls<2000*11);\n"
+"dictionary t;for(int i=0;i<500;++i){string k=\"t\"+rnd(100000);t.set(k,k);}t.sort(@checked);array<string>@ k=t.keys();for(int i=1;i<k.length();++i){if(!(k[i-1]<k[i]))return \"keys\";}\n"
+"return r;",
+std::string(sort_globals)+"dictionary model;\n")
+=="ok true");
+}
+
+TEST_CASE("sort with random and stateful comparisons keeps every key exactly once and stays in bounds")
+{
+ScriptFixture fixture;
+CHECK(value_of(fixture,
+"string r;for(int round=0;round<30;++round){dictionary d;int n=round*37%300;for(int i=0;i<n;++i)d.set(\"k\"+rnd(1000),i);array<string> before=d.keys();\n"
+"calls=0;if(round%2==0)d.sort(@chaos);else d.sort(@moody);if(!same_keys(d,before))return \"round \"+round;}\n"
+// A comparison that always answers true, and one that always answers false (the order then stays as it was).
+"dictionary a;for(int i=0;i<64;++i)a.set(\"a\"+i,i);array<string> before=a.keys();a.sort(function(ak,x,bk,y){return true;});r+=same_keys(a,before)+\",\";\n"
+"array<string> now=a.keys();a.sort(function(ak,x,bk,y){return false;});r+=same_keys(a,before)+\",\"+(join(a.keys())==join(now));\n"
+"return r;",
+sort_globals)
+=="true,true,true");
+}
+
+TEST_CASE("a failed sort leaves the dictionary as it was: null, an exception, a suspend and an abort")
+{
+ScriptFixture fixture;
+register_sort_helpers(fixture.engine);
+constexpr const char* globals=
+"dictionary g;int calls=0;int stop_at=5;int how=0;\n"
+"bool failing(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){\n"
+"if(++calls==stop_at){if(how==0)throw(\"the comparison failed: \\\"\"+ak+\"\\\"\\nsecond line\");if(how==1)suspend_now();if(how==2)abort_now();}return int64(a)<int64(b);}\n"
+"void fill(){g.clear();for(int i=0;i<20;++i)g.set(\"k\"+i,20-i);}\n"
+"string order(){return show(g);}\n";
+CHECK(value_of(fixture,
+"string r;dictionary_less@ none;for(int n=0;n<4;++n){dictionary d;for(int i=0;i<n;++i)d.set(\"k\"+i,i);try{d.sort(none);r+=\"sorted \";}catch{r+=exception_info()+\"|\";}}\n"
+"try{g.sort(null);}catch{r+=exception_info()+\"|\";}\n"
+"fill();string before=show(g);how=0;calls=0;try{g.sort(@failing);r+=\"sorted|\";}catch{r+=exception_info()+\"|\";}r+=(show(g)==before)+\"|\";\n"
+"how=1;calls=0;try{g.sort(@failing);r+=\"sorted|\";}catch{r+=exception_info()+\"|\";}r+=(show(g)==before)+\"|\";\n"
+// After a suspended comparison the caller goes on normally, and the next sort works.
+"how=9;calls=0;g.sort(@failing);r+=show(g)+\"|\"+calls;\n"
+"return r;",globals)
+=="the comparison is null|the comparison is null|the comparison is null|the comparison is null|the comparison is null|"
+"the comparison failed: \"k9\"\nsecond line|true|the comparison did not finish|true|k19,k18,k17,k16,k15,k14,k13,k12,k11,k10,k9,k8,k7,k6,k5,k4,k3,k2,k1,k0|49");
+// An aborted comparison aborts the caller; the dictionary keeps its order.
+REQUIRE(fixture.run((std::string(prelude)+globals+"void main(){fill();how=2;g.sort(@failing);g.set(\"after\",1);}").c_str(),"void main()")==asEXECUTION_ABORTED);
+CHECK(call_string(fixture,"string order()")=="k0,k1,k2,k3,k4,k5,k6,k7,k8,k9,k10,k11,k12,k13,k14,k15,k16,k17,k18,k19");
+}
+
+TEST_CASE("a comparison that throws with live objects inside the caller's try block is cleaned up once")
+{
+// The comparison runs on a context of its own: on the caller's, nested with PushState, AngelScript would see the caller's try
+// block, clean the throwing frame up at once and again when the state is popped, destroying these heap strings twice.
+ScriptFixture fixture;
+CHECK(value_of(fixture,
+"string r;for(int round=0;round<40;++round){dictionary d;for(int i=0;i<10;++i)d.set(\"key number \"+i+\" of a round\",i);\n"
+"try{d.sort(function(ak,a,bk,b){string first=ak+\" compared with \"+bk;string second=first+\" in a comparison that throws\";if(int64(a)>3)throw(second);return ak<bk;});}\n"
+"catch{r+=exception_info().length()+\",\";}string filler=\"a string that lives on the heap, round \"+round;r+=filler.length()+\";\";}\n"
+"return r;")
+==[]{std::string expected;for(int round=0;round<40;++round)expected+=round<10?"89,40;":"89,41;";return expected;}());
+}
+
+TEST_CASE("a sort whose comparison changes the entries fails and leaves the change alone, a remove followed by an insert included")
+{
+ScriptFixture fixture;
+constexpr const char* globals=
+"dictionary g;int mode=0;bool fired=false;\n"
+"bool by_key_down(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){return bk<ak;}\n"
+"bool meddle(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){\n"
+"if(!fired){fired=true;\n"
+"if(mode==1)g.remove(\"c\");else if(mode==2)g.set(\"new\",9);else if(mode==3){g.remove(\"c\");g.set(\"c\",3);}else if(mode==4){g.remove(\"c\");g.set(\"x\",3);}\n"
+"else if(mode==5)g.clear();else if(mode==6)g.rename(\"c\",\"cc\");else if(mode==7)g.move_by(\"e\",1);else if(mode==8)g.set_sorted(\"aa\",1);\n"
+"else if(mode==9)g.deserialize(g.serialize());else if(mode==10){dictionary o={{\"o\",1}};g=o;}else if(mode==11)g.sort(@by_key_down);else if(mode==12)g.sort_keys();\n"
+"else if(mode==13)g[\"e\"]=100;else if(mode==14)g[\"new_key\"];else if(mode==15)g.move(\"a\",0);else if(mode==16){g.remove(\"zzz\");g.move(\"e\",0);g.move_by(\"a\",1);g.rename(\"c\",\"c\");g.rename(\"c\",\"d\");g.set(\"c\",33);}\n"
+"}\n"
+"return int64(a)<int64(b);}\n";
+CHECK(value_of(fixture,
+"string r;for(mode=0;mode<=16;++mode){g.clear();g.set(\"e\",5);g.set(\"d\",4);g.set(\"c\",3);g.set(\"b\",2);g.set(\"a\",1);fired=false;string msg;\n"
+"try{g.sort(@meddle);}catch{msg=exception_info();}r+=mode+\":\"+(msg==\"\"?\"sorted\":msg==\"the dictionary changed during sort\"?\"changed\":msg)+\":\"+show(g)+\"\\n\";}\n"
+"return r;",globals)
+=="0:sorted:a,b,c,d,e\n"
+"1:changed:e,d,b,a\n"
+"2:changed:e,d,c,b,a,new\n"
+"3:changed:e,d,b,a,c\n"
+"4:changed:e,d,b,a,x\n"
+"5:changed:\n"
+"6:changed:e,d,cc,b,a\n"
+"7:changed:d,e,c,b,a\n"
+"8:changed:aa,e,d,c,b,a\n"
+"9:changed:e,d,c,b,a\n"
+"10:changed:o\n"
+"11:changed:e,d,c,b,a\n"
+"12:changed:a,b,c,d,e\n"
+"13:sorted:a,b,c,d,e\n"
+"14:changed:e,d,c,b,a,new_key\n"
+"15:changed:a,e,d,c,b\n"
+"16:sorted:a,b,d,e,c\n");
+}
+
+TEST_CASE("a comparison may drop the last reference to the dictionary it sorts")
+{
+ScriptFixture fixture;
+CHECK(value_of(fixture,
+"@g=dictionary();for(int i=0;i<30;++i)g.set(\"k\"+i,30-i);dictionary@ keep=g;g.sort(@dropper);string r=(g is null)+\",\"+keep.key_at(0)+\"|\";\n"
+"@keep=null;@g=dictionary();for(int i=0;i<30;++i)g.set(\"k\"+i,30-i);g.sort(@dropper);return r+(g is null);",
+"dictionary@ g;\n"
+"bool dropper(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){@g=null;return int64(a)<int64(b);}\n")
+=="true,k29|true");
+}
+
+TEST_CASE("set_sorted keeps a sorted dictionary sorted, replaces values in place, and in an unsorted one inserts before the first later key")
+{
+ScriptFixture fixture;
+CHECK(value_of(fixture,
+"dictionary d;string expected;for(int i=0;i<1000;++i){d.set_sorted(pad(i),i);if(i>0)expected+=\",\";expected+=pad(i);}string r=d.length()+\",\"+(show(d)==expected)+\",\"+int(d[pad(999)])+\"|\";\n"
+"dictionary e;for(int i=0;i<600;++i)e.set_sorted(\"r\"+rnd(5000),i);array<string>@ ek=e.keys();bool ok=true;for(int i=1;i<ek.length();++i){if(!(ek[i-1]<ek[i]))ok=false;}r+=ok+\"|\";\n"
+"dictionary f={{\"b\",1},{\"a\",2}};f.set_sorted(\"b\",5);r+=show(f)+\":\"+int(f[\"b\"])+\"|\";\n"
+"dictionary u={{\"z\",1},{\"a\",2}};u.set_sorted(\"m\",3);r+=show(u)+\";\";u.set_sorted(\"zz\",4);r+=show(u)+\";\";u.set_sorted(\"b\",5);r+=show(u)+\"|\";\n"
+"dictionary o;o.set_sorted(\"c\",int64(3));o.set_sorted(\"a\",1.5);o.set_sorted(\"b\",\"two\");Item it(4);o.set_sorted(\"d\",@it);\n"
+"r+=show(o)+\":\"+int64(o[\"c\"])+\",\"+double(o[\"a\"])+\",\"+string(o[\"b\"])+\",\"+(cast<Item>(o[\"d\"]) is it);\n"
+"return r;",
+"uint seed=99;int rnd(int n){seed=seed*1103515245+12345;return int((seed>>8)%uint(n));}\n"
+"string pad(int i){return \"p\"+(i<10?\"000\":i<100?\"00\":i<1000?\"0\":\"\")+i;}\n")
+=="1000,true,999|true|b,a:5|m,z,a;m,z,a,zz;b,m,z,a,zz|a,b,c,d:3,1.5,two,true");
+// Against a model of the plugin's rule (before the first key from the front that sorts after the new one) while other changes
+// come in between: set at the back, removes, moves, renames and sort_keys, so the remembered largest key is checked as it goes
+// stale.
+CHECK(value_of(fixture,"return run();",
+"uint seed=7;int rnd(int n){seed=seed*1103515245+12345;return int((seed>>8)%uint(n));}\n"
+"string join(const array<string>&in a){string s;for(int i=0;i<a.length();++i){if(i>0)s+=\",\";s+=a[i];}return s;}\n"
+"string run(){dictionary d;array<string> m;\n"
+"for(int step=0;step<4000;++step){int kind=rnd(12);string k=\"s\"+rnd(300);\n"
+"if(kind<6){int at=m.find(k);if(at<0){at=m.length();for(int i=0;i<m.length();++i){if(k<m[i]){at=i;break;}}m.insert_at(at,k);}d.set_sorted(k,step);if(int(d[k])!=step)return \"value \"+step;}\n"
+"else if(kind==6){if(m.find(k)<0){d.set(k,step);m.insert_last(k);}}\n"
+"else if(kind==7&&m.length()>0){int at=rnd(m.length());d.remove(m[at]);m.remove_at(at);}\n"
+"else if(kind==8&&m.length()>1){int at=rnd(m.length());int to=rnd(m.length());string moved=m[at];d.move(moved,to);m.remove_at(at);m.insert_at(to,moved);}\n"
+"else if(kind==9&&m.length()>0){int at=rnd(m.length());if(m.find(k)<0){d.rename(m[at],k);m[at]=k;}}\n"
+"else if(kind==10&&rnd(30)==0){d.sort_keys();m.sort();}\n"
+"else if(kind==11&&rnd(50)==0){d.clear();m.resize(0);}\n"
+"if(step%5==0&&show(d)!=join(m))return \"step \"+step;}\n"
+"return show(d)==join(m)?\"ok\":\"end\";}\n")
+=="ok");
+}
+
+TEST_CASE("clone is a deep copy that keeps shared and cyclic structure, shares other handles and copies other objects")
+{
+ScriptFixture fixture;
+CHECK(value_of(fixture,
+"dictionary@ d=dictionary();d.set(\"n\",1);d.set(\"s\",\"text\");d.set(\"f\",2.5);d.set(\"b\",true);d[\"empty\"];\n"
+"dictionary@ shared=dictionary();shared.set(\"x\",1);d.set(\"one\",@shared);d.set(\"two\",@shared);d.set(\"self\",@d);shared.set(\"back\",@d);dictionary@ nothing;d.set(\"null\",@nothing);\n"
+"dictionary byvalue={{\"v\",1}};d.set(\"byvalue\",byvalue);\n"
+"array<int> nums={1,2,3};d.set(\"nums\",@nums);d.set(\"nums_again\",@nums);d.set(\"nums_copy\",nums);array<string> words={\"a\",\"b\"};d.set(\"words\",@words);array<int>@ no_nums;d.set(\"no_nums\",@no_nums);\n"
+"array<dictionary@> list={shared,null};d.set(\"list\",@list);array<dictionary> vals(2);vals[0].set(\"k\",1);d.set(\"vals\",@vals);@d[\"val0\"]=vals[0];\n"
+"Item it(5);d.set(\"handle\",@it);d.set(\"object\",it);array<Item@> items={it};d.set(\"items\",@items);\n"
+"dictionary@ c=d.clone();\n"
+"string r=show(c)+\"|\"+(c !is d)+\",\"+(cast<dictionary>(c[\"self\"]) is c)+\",\";\n"
+"dictionary@ one=cast<dictionary>(c[\"one\"]);r+=(one is cast<dictionary>(c[\"two\"]))+\",\"+(one !is shared)+\",\"+(cast<dictionary>(one[\"back\"]) is c)+\",\"+(cast<dictionary>(c[\"null\"]) is null)+\",\"+c.type_of(\"null\")+\",\";\n"
+"dictionary@ bv=cast<dictionary>(c[\"byvalue\"]);r+=(bv !is cast<dictionary>(d[\"byvalue\"]))+\",\"+int(bv[\"v\"])+\"|\";\n"
+"array<dictionary@>@ l=cast<array<dictionary@>>(c[\"list\"]);r+=(l !is list)+\",\"+(l[0] is one)+\",\"+(l[1] is null)+\",\";\n"
+"array<dictionary>@ v=cast<array<dictionary>>(c[\"vals\"]);dictionary@ v0=v[0];dictionary@ o0=vals[0];r+=(v !is vals)+\",\"+(v0 is cast<dictionary>(c[\"val0\"]))+\",\"+(v0 !is o0)+\",\"+v[0].length()+v[1].length()+\"|\";\n"
+"array<int>@ cn=cast<array<int>>(c[\"nums\"]);r+=(cn !is nums)+\",\"+(cn is cast<array<int>>(c[\"nums_again\"]))+\",\"+(cast<array<int>>(c[\"nums_copy\"]) !is cn)+\",\"+(cast<array<int>>(c[\"no_nums\"]) is null)+\",\"+c.type_of(\"no_nums\")+\",\";\n"
+"cn[0]=100;array<string>@ cw=cast<array<string>>(c[\"words\"]);cw[1]=\"changed\";r+=nums[0]+\",\"+words[1]+\",\"+cn.length()+cw[0]+\"|\";\n"
+"Item@ co=cast<Item>(c[\"object\"]);r+=(cast<Item>(c[\"handle\"]) is it)+\",\"+(co !is cast<Item>(d[\"object\"]))+\",\"+co.v+\",\"+(cast<array<Item@>>(c[\"items\"]) is items)+\"|\";\n"
+"one.set(\"x\",2);v[0].set(\"k\",9);r+=int(shared[\"x\"])+\",\"+int(vals[0][\"k\"])+\",\"+int(c[\"n\"])+string(c[\"s\"])+double(c[\"f\"])+bool(c[\"b\"])+int(c.type_of(\"empty\"))+\"|\";\n"
+// A serializable dictionary's clone writes the same text; a long chain clones without recursion; an empty one clones empty.
+"dictionary e={{\"a\",1},{\"t\",\"x\\ny\"}};dictionary inner={{\"q\",2.5}};e.set(\"in\",@inner);array<dictionary@> ds={inner,null};e.set(\"ds\",ds);array<dictionary> dv(2);dv[1].set(\"z\",true);e.set(\"dv\",dv);array<uint8> bytes={0,255};e.set(\"bytes\",bytes);\n"
+"r+=(e.clone().serialize()==e.serialize())+\",\";\n"
+"dictionary chain;dictionary@ at=chain;for(int i=0;i<5000;++i){dictionary@ next=dictionary();at.set(\"next\",@next);@at=next;}at.set(\"leaf\",7);\n"
+"dictionary@ cc=chain.clone();int depth=0;@at=cc;while(at.exists(\"next\")){@at=cast<dictionary>(at[\"next\"]);++depth;}r+=depth+\",\"+int(at[\"leaf\"])+\",\";\n"
+"dictionary empty;dictionary@ ce=empty.clone();const dictionary@ constant=e;r+=ce.length()+\",\"+(ce !is empty)+\",\"+constant.clone().length();\n"
+"return r;")
+=="n,s,f,b,empty,one,two,self,null,byvalue,nums,nums_again,nums_copy,words,no_nums,list,vals,val0,handle,object,items|true,true,"
+"true,true,true,true,5,true,1|true,true,true,true,true,true,10|true,true,true,true,6,1,b,3a|true,true,5,true|1,1,1text2.5true0|"
+"true,5000,7,0,true,6");
+}
+
+TEST_CASE("a failed clone throws, returns null and leaves nothing for the garbage collector; a clone registers only its own objects")
+{
+ScriptFixture fixture;
+// Without the collector's automatic steps its object count shows exactly what each clone registered.
+REQUIRE(fixture.engine->SetEngineProperty(asEP_AUTO_GARBAGE_COLLECT,false)>=0);
+register_sort_helpers(fixture.engine);
+REQUIRE(fixture.engine->RegisterObjectType("box",0,asOBJ_REF)>=0);
+REQUIRE(fixture.engine->RegisterObjectBehaviour("box",asBEHAVE_FACTORY,"box@ f()",asFUNCTION(box_factory),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterObjectBehaviour("box",asBEHAVE_FACTORY,"box@ f(const box &in)",asFUNCTION(box_copy),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterObjectBehaviour("box",asBEHAVE_ADDREF,"void f()",asFUNCTION(box_add_ref),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(fixture.engine->RegisterObjectBehaviour("box",asBEHAVE_RELEASE,"void f()",asFUNCTION(box_release),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(fixture.engine->RegisterObjectProperty("box","int value",asOFFSET(TestBox,value))>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void set_box_copy_fails(bool)",asFUNCTION(set_box_copy_fails),asCALL_CDECL)>=0);
+g_boxes=0;
+g_box_copy_fails=false;
+CHECK(value_of(fixture,
+// 6 dictionaries (the root, child, the 3 elements of vals and the new one in hs) and 2 arrays of dictionaries are registered;
+// the flat arrays are not garbage collected.
+"dictionary root;dictionary child;root.set(\"child\",@child);array<dictionary> vals(3);root.set(\"vals\",@vals);array<dictionary@> hs={vals[0],dictionary()};root.set(\"hs\",@hs);\n"
+"array<int> flat={1};root.set(\"flat\",@flat);array<string> words={\"w\"};root.set(\"words\",words);\n"
+"uint before=gc_objects();dictionary@ c=root.clone();uint added=gc_objects()-before;string r=added+\"|\";\n"
+// A copy that fails without an exception of its own, after phase one made the nested dictionaries: nothing reaches the collector.
+"box b;b.value=3;dictionary failing;failing.set(\"nested\",@root);failing.set(\"box\",b);dictionary inner;inner.set(\"deep\",dictionary());failing.set(\"inner\",inner);\n"
+"dictionary@ f;string message;set_box_copy_fails(true);before=gc_objects();try{@f=failing.clone();}catch{message=exception_info();}set_box_copy_fails(false);\n"
+"r+=message+\",\"+(f is null)+\",\"+(gc_objects()-before)+\",\"+failing.length()+\"|\";\n"
+// A copy constructor that throws: its own exception stays.
+"Fragile frail;dictionary fd;fd.set(\"frail\",frail);fd.set(\"more\",dictionary());fail_copies=true;before=gc_objects();try{@f=fd.clone();}catch{message=exception_info();}fail_copies=false;\n"
+"r+=message+\",\"+(f is null)+\",\"+(gc_objects()-before)+\"|\";\n"
+"set_box_copy_fails(false);dictionary@ ok=failing.clone();box@ copied=cast<box>(ok[\"box\"]);r+=copied.value+\",\"+(copied !is cast<box>(failing[\"box\"]));\n"
+"return r;",
+"bool fail_copies=false;\n"
+"class Fragile{int v=1;Fragile(){}Fragile(const Fragile&in o){if(fail_copies)throw(\"no copies today\");v=o.v;}}\n")
+=="8|cannot copy a value of type box,true,0,3|An exception occurred in a nested call,true,0|3,true");
+fixture.release_context();
+REQUIRE(fixture.engine->GarbageCollect(asGC_FULL_CYCLE)>=0);
+asUINT live=1;
+fixture.engine->GetGCStatistics(&live);
+CHECK(live==0);
+CHECK(g_boxes==0);
 }

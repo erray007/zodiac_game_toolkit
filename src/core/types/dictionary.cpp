@@ -1893,10 +1893,11 @@ for(std::uint32_t index=first_;index!=no_entry;index=entry(index).next)order[at+
 add_ref();
 const std::uint64_t generation=generation_;
 asIScriptEngine* const engine=cache_->engine;
-// On the active context, nested with PushState, when it belongs to this engine; otherwise on a context of the engine's pool.
-asIScriptContext* context=asGetActiveContext();
-const bool nested=context&&context->GetEngine()==engine&&context->PushState()>=0;
-if(!nested)context=engine->RequestContext();
+// On a context of the engine's pool, never nested in the caller's with PushState: AngelScript 2.39 looks for a try block
+// through every frame of a context, past a nested call's marker, so an exception thrown in a nested comparison inside the
+// caller's try block would have its frame cleaned twice (once when it is thrown, once when the state is popped), destroying
+// its live objects twice.
+asIScriptContext* const context=engine->RequestContext();
 // How the calls ended: every one finished (asEXECUTION_FINISHED), or the state of the first that did not (asERROR when the
 // comparison could not be prepared), or changed when the entries changed meanwhile.
 int state=asEXECUTION_FINISHED;
@@ -1977,19 +1978,14 @@ std::memcpy(to+low,from+low,(high-low)*sizeof(std::uint32_t));
 std::swap(from,to);
 }
 if(complete&&from!=order)std::memcpy(order,from,std::size_t{count}*sizeof(std::uint32_t));
-if(state==asEXECUTION_SUSPENDED){
-// A suspended call's frames are cleaned up by aborting it and preparing the comparison again, which also clears the suspend
-// and abort requests, so the caller goes on.
-context->Abort();
-if(context->Prepare(less)<0)context->Unprepare();
-}
-if(nested)context->PopState();
-else engine->ReturnContext(context);
+// A suspended call is aborted, so giving the context back cleans its frames up (the next Prepare clears the requests).
+if(state==asEXECUTION_SUSPENDED)context->Abort();
+engine->ReturnContext(context);
 }
 if(!context){
 raise_script_exception("out of memory");
 }else if(state==asEXECUTION_ABORTED){
-// Passed on: the caller is aborted too.
+// Passed on: the caller's context is aborted too.
 if(asIScriptContext* caller=asGetActiveContext())caller->Abort();
 }else if(state==asEXECUTION_EXCEPTION){
 raise_script_exception(lost_text?"out of memory":exception.c_str());
