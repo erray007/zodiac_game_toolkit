@@ -95,6 +95,12 @@ jobs:
             printf '%s at 0x%x: mod 64 = %d, mod 32 = %d\n' "$name" "$start" $((start % 64)) $((start % 32))
             "$objdump" -d --start-address=$start --stop-address=$((start + 48)) "$exe" | tail -n +7
           done
+      # Report-only (Task 15), never failing the job: the NVGT plugin's dictionary additions (sort by a script comparison, set_sorted
+      # in key order, type_of) on 1000 keys against what a script does with the add-ons (bench_types' diagnostic operations).
+      - name: Measure the dictionary additions (report-only)
+        continue-on-error: true
+        shell: bash
+        run: timeout 300 build/windows-release/tests/bench/bench_types.exe --diagnostic --rounds 31 --op dict_sort_1000 --op dict_set_sorted_1000 --op dict_type_of_1000 || echo "::warning::the dictionary additions bench exited with $?"
       # Runners differ in CPU from job to job and some measure differently: the log names this one (bench_types and check_bench.py name
       # it again from CPUID).
       - name: Show the CPU
@@ -348,6 +354,10 @@ jobs:
             printf '%s at 0x%x: mod 64 = %d, mod 32 = %d\n' "$name" "$start" $((start % 64)) $((start % 32))
             llvm-objdump-18 -d --start-address=$start --stop-address=$((start + 48)) "$exe" | tail -n +7
           done
+      # As in the windows job.
+      - name: Measure the dictionary additions (report-only)
+        continue-on-error: true
+        run: timeout 300 build/linux-release/tests/bench/bench_types --diagnostic --rounds 31 --op dict_sort_1000 --op dict_set_sorted_1000 --op dict_type_of_1000 || echo "::warning::the dictionary additions bench exited with $?"
       # Both calibration modes of bench_types give sane results on a fast-against-slow pair (tools/check_bench_modes.py, about 10 s).
       - name: Check the bench's calibration modes
         run: python -I tools/check_bench_modes.py --bench build/linux-release/tests/bench/bench_types --out-dir bench-modes

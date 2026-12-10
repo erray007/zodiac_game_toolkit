@@ -37,8 +37,9 @@
 //   prints the names. --also NAME (repeatable) adds one diagnostic operation to a run of every gated one; --prewarm-heap holds
 //   blocks of the sizes keys() allocates before anything runs. For diagnosis only (tools/bench_diagnose.py, never the gate):
 //   --diagnostic adds the operations
-//   dict_keys_<n> and dict_get_ordered_<n> and report-only order operations on 1000 keys (to --list and to the names --op
-//   takes) and implies --faults; --faults alone (the gate passes it, it changes no output line) prints, per operation, the page
+//   dict_keys_<n> and dict_get_ordered_<n>, report-only order operations on 1000 keys and the report-only operations of the
+//   NVGT plugin's dictionary additions (dict_sort_1000, dict_set_sorted_1000, dict_type_of_1000, which CI's report-only step
+//   "Measure the dictionary additions" runs) (to --list and to the names --op takes) and implies --faults; --faults alone (the gate passes it, it changes no output line) prints, per operation, the page
 //   faults each side's timed runs took ("bench_types: faults <op> zodiac <n> addon <n> ..."); --layout prints, per dictionary
 //   operation and Zodiac engine, a line "bench_types: layout {json}" to stderr with the table's addresses (mod 4096), index
 //   size, each key's home slot and probe length, and the cache lines the lookups of all its keys touch.
@@ -653,6 +654,40 @@ big_addon+"int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r)for(int i=0;i<IT
 extra.push_back({"dict_index_of_middle_1000",10,
 middle_zodiac+"int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r)for(int i=0;i<ITEMS;++i)n+=table.index_of(\"key500\");return n;}",
 middle_addon+"int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r)for(int i=0;i<ITEMS;++i)n+=order.find(\"key500\");return n;}"});
+// Report-only (Task 15, the NVGT plugin's additions), per key of a 1000-key table:
+// - dict_sort_1000: sort(less) by the values through a script comparison, (value*salt)&1023 with an odd salt (a different order
+//   each rep, the values being a permutation of 0..999); the add-on side keeps the order in an array<string> and sorts it with
+//   the same comparison reading the values by get(), as a script would (the add-on's sort(less) is a bubble sort, n^2/2 calls).
+//   The checksum is the first key's value after each sort.
+// - dict_set_sorted_1000: set_sorted of 1000 keys in key order into a new dictionary (the O(1) path); the add-on side appends
+//   each new key to its order array after checking the last one, as a script keeping a sorted order would.
+// - dict_type_of_1000: type_of of every key (int64, double and string values in turn); the add-on has no such query, so its side
+//   reads the kind from a second dictionary the script keeps, one get() per key.
+const std::string sort_zodiac="dictionary table;int salt=3;\n"
+"void setup(){for(int i=0;i<ITEMS;++i)table.set(\"key\"+i,int64((i*389)%ITEMS));}\n"
+"bool less(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){return ((int(a)*salt)&1023)<((int(b)*salt)&1023);}\n";
+const std::string sort_addon="dictionary table;array<string> order;int salt=3;\n"
+"void setup(){for(int i=0;i<ITEMS;++i){table.set(\"key\"+i,int64((i*389)%ITEMS));order.insertLast(\"key\"+i);}}\n"
+"bool less(const string &in x,const string &in y){int64 a;int64 b;table.get(x,a);table.get(y,b);return ((int(a)*salt)&1023)<((int(b)*salt)&1023);}\n";
+extra.push_back({"dict_sort_1000",1000,
+sort_zodiac+"int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r){salt=2*r+3;table.sort(@less);n+=int64(table[table.key_at(0)]);}return n;}",
+sort_addon+"int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r){salt=2*r+3;order.sort(@less);int64 v;table.get(order[0],v);n+=v;}return n;}"});
+const std::string sorted_keys="array<string> keys;\nvoid setup(){keys.reserve(ITEMS);for(int i=0;i<ITEMS;++i){string k=\"key\"+(10000+i);keys.";
+extra.push_back({"dict_set_sorted_1000",1000,
+sorted_keys+"insert_last(k);}}\n"
+"int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r){dictionary d;for(int i=0;i<ITEMS;++i)d.set_sorted(keys[i],int64(i));n+=d.length();}return n;}",
+sorted_keys+"insertLast(k);}}\n"
+"int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r){dictionary d;array<string> order;for(int i=0;i<ITEMS;++i){const string k=keys[i];\n"
+"if(!d.exists(k)){if(order.length()==0||order[order.length()-1]<k)order.insertLast(k);else{uint at=0;while(at<order.length()&&!(k<order[at]))++at;order.insertAt(at,k);}}\n"
+"d.set(k,int64(i));}n+=d.getSize();}return n;}"});
+const std::string typed_setup="array<string> probes;dictionary table;\nvoid setup(){for(int i=0;i<ITEMS;++i){string k=\"key\"+i;";
+extra.push_back({"dict_type_of_1000",1000,
+typed_setup+"if(i%3==0)table.set(k,int64(i));else if(i%3==1)table.set(k,double(i));else table.set(k,\"text\");probes.insert_last(k);}\n"
+"for(int i=ITEMS-1;i>0;--i){int j=next_random()%(i+1);string t=probes[i];probes[i]=probes[j];probes[j]=t;}}\n"
+"int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r)for(int i=0;i<ITEMS;++i)n+=int(table.type_of(probes[i]));return n;}",
+"dictionary kinds;"+typed_setup+"if(i%3==0)table.set(k,int64(i));else if(i%3==1)table.set(k,double(i));else table.set(k,\"text\");kinds.set(k,int64(2+i%3));probes.insertLast(k);}\n"
+"for(int i=ITEMS-1;i>0;--i){int j=next_random()%(i+1);string t=probes[i];probes[i]=probes[j];probes[j]=t;}}\n"
+"int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r)for(int i=0;i<ITEMS;++i){int64 t;kinds.get(probes[i],t);n+=t;}return n;}"});
 if(diagnostic)jobs.insert(jobs.end(),extra.begin(),extra.end());
 return jobs;
 }
