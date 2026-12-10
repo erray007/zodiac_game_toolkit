@@ -52,12 +52,14 @@ Run only the tests whose names match a pattern, for example the host tests:
 
 The user reference is docs/api: one page per topic, listed in docs/api/index.md. A change that adds, removes or changes a script function, a command, a zodiac.toml key or a plugin entry updates its page in the same pull request. The tests keep the pages honest:
 
-- test_api_docs fails when a declaration the scripts can use (the core and the modules the kit ships) has no `declaration` block in docs/api, or when a documented one no longer exists. It also compiles and runs every `angelscript` example as its own script.
-- docs_check (tools/check_docs.py) fails on a broken link or anchor, a page without its Contents list and "Back to contents" links, a table or an image, and on a zodiac.toml key without its heading.
-- cli_e2e checks that command-line.md quotes `zodiac help` line by line.
+- test_api_docs fails when a declaration the scripts can use (the core and the modules the kit ships) has no `declaration` block in docs/api, when one is documented twice, or when a documented one no longer exists. It also compiles and runs every `angelscript` example as its own script, and checks every value an example states in a comment that is one literal (`int n = abs(-7); // 7`).
+- docs_check (tools/check_docs.py) fails on a broken link or anchor, a page without its Contents list and "Back to contents" links, a table or an image, Markdown outside the subset the manual renders (`<` or `*` outside code spans, non-ASCII headings), a zodiac.toml key of `project_file_keys` (src/core/project_file.hpp) without its heading, and a `c declaration` or `cpp declaration` line that is not in plugin.h or plugin.hpp.
+- docs_html_check checks the HTML manual tools/render_docs.py makes for the kit (`docs/index.html`): every page, its language and title, every link and anchor.
+- cli_e2e checks that command-line.md quotes `zodiac help` line by line, with a heading for every command and option it names.
 - The `c` and `cpp` examples of the pages are compiled with warnings as errors (blocks marked `c declaration` or `cpp declaration` are quotes, not whole files).
+- A new zodiac.toml key goes into `project_file_keys` too, or `zodiac run` warns that it is unknown.
 
-Write the pages for a blind developer using a screen reader: unique, descriptive headings, lists instead of tables, no images, and every example in a fenced code block. Run the checker alone with `python -I tools/check_docs.py check docs/api --project-file src/core/project_file.cpp`.
+Write the pages for a blind developer using a screen reader: unique, descriptive headings, lists instead of tables, no images, and every example in a fenced code block. Run the checker alone with `python -I tools/check_docs.py check docs/api --project-file src/core/project_file.hpp --plugin-headers include/zodiac`, and see the manual with `python -I tools/render_docs.py docs/api <folder>`.
 
 ## Pull requests
 

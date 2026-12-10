@@ -90,7 +90,12 @@ class KitTest(unittest.TestCase):
             self.assertTrue((KIT / "include" / "zodiac" / header).is_file(), header)
         self.assertEqual(sorted(p.name for p in (KIT / "include").iterdir()), ["zodiac"])
         self.assertEqual(sorted(p.name for p in (KIT / "include" / "zodiac").iterdir()), ["plugin.h", "plugin.hpp"])
-        self.assertTrue((KIT / "docs").is_dir())
+        # The manual: every page of docs/api, rendered (the Start menu's "Zodiac manual" opens docs/index.html) and as Markdown, and the style.
+        pages = sorted(p.stem for p in (Path(__file__).resolve().parents[2] / "docs" / "api").glob("*.md"))
+        self.assertIn("index", pages)
+        expected = sorted([f"{stem}.html" for stem in pages] + [f"{stem}.md" for stem in pages] + ["style.css"])
+        self.assertEqual(sorted(p.name for p in (KIT / "docs").iterdir()), expected)
+        self.assertIn('<html lang="en">', (KIT / "docs" / "index.html").read_text(encoding="utf-8"))
         self.assertTrue((KIT / "LICENSE").is_file())
         licenses = (KIT / "THIRD_PARTY_LICENSES").read_text(encoding="utf-8")
         for text in ("AngelCode Scripting Library", "Mark Gillard", "Apache License", "LLVM Exceptions", "mingw-w64 project", "Henry Spencer", "Todd C. Miller", "Yann Collet", "Monocypher 4.0.2", "Copyright (c) 2017-2023, Loup Vaillant", "poly1305-donna (MIT or public domain)", "HACL* packages (MIT)", "Copyright (c) 2016-2022 INRIA, CMU and Microsoft Corporation", "Copyright (c) 2022 Cryspen Sarl","UNICODE, INC. LICENSE AGREEMENT", "Copyright © 1991-2015 Unicode, Inc.", "UNICODE LICENSE V3", "Unicode Character Database 16.0.0", "derived from AngelScript's scriptarray add-on", "an altered version of AngelScript 2.39.0", "its number literal scanner and its compiler"):

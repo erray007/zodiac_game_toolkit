@@ -268,9 +268,12 @@ find_package(Python3 3.9 COMPONENTS Interpreter)
 if(NOT Python3_FOUND)
 message(FATAL_ERROR "Python 3.9 or newer is required for the end-to-end tests: install Python 3.9+ and make it findable.")
 endif()
-# The user reference (docs/api): links, anchors and page shape, and a heading for every zodiac.toml section and key project_file.cpp reads
-# (tools/check_docs.py check). test_api_docs checks the script declarations and examples, cli_e2e the help text.
-add_test(NAME docs_check COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/tools/check_docs.py" check "${PROJECT_SOURCE_DIR}/docs/api" --project-file "${PROJECT_SOURCE_DIR}/src/core/project_file.cpp")
+# The user reference (docs/api): links, anchors, page shape and the Markdown subset, a heading for every zodiac.toml section and key of
+# project_file_keys (core/project_file.hpp), and the plugin page's quoted declarations against plugin.h and plugin.hpp (tools/check_docs.py
+# check); then the rendered manual (zodiac_docs_html): every page there, lang and title, every href and id (check-html). test_api_docs
+# checks the script declarations and examples, cli_e2e the help text.
+add_test(NAME docs_check COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/tools/check_docs.py" check "${PROJECT_SOURCE_DIR}/docs/api" --project-file "${PROJECT_SOURCE_DIR}/src/core/project_file.hpp" --plugin-headers "${PROJECT_SOURCE_DIR}/include/zodiac")
+add_test(NAME docs_html_check COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/tools/check_docs.py" check-html "${CMAKE_BINARY_DIR}/docs_html" --pages "${PROJECT_SOURCE_DIR}/docs/api")
 # The C and C++ examples of docs/api (the plugin page), extracted when CMake configures (a changed page configures again) and compiled
 # against the plugin headers with warnings as errors, so none can rot. Compile only: each one is a module's whole source file.
 file(GLOB zodiac_doc_pages CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/docs/api/*.md")

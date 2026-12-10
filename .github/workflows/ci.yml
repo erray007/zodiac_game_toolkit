@@ -550,6 +550,11 @@ jobs:
           $zip = Get-ChildItem -LiteralPath "$env:RUNNER_TEMP\zodiac-kit" -Filter 'zodiac-*-windows-x86_64.zip' | Select-Object -First 1
           if (-not $zip) { throw "The zip is missing from the artifact" }
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $root
+          # The manual: docs\index.html, rendered from docs/api, beside its Markdown page.
+          foreach ($page in 'index.html', 'index.md', 'style.css') {
+            if (-not (Test-Path -LiteralPath (Join-Path $root "Zodiac\docs\$page"))) { throw "The zip's docs\$page is missing" }
+          }
+          "The zip holds the manual, docs\index.html."
           $zodiac = Join-Path $root 'Zodiac\bin\zodiac.exe'
           Set-Location -LiteralPath $root
           & $zodiac new hello
@@ -659,6 +664,12 @@ jobs:
           foreach ($shortcut in 'Zodiac manual.lnk', 'Zodiac examples.lnk') {
             if (-not (Test-Path -LiteralPath (Join-Path $menu $shortcut))) { throw "The Start menu shortcut $menu\$shortcut is missing" }
           }
+          # The manual's shortcut opens the rendered reference, which the setup installed.
+          $manual = Join-Path $app 'docs\index.html'
+          if (-not (Test-Path -LiteralPath $manual)) { throw "$manual is missing" }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $menu 'Zodiac manual.lnk')).TargetPath
+          if ($target -ne $manual) { throw "The Zodiac manual shortcut opens '$target', not $manual" }
+          "The Zodiac manual shortcut opens $target."
           if (Test-Path -LiteralPath $oldMenu) { throw "A clean install made the old Start menu folder $oldMenu" }
           "Association, right-click verb and Start menu shortcuts are there."
           Uninstall-Zodiac $app

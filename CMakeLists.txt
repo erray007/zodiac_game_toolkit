@@ -76,16 +76,25 @@ add_subdirectory(src/core)
 add_subdirectory(src/release)
 add_subdirectory(src/cli)
 add_subdirectory(modules)
+# The kit's manual: the user reference (docs/api) rendered to HTML by tools/render_docs.py into <build>/docs_html, on every platform so the
+# tests check it (docs_html_check); a changed page configures again (the glob) and renders again.
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+file(GLOB ZODIAC_DOC_PAGES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/api/*.md")
+set(ZODIAC_DOCS_HTML "${CMAKE_BINARY_DIR}/docs_html")
+add_custom_command(OUTPUT "${ZODIAC_DOCS_HTML}/index.html"
+COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/render_docs.py" "${CMAKE_CURRENT_SOURCE_DIR}/docs/api" "${ZODIAC_DOCS_HTML}"
+DEPENDS ${ZODIAC_DOC_PAGES} "${CMAKE_CURRENT_SOURCE_DIR}/tools/render_docs.py" "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_docs.py"
+COMMENT "Rendering the manual (docs/api) to HTML"
+VERBATIM)
+add_custom_target(zodiac_docs_html ALL DEPENDS "${ZODIAC_DOCS_HTML}/index.html")
 add_subdirectory(tests)
 if(WIN32)
 zodiac_kit_stage()
-# The rest of the kit layout (spec 8.1): headers for module authors, the manual (an empty folder until docs/manual exists), the example project and the licenses.
+# The rest of the kit layout (spec 8.1): headers for module authors, the manual (docs/index.html and the other rendered pages, with the
+# Markdown pages beside them; the Start menu's "Zodiac manual" opens docs\index.html), the example project and the licenses.
 install(FILES include/zodiac/plugin.h include/zodiac/plugin.hpp DESTINATION include/zodiac)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/manual")
-install(DIRECTORY docs/manual/ DESTINATION docs)
-else()
-install(CODE "file(MAKE_DIRECTORY \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/docs\")")
-endif()
+install(DIRECTORY "${ZODIAC_DOCS_HTML}/" DESTINATION docs)
+install(FILES ${ZODIAC_DOC_PAGES} DESTINATION docs)
 install(DIRECTORY examples/hello DESTINATION examples)
 install(FILES LICENSE THIRD_PARTY_LICENSES DESTINATION .)
 include(cmake/ZodiacPackage.cmake)

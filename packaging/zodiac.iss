@@ -58,6 +58,7 @@ Type: filesandordirs; Name: "{app}\bin"; Check: IsUpgradeInPlace
 Type: filesandordirs; Name: "{app}\lib"; Check: IsUpgradeInPlace
 Type: filesandordirs; Name: "{app}\modules"; Check: IsUpgradeInPlace
 Type: filesandordirs; Name: "{app}\include"; Check: IsUpgradeInPlace
+Type: filesandordirs; Name: "{app}\docs"; Check: IsUpgradeInPlace
 ; Earlier versions put the shortcuts in a Start menu folder named Zodiac: remove those two shortcuts, and the folder only when nothing else is in it.
 Type: files; Name: "{autoprograms}\Zodiac\Zodiac manual.lnk"; Check: IsUpgradeInPlace
 Type: files; Name: "{autoprograms}\Zodiac\Zodiac examples.lnk"; Check: IsUpgradeInPlace
@@ -84,7 +85,7 @@ Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.zs\shell\zodiacbuil
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.zs\shell\zodiacbuild\command"; ValueType: string; ValueName: ""; ValueData: """{app}\bin\zodiacw.exe"" build ""%1"""; Tasks: buildmenu
 
 [Icons]
-Name: "{autoprograms}\Zodiac Game Toolkit\Zodiac manual"; Filename: "{app}\docs"; Tasks: shortcuts
+Name: "{autoprograms}\Zodiac Game Toolkit\Zodiac manual"; Filename: "{app}\docs\index.html"; Tasks: shortcuts
 Name: "{autoprograms}\Zodiac Game Toolkit\Zodiac examples"; Filename: "{app}\examples"; Tasks: shortcuts
 
 [Code]
