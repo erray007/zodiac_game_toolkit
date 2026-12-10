@@ -51,9 +51,23 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(check_docs.slug("random_float(min, max)"), "random_floatmin-max")
         self.assertEqual(check_docs.slug("[pack] writable"), "pack-writable")
         self.assertEqual(check_docs.slug("A  B"), "a--b")
-        self.assertEqual(check_docs.slug("array<T> = { repeat T }"), "arrayt---repeat-t-")
+        self.assertEqual(check_docs.slug("dictionary = { repeat { string, ? } }"), "dictionary---repeat--string---")
         self.assertEqual(check_docs.slug("zodiac build --patch"), "zodiac-build---patch")
         self.assertEqual(check_docs.heading_text("The `file` object and [links](x.md)"), "The file object and links")
+        self.assertEqual(check_docs.slug(check_docs.heading_text("`array<T>` initializer")), "arrayt-initializer")
+
+    def test_a_closing_hash_run_needs_space_before_it(self):
+        parsed = check_docs.Page("p.md", "# C#\n## Notes ##\n### F# and C# #\n")
+        self.assertEqual([text for _, text, _, _ in parsed.headings], ["C#", "Notes", "F# and C#"])
+
+    def test_headings_and_prose_stay_inside_the_subset(self):
+        parsed = check_docs.Page("p.md", "# array<T>\n## Ağaç\n## `array<T>` and `ağaç`\nText with <b>tags</b>.\nText with *emphasis*.\n`<ok>` and `*ok*` and [x](a.md).\n")
+        self.assertEqual(parsed.problems, [
+            (1, 'heading text outside code spans must be ASCII without "<"'),
+            (2, 'heading text outside code spans must be ASCII without "<"'),
+            (4, 'GitHub reads "<" outside a code span as HTML; put the text in a code span'),
+            (5, 'GitHub reads "*" outside a code span as emphasis; put the text in a code span'),
+        ])
 
     def test_repeated_slugs_get_suffixes_in_page_order(self):
         parsed = check_docs.Page("p.md", "# T\n## a.b\n## ab\n## a-1\n## ab\n")
@@ -109,29 +123,58 @@ class DocsTest(unittest.TestCase):
         self.write("b.md", page("B", [("One", "x")]))
         self.assertEqual(self.problems(), [("index.md", 1, "the table of contents has no link to b.md")])
 
-    def test_project_file_keys(self):
-        source = (
-            'const auto game=section(root,"game");\n'
-            'if(const toml::node* name_node=(*game)->get("name"))\n'
-            'string_array(*modules,"modules","static",project.static_modules);\n'
-            'output_mode(*diagnostics,"console",project.diagnostics.console);\n'
-            'const toml::node* sign_node=(*build)->get("sign");\n'
-            'string_array(sign,"build.sign","command",project.build.sign_command);\n'
-            'for(const auto& [key,value]:{std::pair{"enabled",&project.pack.enabled},{"writable",&project.pack.writable}})\n'
-            'boolean(*release,"release","run_as_admin",project.release.run_as_admin);\n'
-        )
-        sections, keys = check_docs.project_file_keys(source)
-        self.assertEqual(sections, {"game", "modules", "diagnostics", "build", "build.sign", "pack", "release"})
-        self.assertEqual(keys, {("game", "name"), ("modules", "static"), ("diagnostics", "console"), ("build.sign", "command"), ("pack", "enabled"), ("pack", "writable"), ("release", "run_as_admin")})
+    def test_project_file_keys_come_from_the_header_list(self):
+        header = 'struct ProjectKey{};\ninline constexpr ProjectKey project_file_keys[]={\n{"game","main"},\n{"build.sign","command"},\n};\nint other[]={\n{"x","y"},\n};\n'
+        sections, keys = check_docs.project_file_keys(header)
+        self.assertEqual(sections, {"game", "build.sign"})
+        self.assertEqual(keys, {("game", "main"), ("build.sign", "command")})
+        self.assertEqual(check_docs.project_file_keys("no list here"), (set(), set()))
+
+    def test_the_real_header_lists_every_known_key(self):
+        header = (Path(__file__).resolve().parents[1] / "src" / "core" / "project_file.hpp").read_text(encoding="utf-8")
+        _, keys = check_docs.project_file_keys(header)
+        self.assertTrue(check_docs.KNOWN_KEYS <= keys)
+        self.assertEqual(len(keys), 18)
 
     def test_project_file_page_needs_every_section_and_key(self):
-        source = self.folder / "project_file.cpp"
-        source.write_text('section(root,"game");\n(*game)->get("main");\n(*game)->get("name");\n', encoding="utf-8")
+        header = self.folder / "project_file.hpp"
+        header.write_text('inline constexpr ProjectKey project_file_keys[]={\n{"game","main"},\n{"game","name"},\n};\n', encoding="utf-8")
         self.write_index("project-file.md")
         self.write("project-file.md", page("zodiac.toml", [("[game] section", "x"), ("[game] main", "y")]))
-        problems = self.problems(source)
-        self.assertIn(("project-file.md", 1, 'no heading "[game] name" for the key project_file.cpp reads'), problems)
+        problems = self.problems(header)
+        self.assertIn(("project-file.md", 1, 'no heading "[game] name" for the key project_file_keys lists'), problems)
         self.assertTrue(any("no longer finds" in text for _, _, text in problems))
+
+    def test_normalized_code_keeps_spaces_only_between_words(self):
+        self.assertEqual(check_docs.normalized_code("int (*f)(zodiac_host* h, /* x */ int  y); // tail"), "int(*f)(zodiac_host*h,int y);")
+
+    def test_plugin_declarations_must_be_in_the_headers(self):
+        headers = self.folder / "include"
+        headers.mkdir()
+        (headers / "plugin.h").write_text("struct zodiac_host{\nint (*vfs_open)(zodiac_host*,const char* path); /* opens */\n};\n", encoding="utf-8")
+        (headers / "plugin.hpp").write_text("class VfsFile{\nbool is_open() const noexcept{return file_!=nullptr;}\n};\n", encoding="utf-8")
+        self.write_index("plugins.md")
+        body = "```c declaration\nint (*vfs_open)(zodiac_host*, const char* path);\nint (*vfs_gone)(void);\n```\n\n```cpp declaration\nclass VfsFile;\nbool is_open() const noexcept;\n```"
+        self.write("plugins.md", page("Plugins", [("Entries", body)]))
+        problems = check_docs.check(self.folder, plugin_headers=headers)
+        self.assertEqual(problems, [("plugins.md", 13, '"int (*vfs_gone)(void);" is not in plugin.h')])
+
+    def test_rendered_html_links_and_ids(self):
+        out = self.folder / "html"
+        out.mkdir()
+        (out / "index.html").write_text('<html lang="en"><head><title>T</title></head><body><h2 id="a">A</h2><a href="b.html#x">x</a><a href="#a">a</a><a href="#nope">n</a><a href="gone.html">g</a><a href="https://e.com/#z">e</a></body></html>', encoding="utf-8")
+        (out / "b.html").write_text('<html><head></head><body><p id="y"></p></body></html>', encoding="utf-8")
+        problems = check_docs.check_html(out)
+        self.assertEqual(problems, [
+            ("b.html", 1, 'the html element needs lang="en"'),
+            ("b.html", 1, "the page needs a <title>"),
+            ("index.html", 1, '"#nope" names an id that index.html lacks'),
+            ("index.html", 1, '"b.html#x" names an id that b.html lacks'),
+            ("index.html", 1, '"gone.html" names a file that does not exist'),
+        ])
+        self.write("index.md", "# I\n")
+        self.write("c.md", "# C\n")
+        self.assertIn(("c.html", 1, "c.md was not rendered"), check_docs.check_html(out, self.folder))
 
     def test_extract_writes_c_and_cpp_blocks_only(self):
         self.write("plug-ins.md", "# P\n\n```cpp\nint a;\n```\n\n```angelscript\nvoid main(){}\n```\n\n```c\nint b;\n```\n\n```c declaration\nint (*f)(void);\n```\n")

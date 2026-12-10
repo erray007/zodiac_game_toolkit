@@ -1,5 +1,6 @@
 """End-to-end tests for the zodiac command line. Needs ZODIAC_EXE, ZODIAC_MODULE_DIR and ZODIAC_TEST_MODULE_DIR in the environment (CTest sets them)."""
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -78,6 +79,15 @@ class CliTest(unittest.TestCase):
         self.assertIn('name = "plain"', (project / "zodiac.toml").read_text(encoding="utf-8"))
         code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
         self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_run_warns_about_unknown_project_file_keys(self):
+        project = self.root / "plain"
+        code, _, err = zodiac("new", str(project))
+        self.assertEqual(code, 0, err)
+        toml = project / "zodiac.toml"
+        write(toml, toml.read_text(encoding="utf-8") + "\n[pack]\nwriteable = true\n")
+        code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual((code, out, err.splitlines()), (0, "", ['zodiac.toml: warning: unknown key "[pack] writeable"']))
 
     def test_run_defaults_to_current_directory(self):
         project = self.root / "game"
@@ -422,9 +432,18 @@ class CliTest(unittest.TestCase):
         quoted = [lines for lines in blocks if "zodiac help: show this list" in lines]
         self.assertEqual(len(quoted), 1, "command-line.md needs exactly one text block quoting zodiac help")
         self.assertEqual(quoted[0], out.splitlines(), "the help block of command-line.md must hold the lines of zodiac help, in order")
-        headings = {line[3:] for line in page.splitlines() if line.startswith("## ")}
-        for command in ("zodiac new", "zodiac run", "zodiac build", "zodiac build --patch", "zodiac modules", "zodiac help", "zodiac --version"):
-            self.assertIn(command, headings, command)
+        # Every command a help line starts with ("zodiac new <dir>: ...") has a heading "zodiac <command>", and every option the "options for"
+        # lines name has a heading of its own (build's --patch also its command form): both lists come from the help text itself.
+        headings = {line.lstrip("#").strip() for line in page.splitlines() if line.startswith("#")}
+        commands = [match.group(1) for match in (re.match(r"zodiac (\S+)", line) for line in out.splitlines()) if match]
+        options = sorted({option for line in out.splitlines() if line.startswith("options for") for option in re.findall(r"--[a-z][a-z-]*", line)})
+        self.assertGreaterEqual(len(commands), 6, out)
+        self.assertIn("--patch", options)
+        for command in commands:
+            self.assertIn("zodiac " + command.rstrip(":"), headings, command)
+        for option in options:
+            self.assertIn(option, headings, option)
+        self.assertIn("zodiac build --patch", headings)
 
     @unittest.skipIf(os.name == "nt", "Windows builds releases; see test_build.py")
     def test_build_not_supported_on_this_host(self):

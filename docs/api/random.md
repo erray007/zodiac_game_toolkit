@@ -21,7 +21,7 @@ Random integers, decimals and coin flips; `random_generator` for sequences you c
 
 ## About random numbers
 
-Every random number comes from the xoshiro256** generator, which is fast and statistically sound, but not secret: never use it for passwords or keys.
+Every random number comes from the `xoshiro256**` generator, which is fast and statistically sound, but not secret: never use it for passwords or keys.
 
 The global functions use a generator of the calling thread, seeded from the operating system's random source the first time the thread uses it, so every run of a game differs. A `random_generator` you seed yourself gives the same sequence for the same seed on every system and in every run, for level layouts that must repeat or for replays.
 

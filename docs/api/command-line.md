@@ -117,14 +117,14 @@ Compiles and runs a game while you work on it, in dev mode:
 - A `.zs` file with no `zodiac.toml` in its folder or above runs alone, with the core only: no module is loaded. When it then fails to compile, the errors are followed by `note: no zodiac.toml; only the core is available, so module functions are not declared (create a project file to add modules)`.
 - The project folder becomes the working directory, `/` is the project folder and `data:/` the player's data folder (see [Files](files.md#the-virtual-file-system)). Dev mode warns about names spelled in another case than on disk, and about writes to files that the release puts into its read-only pack.
 - Modules load from the `--module-dir` folders, then the kit's `modules` folder, then the project's `plugins` folder.
-- When the run reports an error and a desktop is available, the result window "Zodiac run - <game>" opens with every message, and `Run failed: <N> errors` is the last line on standard output. A lone script's window offers "Create project file" (Alt+P), which writes a `zodiac.toml` next to the script, never over an existing one. `--no-window` keeps everything on the console.
+- When the run reports an error and a desktop is available, the result window `Zodiac run - <game>` opens with every message, and `Run failed: <N> errors` is the last line on standard output. A lone script's window offers "Create project file" (Alt+P), which writes a `zodiac.toml` next to the script, never over an existing one. `--no-window` keeps everything on the console.
 
 Errors (exit code 2 unless noted):
 
 - `error: run takes at most one project directory or script; run zodiac help`
 - `error: --config cannot be combined with a project folder`
 - `error: script "<path>" does not exist`
-- A project file error, `zodiac.toml: error: ...` (see [zodiac.toml](project-file.md#errors-of-the-project-file)), or `error: config file "<file>" does not exist` with `--config`.
+- A project file error, `zodiac.toml: error: ...` (see [zodiac.toml](project-file.md#errors-of-the-project-file)), or `error: config file "<file>" does not exist` with `--config`. The project file's warnings, such as `zodiac.toml: warning: unknown key "[pack] writeable"`, never stop the run; `zodiac build` reports them too.
 - `error: script "<script>" is outside the project folder "<root>"` for a script given with `--config`.
 - `error: cannot use "<root>" as the working directory: <reason>`
 - A module error, such as `module "<name>" not found in: <folders>` or `module "<name>" failed to register: <reason>`.
@@ -146,7 +146,7 @@ zodiac build [project_dir|file.zs] [--output <dir>] [--config <file>] [--no-wind
 
 Builds a release of the game into `<project>/release` (or the `--output` folder): `<game>.exe`, the DLLs of the dynamic modules, `<game>.zpk` when the pack is external, and the plain assets. Release builds work on Windows only; elsewhere the command reports `error: release builds are not supported on this host yet`. See [Releases and patches](releases.md) for what a release holds and how to ship it.
 
-The last line on standard output is the summary: `Build succeeded: <path of the exe>` or `Build failed: <N> errors`. With a desktop, the result window "Zodiac build - <game>" then opens, and the command waits until you close it: use `--no-window` in a terminal. The window has "Open output folder" after a success, and "Create project file" for a lone script.
+The last line on standard output is the summary: `Build succeeded: <path of the exe>` or `Build failed: <N> errors`. With a desktop, the result window `Zodiac build - <game>` then opens, and the command waits until you close it: use `--no-window` in a terminal. The window has "Open output folder" after a success, and "Create project file" for a lone script.
 
 Errors and warnings (exit code 2 unless noted):
 

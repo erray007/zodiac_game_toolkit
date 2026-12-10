@@ -83,6 +83,6 @@ if(!restart_as_admin())
 
 ## Elevation and screen readers
 
-The UAC prompt appears on Windows' secure desktop, where only a screen reader installed on the computer can run. NVDA reads the prompt only when NVDA is installed, not when it runs as a portable copy; Narrator always reads it. A player using a portable NVDA hears nothing at the prompt: Alt+Y accepts it and Escape declines it. Tell your players this before the game asks for administrator rights.
+The UAC prompt appears on Windows' secure desktop, where only a screen reader installed on the computer can run. NVDA reads the prompt only when NVDA is installed, not when it runs as a portable copy; Narrator always reads it. A player using a portable NVDA hears nothing at the prompt: Alt with the underlined letter of the Yes button accepts it (Alt+Y on English Windows; the letter depends on the language of Windows), and Escape declines it. Tell your players this before the game asks for administrator rights.
 
 [Back to contents](#contents)

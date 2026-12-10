@@ -136,7 +136,7 @@ The texts:
 - A path rule's own text: `"<path>" leaves its mount`, `"<path>" is a host path; set [files] host_paths = true to use it`, `"<path>" is not a valid file name`, or an ambiguity's `"<path>" matches both "<a>" and "<b>"; rename one of them`.
 - `"<path>" is in a read-only pack; save files in data:/ instead`: a write to a name that a read-only pack (a release's pack, a patch) holds or covers.
 - Otherwise `cannot <verb> "<path>": <reason>`. The verb is `read` (reading, opening with `r`, `r+` of a missing file, the source of a copy or move), `write` (opening with `w` or `a`, `r+` otherwise, writing, syncing, the save when a file closes, write_file, append_file, the target of a copy or move), `delete` (delete_file, delete_directory, and the source of a move made by copying) or `create` (create_directory).
-- The reasons: `file not found`, `access denied`, `damaged data`, `is a directory`, `not a directory`, `directory not empty`, `disk full`, `input/output error`.
+- The reasons: `file not found`, `access denied`, `damaged data`, `is a directory`, `not a directory`, `directory not empty`, `disk full`, `input/output error`, and, where no text of its own applies (such as a pack entry name that is too long), `invalid path`, `in a read-only pack` and `ambiguous name`.
 
 ```angelscript
 void main()

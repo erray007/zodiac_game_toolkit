@@ -9,6 +9,9 @@
 //   behaviours, destructors and the template callback.
 // - The documented declarations are the lines of the fenced blocks whose info string is "declaration" in docs/api/*.md. The test
 //   fails listing every registered declaration no page documents, and every documented one the runtime does not register.
+// - A declaration documented twice (on one page or two) is a problem too.
+// - An example line "[type] name = expression; // literal" (the whole comment one number, true, false or string literal) gets a check
+//   that name holds that value (with_value_check); free-text comments are not checked.
 // - Every fenced block whose info string is "angelscript" is a complete example script: it is compiled as a module of its own
 //   against the same engine (its messages name the page and the page's line) and must compile without an error or a warning;
 //   then its main() runs on a new context, with an empty folder of its own mounted read-write at "/" and another at "data:/", and
@@ -28,6 +31,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -264,12 +268,29 @@ Place place;
 std::string code;
 };
 struct Pages{
-// Each documented declaration and where it is first written.
+// Each documented declaration and where it is written (a second place is a problem).
 std::map<std::string,Place> declarations;
 std::vector<Example> examples;
 std::vector<std::string> problems;
 int page_count=0;
+// How many example lines got a check of their comment's value (with_value_check).
+int value_checks=0;
 };
+// An example line "[type] name = expression; // literal", whose whole comment is one literal (a number, true, false or a string literal),
+// states the value name holds afterwards. The check is added on the same line, before the comment, so line numbers stay the page's:
+// a wrong value throws "the comment's value of <name> is wrong". Any other comment ("// about 1", "// 1, 2, 3") is free text, left as is.
+std::string with_value_check(const std::string& line,int& checks)
+{
+static const std::regex statement(R"(^(\s*(?:[A-Za-z_][\w:<>@]*\s+)?([A-Za-z_]\w*)\s*=\s*[^=\s].*;)\s*//\s*(.*?)\s*$)");
+static const std::regex literal(R"(^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|"(?:[^"\\]|\\.)*")$)");
+std::smatch match;
+if(!std::regex_match(line,match,statement))return line;
+const std::string value=match[3].str();
+if(!std::regex_match(value,literal))return line;
+++checks;
+const std::string name=match[2].str();
+return match[1].str()+" if(!("+name+" == "+value+")){throw(\"the comment's value of "+name+" is wrong\");} // "+value;
+}
 std::string trimmed(std::string_view text)
 {
 const std::size_t first=text.find_first_not_of(" \t\r");
@@ -309,8 +330,11 @@ continue;
 if(line!="```"){
 if(info=="declaration"){
 const std::string declaration=trimmed(line);
-if(!declaration.empty())pages.declarations.try_emplace(declaration,Place{page,number});
+if(declaration.empty())continue;
+const auto [first,added]=pages.declarations.try_emplace(declaration,Place{page,number});
+if(!added)pages.problems.push_back(where({page,number})+": \""+declaration+"\" is documented twice; it is also at "+where(first->second));
 }
+else if(info=="angelscript")code.append(with_value_check(line,pages.value_checks)).push_back('\n');
 else code.append(line).push_back('\n');
 continue;
 }
@@ -321,6 +345,20 @@ if(inside)pages.problems.push_back(where(start)+": the fenced block is not close
 }
 return pages;
 }
+}
+
+TEST_CASE("a comment that is one literal becomes a check of the value; any other comment stays free text")
+{
+int checks=0;
+CHECK(with_value_check("int a = abs(-7); // 7",checks)=="int a = abs(-7); if(!(a == 7)){throw(\"the comment's value of a is wrong\");} // 7");
+CHECK(with_value_check("text = 3; // \"3\"",checks)=="text = 3; if(!(text == \"3\")){throw(\"the comment's value of text is wrong\");} // \"3\"");
+CHECK(with_value_check("string r = exception_info(); // \"\\\"x\\\" is not a number\"",checks).contains("if(!(r == \"\\\"x\\\" is not a number\"))"));
+CHECK(checks==3);
+for(const char* line:{"double d = 20 * log10(0.5); // about -6.02","bool same = a == b; // true: same","slots.resize(5); // 1, 2, 3","later -= 60000; // 5","date_time epoch; // 1970-01-01","bool b = x == y;"}){
+CAPTURE(line);
+CHECK(with_value_check(line,checks)==line);
+}
+CHECK(checks==3);
 }
 
 TEST_CASE("the script API reference documents exactly the registered declarations, and its examples compile and run")
@@ -422,6 +460,8 @@ engine->GarbageCollect(asGC_FULL_CYCLE);
 runtime.vfs().unmount(&owner);
 }
 context->Release();
-MESSAGE(pages.examples.size()<<" examples compiled and run");
+MESSAGE(pages.examples.size()<<" examples compiled and run, with "<<pages.value_checks<<" comment values checked");
+// The pages state many values in comments; none checked would mean the pattern no longer sees them.
+CHECK(pages.value_checks>100);
 }
 }
