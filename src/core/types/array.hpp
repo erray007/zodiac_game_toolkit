@@ -116,6 +116,14 @@ static ArrayCache* cache_for(asITypeInfo* type) noexcept;
 // Appends a copy of text, copy-constructed in memory from asAllocMem (as the engine allocates value types), into the room
 // create_strings made; false after a raised failure ("out of memory", or past that room).
 bool append_string(const String& text) noexcept;
+// An empty array of type with room for exactly capacity elements, for a native producer that then appends objects it already
+// has with append_adopted: no element is default constructed to be replaced (dictionary clone() builds array<dictionary>
+// this way, without throwaway dictionaries). nullptr after a raised failure.
+static ScriptArray* create_reserved(asITypeInfo* type,int capacity) noexcept;
+// Appends object (an element of an array of objects or handles, null only for handles), taking over one reference to it, into
+// the room create_reserved made. False after a raised failure ("out of memory" past that room or for other element types);
+// the reference then stays the caller's.
+bool append_adopted(void* object) noexcept;
 
 void add_ref() const noexcept;
 void release() const noexcept;

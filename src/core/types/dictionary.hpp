@@ -22,6 +22,39 @@
 //   min(index, length()-1-index) steps, and throws "index out of range" outside [0, length()-1]. move costs index_of's walk
 //   plus the shorter of the walks from the key and from the nearer end to index. None of them runs script code or
 //   allocates, and a remove or re-insert keeps the order of the other keys.
+// - Neighbours and names: bool key_after(key, string &out next) and key_before(key, string &out previous) give the key's
+//   neighbour in O(1); they return false and set the out string to "" when key is missing or at that end. bool rename(key,
+//   new_key) checks in this order: a missing key returns false, new_key equal to key (byte for byte) returns true, a new_key
+//   that is another key already returns false; otherwise the entry (its value and its position) takes the name new_key in O(1).
+// - Sorting (keys compare by their bytes as unsigned values, which is string's opCmp and array<string>'s sort() order):
+//   void sort_keys(bool nested = false) puts the keys in that order and does nothing, allocating nothing, when they are in it
+//   already; with nested, every dictionary reachable through the values, and through the elements of array<dictionary@> and
+//   array<dictionary> values, is sorted too, each dictionary and array visited once, so cycles end. void sort(dictionary_less@
+//   less) is a stable bottom-up merge sort by bool less(a_key, a, b_key, b) (funcdef dictionary_less): every loop is bounded by
+//   indices only, so no answer of less (inconsistent, random, stateful) can read or write out of range, and two runs already in
+//   order are joined after one call, so a sorted dictionary costs length()-1 calls. The order is relinked only after every call
+//   finished and the entries are still the same; otherwise the dictionary is left as it was and: a null less throws "the
+//   comparison is null" (also with fewer than 2 keys); an exception in less is thrown again with the same text; a suspended
+//   less throws "the comparison did not finish"; an aborted one aborts the caller; and any insert, remove, clear, rename,
+//   deserialize, assignment, move or sort of the dictionary meanwhile (each bumps a generation counter, which sort compares
+//   after every call, so an entry removed and another inserted in its place is seen) throws "the dictionary changed during
+//   sort". set_sorted(key, value) (also int64 and double) replaces an existing key's value in place, as set does, and inserts a
+//   new key before the first key (from the front) that sorts after it, or last when none does. The largest key is remembered
+//   until the next change of the entries (by the generation counter), so filling a dictionary in key order is O(1) per key;
+//   otherwise it costs one walk from the front.
+// - dictionary_type type_of(key) (enum dictionary_type, the NVGT plugin's zodiac_dictionary_type with dt_ for zdt_): dt_missing
+//   (-1) for a missing key, dt_none for an empty value, dt_bool, dt_int64 (every integer type and enums), dt_double (float and
+//   double), dt_string, dt_dictionary (a dictionary by value or by handle, null handles included), dt_array (any array<T>, by
+//   value or by handle, null handles included) or dt_object (anything else). O(1), no allocation.
+// - dictionary@ clone() const: a deep copy that keeps sharing and cycles: every dictionary, and every array of a type the text
+//   format knows (bool, the integer types, float, double, string, dictionary@, dictionary), reachable through the values is
+//   copied once, so shared and cyclic structure comes back with its shape (a dictionary holding itself gets a clone holding the
+//   clone); other handles are shared and other objects held by value are copied as assignment copies them. Phase one reads
+//   everything into private copies without running script code or telling the garbage collector of anything; phase two copies
+//   the objects held by value (script code may run, and reaches nothing of the clone); phase three hands the new dictionaries to
+//   the collector and links them. No dictionary is made only to be thrown away (arrays of dictionaries are built from the
+//   clones through ScriptArray::create_reserved). A failed copy throws "cannot copy a value of type <type>" (or its own
+//   exception) and clone() returns null.
 // - Values: every integer type (and enums) is stored as int64 (uint64 bit for bit), float and double as double, bool as
 //   bool; objects as their own copy (a counted reference for handles, null handles included). An empty value (a key made
 //   by d[key]) has type id 0. Reading converts between all numeric types and bool (integers wrap, doubles truncate and
@@ -74,6 +107,10 @@
 namespace zodiac {
 struct DictionaryCache;
 class ScriptArray;
+class DictionaryCloner;
+
+// What type_of() returns: the script enum dictionary_type (dt_missing, dt_none, ...).
+enum class DictionaryType:int {missing=-1,none,boolean,int64,float64,string,dictionary,array,object};
 
 class DictionaryValue {
 public:
@@ -120,6 +157,7 @@ void enum_references(asIScriptEngine* engine) noexcept;
 void release_references(asIScriptEngine* engine) noexcept;
 private:
 friend class Dictionary;
+friend class DictionaryCloner;
 union Payload {
 std::int64_t integer;
 double number;
@@ -183,6 +221,20 @@ bool move(const String& key,int index) noexcept;
 int index_of(const String& key) const noexcept;
 // The key at index, or nullptr when index is outside [0, length()-1].
 const String* key_at(int index) const noexcept;
+// The neighbours, rename, sorting, type_of and clone of the contract. key_after, key_before, rename and set_sorted throw
+// std::bad_alloc (and then change nothing); sort_keys throws std::bad_alloc only when it has to sort (then nothing changed);
+// sort and clone raise their failures as script exceptions (clone then returns nullptr, otherwise a dictionary with one
+// reference for the caller).
+bool key_after(const String& key,String& next) const;
+bool key_before(const String& key,String& previous) const;
+bool rename(const String& key,const String& new_key);
+DictionaryType type_of(const String& key) const noexcept;
+void sort_keys(bool nested);
+void sort(asIScriptFunction* less) noexcept;
+bool set_sorted(const String& key,const void* ref,int type_id);
+void set_sorted(const String& key,std::int64_t value);
+void set_sorted(const String& key,double value);
+Dictionary* clone() const;
 // The keys in insertion order; nullptr after a raised failure.
 ScriptArray* keys() const noexcept;
 // Replaces the content with copies of other's; false after a raised failure (the content is then unchanged).
@@ -206,6 +258,7 @@ static void operator delete(void* block) noexcept;
 private:
 friend class DictionaryWriter;
 friend class DictionaryReader;
+friend class DictionaryCloner;
 // Tests read the index through it (probe lengths); defined only by them.
 friend struct DictionaryTestAccess;
 struct Entry;
@@ -252,6 +305,19 @@ std::uint32_t walk(std::uint32_t index,std::uint32_t steps,bool backward) const 
 void free_entry(std::uint32_t index) noexcept;
 // Moves every entry of source (a private temporary) into this dictionary, replacing its content.
 void commit(Dictionary& source);
+// Chains the count live entries index_at(0) ... index_at(count-1), each exactly once, in that order.
+template<class IndexAt>
+void relink(IndexAt index_at,std::uint32_t count) noexcept;
+// sort_keys() of this dictionary alone.
+void sort_own_keys();
+// set_sorted's insert: value receives what the entry held before (or a stray value of a reused entry).
+void put_sorted(const String& key,DictionaryValue& value);
+// Remembers the last entry as the largest key, valid until the entries change.
+void remember_largest(std::uint32_t index) noexcept
+{
+largest_=index;
+largest_generation_=generation_;
+}
 
 // What a lookup reads comes first: the index, its mask, the cache get() converts with and the segments (with the object
 // on a 64-byte boundary, the first line holds these and segments 0-4, the first 496 entries).
@@ -270,6 +336,12 @@ std::uint32_t free_;
 std::uint32_t first_;
 std::uint32_t last_;
 std::uint32_t clearing_=0;
+// The entry holding the largest key, valid while largest_generation_ equals generation_ (set_sorted's fast path).
+std::uint32_t largest_=0;
+// Bumped by every change of the entries or their order (insert, remove, clear, rename, moves, relinking): sort() compares it
+// after each call of the comparison. 64 bits, so it never wraps around to a value a sort saw.
+std::uint64_t generation_=0;
+std::uint64_t largest_generation_=~std::uint64_t{0};
 };
 
 // Registers dictionary_value and dictionary; throws std::runtime_error naming the declaration the engine refuses.

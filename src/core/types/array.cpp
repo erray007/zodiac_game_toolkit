@@ -707,6 +707,33 @@ store_pointer(slot(count_),memory);
 return true;
 }
 
+ScriptArray* ScriptArray::create_reserved(asITypeInfo* type,int capacity) noexcept
+{
+if(capacity<0){
+raise(count_error);
+return nullptr;
+}
+ScriptArray* array=allocate(type);
+if(!array)return nullptr;
+if(!array->set_capacity(static_cast<std::uint32_t>(capacity))){
+array->release();
+return nullptr;
+}
+array->notify_gc();
+return array;
+}
+
+bool ScriptArray::append_adopted(void* object) noexcept
+{
+if(count_>=capacity_||(kind_!=Kind::object&&kind_!=Kind::handle)||(!object&&kind_!=Kind::handle)){
+raise(memory_error);
+return false;
+}
+store_pointer(slot(count_),object);
+++count_;
+return true;
+}
+
 ScriptArray* ScriptArray::create(asITypeInfo* type,int length,const void* value) noexcept
 {
 if(length<0){

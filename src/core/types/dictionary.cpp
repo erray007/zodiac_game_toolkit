@@ -18,6 +18,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -695,6 +696,8 @@ last_=index;
 
 void Dictionary::unlink(std::uint32_t index) noexcept
 {
+// Every remove and move unlinks first.
+++generation_;
 Entry& item=entry(index);
 if(item.prev!=no_entry)entry(item.prev).next=item.next;
 else first_=item.next;
@@ -829,6 +832,7 @@ item.key=std::move(key);
 // A value written through a stale reference after this entry was removed comes back to the caller for release.
 item.value.swap(value);
 link_last(index);
+++generation_;
 std::uint32_t position=home(hash);
 while(index_[position].entry)position=(position+1)&mask_;
 index_[position]=Slot{hash,index+1,0};
@@ -941,6 +945,7 @@ void Dictionary::clear() noexcept
 {
 // First every entry is unlinked, so script code run by the releases below finds an empty, consistent dictionary (and may
 // fill it again); the unlinked entries are marked pending and released one by one.
+++generation_;
 if(index_&&live_)std::memset(index_,0,(std::size_t{mask_}+1)*sizeof(Slot));
 for(std::uint32_t index=first_;index!=no_entry;){
 Entry& item=entry(index);
@@ -1222,6 +1227,29 @@ if(!(type->GetFlags()&asOBJ_TEMPLATE)||std::strcmp(type->GetName(),"array")!=0)r
 const char* space=type->GetNamespace();
 return !space||!*space;
 }
+// The text format's tag of array<T> by T's type id; false for element types it cannot write.
+bool array_tag_of(const DictionaryCache& cache,int element_type_id,ArrayTag& tag) noexcept
+{
+switch(element_type_id){
+case asTYPEID_BOOL:tag=ArrayTag::boolean;return true;
+case asTYPEID_INT8:tag=ArrayTag::int8;return true;
+case asTYPEID_INT16:tag=ArrayTag::int16;return true;
+case asTYPEID_INT32:tag=ArrayTag::int32;return true;
+case asTYPEID_INT64:tag=ArrayTag::int64;return true;
+case asTYPEID_UINT8:tag=ArrayTag::uint8;return true;
+case asTYPEID_UINT16:tag=ArrayTag::uint16;return true;
+case asTYPEID_UINT32:tag=ArrayTag::uint32;return true;
+case asTYPEID_UINT64:tag=ArrayTag::uint64;return true;
+case asTYPEID_FLOAT:tag=ArrayTag::float32;return true;
+case asTYPEID_DOUBLE:tag=ArrayTag::float64;return true;
+default:break;
+}
+if(element_type_id==cache.string_type_id)tag=ArrayTag::string;
+else if(element_type_id==(cache.dictionary_type_id|asTYPEID_OBJHANDLE))tag=ArrayTag::dictionary_handle;
+else if(element_type_id==cache.dictionary_type_id)tag=ArrayTag::dictionary_object;
+else return false;
+return true;
+}
 }
 
 asITypeInfo* DictionaryCache::array_type(ArrayTag tag) noexcept
@@ -1328,34 +1356,12 @@ out_.append(tag).push_back(' ');
 append_quoted(out_,key.bytes());
 out_.push_back(' ');
 }
-bool tag_of(int element_type_id,ArrayTag& tag) const noexcept
-{
-switch(element_type_id){
-case asTYPEID_BOOL:tag=ArrayTag::boolean;return true;
-case asTYPEID_INT8:tag=ArrayTag::int8;return true;
-case asTYPEID_INT16:tag=ArrayTag::int16;return true;
-case asTYPEID_INT32:tag=ArrayTag::int32;return true;
-case asTYPEID_INT64:tag=ArrayTag::int64;return true;
-case asTYPEID_UINT8:tag=ArrayTag::uint8;return true;
-case asTYPEID_UINT16:tag=ArrayTag::uint16;return true;
-case asTYPEID_UINT32:tag=ArrayTag::uint32;return true;
-case asTYPEID_UINT64:tag=ArrayTag::uint64;return true;
-case asTYPEID_FLOAT:tag=ArrayTag::float32;return true;
-case asTYPEID_DOUBLE:tag=ArrayTag::float64;return true;
-default:break;
-}
-if(element_type_id==cache_.string_type_id)tag=ArrayTag::string;
-else if(element_type_id==(cache_.dictionary_type_id|asTYPEID_OBJHANDLE))tag=ArrayTag::dictionary_handle;
-else if(element_type_id==cache_.dictionary_type_id)tag=ArrayTag::dictionary_object;
-else return false;
-return true;
-}
 void array(const String& key,int type_id,const ScriptArray* items,int depth)
 {
 asITypeInfo* type=cache_.engine->GetTypeInfoById(type_id);
 const int element_type_id=type->GetSubTypeId();
 ArrayTag tag;
-if(!tag_of(element_type_id,tag))unsupported(key,type_id);
+if(!array_tag_of(cache_,element_type_id,tag))unsupported(key,type_id);
 if(depth>Dictionary::max_depth)fail(key,"nested too deeply");
 line_start(array_tag_names[static_cast<int>(tag)],key);
 if(!items){
@@ -1604,6 +1610,658 @@ commit(parsed);
 return true;
 }
 
+// ---- Dictionary: neighbours, rename, types, sorting and clone ----
+
+namespace {
+// An open-addressing map from object addresses to numbers (linear probing, power-of-two size, at most half full) for the walks of
+// sort_keys(true) and clone(); it allocates on its first insert only.
+class AddressMap {
+public:
+AddressMap() noexcept=default;
+~AddressMap()
+{
+heap::release(slots_);
+}
+AddressMap(const AddressMap&)=delete;
+AddressMap& operator=(const AddressMap&)=delete;
+// The number stored for key, or no_entry.
+std::uint32_t find(const void* key) const noexcept
+{
+if(!slots_)return no_entry;
+for(std::size_t at=spread(key)&mask_;;at=(at+1)&mask_){
+const Slot& slot=slots_[at];
+if(slot.key==key)return slot.value;
+if(!slot.key)return no_entry;
+}
+}
+// Stores value for key, which must be missing. Throws std::bad_alloc, and then stores nothing.
+void insert(const void* key,std::uint32_t value)
+{
+if((count_+1)*2>size())grow();
+place(key,value);
+++count_;
+}
+// True when key was missing; it is stored now. Throws std::bad_alloc.
+bool add(const void* key)
+{
+if(find(key)!=no_entry)return false;
+insert(key,0);
+return true;
+}
+private:
+struct Slot {
+const void* key;
+std::uint32_t value;
+};
+std::size_t size() const noexcept
+{
+return slots_?mask_+1:0;
+}
+// splitmix64's finalizer: addresses differ mostly in their middle bits.
+static std::size_t spread(const void* key) noexcept
+{
+std::uint64_t value=static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(key));
+value=(value^(value>>30))*0xBF58476D1CE4E5B9u;
+value=(value^(value>>27))*0x94D049BB133111EBu;
+return static_cast<std::size_t>(value^(value>>31));
+}
+void place(const void* key,std::uint32_t value) noexcept
+{
+std::size_t at=spread(key)&mask_;
+while(slots_[at].key)at=(at+1)&mask_;
+slots_[at]=Slot{key,value};
+}
+void grow()
+{
+const std::size_t old_size=size();
+const std::size_t new_size=old_size?old_size*2:16;
+auto* slots=static_cast<Slot*>(heap::allocate(new_size*sizeof(Slot)));
+if(!slots)throw std::bad_alloc();
+for(std::size_t at=0;at<new_size;++at)slots[at]=Slot{nullptr,0};
+Slot* const old=slots_;
+slots_=slots;
+mask_=new_size-1;
+for(std::size_t at=0;at<old_size;++at){
+if(old[at].key)place(old[at].key,old[at].value);
+}
+heap::release(old);
+}
+Slot* slots_=nullptr;
+std::size_t mask_=0;
+std::size_t count_=0;
+};
+// A key for sort_keys(): its first 8 bytes as a big-endian number (zero-padded), so most comparisons are one integer compare and
+// read no key bytes; equal prefixes fall back to the bytes after them.
+struct KeyedEntry {
+std::uint64_t prefix;
+const char* data;
+std::uint32_t size;
+std::uint32_t index;
+};
+std::uint64_t key_prefix(std::string_view bytes) noexcept
+{
+std::uint64_t prefix=0;
+std::memcpy(&prefix,bytes.data(),std::min<std::size_t>(bytes.size(),sizeof prefix));
+if constexpr(std::endian::native==std::endian::little)prefix=std::byteswap(prefix);
+return prefix;
+}
+bool keyed_less(const KeyedEntry& a,const KeyedEntry& b) noexcept
+{
+if(a.prefix!=b.prefix)return a.prefix<b.prefix;
+// The first min(8, both sizes) bytes are equal: compare what follows them.
+const std::size_t skip=std::min<std::size_t>({sizeof a.prefix,a.size,b.size});
+return std::string_view(a.data+skip,a.size-skip)<std::string_view(b.data+skip,b.size-skip);
+}
+}
+
+bool Dictionary::key_after(const String& key,String& next) const
+{
+const std::uint32_t found=find_position(key,key.table_hash());
+const std::uint32_t at=found==no_entry?no_entry:entry(index_[found].entry-1).next;
+if(at==no_entry){
+next=String();
+return false;
+}
+next=entry(at).key;
+return true;
+}
+
+bool Dictionary::key_before(const String& key,String& previous) const
+{
+const std::uint32_t found=find_position(key,key.table_hash());
+const std::uint32_t at=found==no_entry?no_entry:entry(index_[found].entry-1).prev;
+if(at==no_entry){
+previous=String();
+return false;
+}
+previous=entry(at).key;
+return true;
+}
+
+bool Dictionary::rename(const String& key,const String& new_key)
+{
+const std::uint32_t found=find_position(key,key.table_hash());
+if(found==no_entry)return false;
+if(string_detail::same_text(key.bytes(),new_key.bytes()))return true;
+const std::uint64_t hash=new_key.table_hash();
+if(find_position(new_key,hash)!=no_entry)return false;
+// The name is copied first, so a failed copy (std::bad_alloc) changes nothing; after it only slots move. The key count stays the
+// same, so the index stays at most half full.
+String name(new_key);
+const std::uint32_t index=index_[found].entry-1;
+entry(index).key=std::move(name);
+erase_position(found);
+std::uint32_t position=home(hash);
+while(index_[position].entry)position=(position+1)&mask_;
+index_[position]=Slot{hash,index+1,0};
+++generation_;
+return true;
+}
+
+DictionaryType Dictionary::type_of(const String& key) const noexcept
+{
+const DictionaryValue* value=find(key);
+if(!value)return DictionaryType::missing;
+switch(value->type_id()){
+case 0:return DictionaryType::none;
+case asTYPEID_BOOL:return DictionaryType::boolean;
+case asTYPEID_INT64:return DictionaryType::int64;
+case asTYPEID_DOUBLE:return DictionaryType::float64;
+default:break;
+}
+// Every other value is an object or a handle (null ones keep their type).
+const asITypeInfo* type=value->object_type();
+if(type==cache_->string_type)return DictionaryType::string;
+if(type==cache_->dictionary_type)return DictionaryType::dictionary;
+return is_array_type(type)?DictionaryType::array:DictionaryType::object;
+}
+
+template<class IndexAt>
+void Dictionary::relink(IndexAt index_at,std::uint32_t count) noexcept
+{
+++generation_;
+std::uint32_t previous=no_entry;
+Entry* previous_item=nullptr;
+for(std::uint32_t at=0;at<count;++at){
+const std::uint32_t index=index_at(at);
+Entry& item=entry(index);
+item.prev=previous;
+if(previous_item)previous_item->next=index;
+else first_=index;
+previous=index;
+previous_item=&item;
+}
+if(previous_item)previous_item->next=no_entry;
+else first_=no_entry;
+last_=previous;
+}
+
+void Dictionary::sort_own_keys()
+{
+if(live_<2){
+if(live_)remember_largest(last_);
+return;
+}
+// Already in order (a dictionary kept sorted): nothing to relink and nothing allocated.
+std::string_view previous=entry(first_).key.bytes();
+bool sorted=true;
+for(std::uint32_t index=entry(first_).next;index!=no_entry;index=entry(index).next){
+const std::string_view bytes=entry(index).key.bytes();
+if(!(previous<bytes)){
+sorted=false;
+break;
+}
+previous=bytes;
+}
+if(!sorted){
+const std::uint32_t count=live_;
+auto keyed=std::make_unique_for_overwrite<KeyedEntry[]>(count);
+std::uint32_t at=0;
+for(std::uint32_t index=first_;index!=no_entry;index=entry(index).next){
+const std::string_view bytes=entry(index).key.bytes();
+keyed[at++]=KeyedEntry{key_prefix(bytes),bytes.data(),static_cast<std::uint32_t>(bytes.size()),index};
+}
+// Keys are unique, so the order is total and std::sort's instability cannot show.
+std::sort(keyed.get(),keyed.get()+count,keyed_less);
+relink([&keyed](std::uint32_t position){return keyed[position].index;},count);
+}
+remember_largest(last_);
+}
+
+void Dictionary::sort_keys(bool nested)
+{
+sort_own_keys();
+if(!nested)return;
+// Every dictionary reachable through the values, and every array of dictionaries, each once (this one is marked first, so a cycle
+// back to it ends). Sorting runs no script code, so nothing changes while the walk goes on.
+AddressMap seen;
+seen.add(this);
+std::vector<Dictionary*> pending;
+const DictionaryCache& cache=*cache_;
+const auto reach=[&](const Dictionary& from){
+for(std::uint32_t index=from.first_;index!=no_entry;index=from.entry(index).next){
+const DictionaryValue& value=from.entry(index).value;
+void* object=value.object();
+if(!object)continue;
+const asITypeInfo* type=value.object_type();
+if(type==cache.dictionary_type){
+if(seen.add(object))pending.push_back(static_cast<Dictionary*>(object));
+continue;
+}
+ArrayTag tag;
+if(!is_array_type(type)||!array_tag_of(cache,type->GetSubTypeId(),tag))continue;
+if(tag!=ArrayTag::dictionary_handle&&tag!=ArrayTag::dictionary_object)continue;
+if(!seen.add(object))continue;
+const auto* items=static_cast<const ScriptArray*>(object);
+const int count=items->length();
+for(int at=0;at<count;++at){
+const void* element=items->at(at);
+void* dictionary=tag==ArrayTag::dictionary_handle?load_pointer(element):const_cast<void*>(element);
+if(dictionary&&seen.add(dictionary))pending.push_back(static_cast<Dictionary*>(dictionary));
+}
+}
+};
+reach(*this);
+while(!pending.empty()){
+Dictionary* next=pending.back();
+pending.pop_back();
+next->sort_own_keys();
+reach(*next);
+}
+}
+
+void Dictionary::sort(asIScriptFunction* less) noexcept
+{
+if(!less){
+raise_script_exception("the comparison is null");
+return;
+}
+if(live_<2)return;
+const std::uint32_t count=live_;
+// Both buffers exist before any script code runs; the merges only move entry numbers between them.
+auto* const order=static_cast<std::uint32_t*>(heap::allocate(std::size_t{count}*2*sizeof(std::uint32_t)));
+if(!order){
+raise_script_exception("out of memory");
+return;
+}
+std::uint32_t* const scratch=order+count;
+{
+std::uint32_t at=0;
+for(std::uint32_t index=first_;index!=no_entry;index=entry(index).next)order[at++]=index;
+}
+// The comparison may drop every other reference to this dictionary.
+add_ref();
+const std::uint64_t generation=generation_;
+asIScriptEngine* const engine=cache_->engine;
+// On the active context, nested with PushState, when it belongs to this engine; otherwise on a context of the engine's pool.
+asIScriptContext* context=asGetActiveContext();
+const bool nested=context&&context->GetEngine()==engine&&context->PushState()>=0;
+if(!nested)context=engine->RequestContext();
+// How the calls ended: every one finished (asEXECUTION_FINISHED), or the state of the first that did not (asERROR when the
+// comparison could not be prepared), or changed when the entries changed meanwhile.
+int state=asEXECUTION_FINISHED;
+bool changed=false;
+bool complete=false;
+std::string exception;
+bool lost_text=false;
+if(context){
+// less(a, b) of entries a and b: 1 true, 0 false, -1 the sort stops. Entries never move, so the keys and values handed out stay
+// valid memory whatever the comparison does. Prepare() of the function the context ran last only resets the arguments.
+const auto compare=[&](std::uint32_t a,std::uint32_t b)->int{
+Entry& first=entry(a);
+Entry& second=entry(b);
+if(context->Prepare(less)<0){
+state=asERROR;
+return -1;
+}
+context->SetArgAddress(0,&first.key);
+context->SetArgAddress(1,&first.value);
+context->SetArgAddress(2,&second.key);
+context->SetArgAddress(3,&second.value);
+const int result=context->Execute();
+if(result!=asEXECUTION_FINISHED){
+state=result;
+if(result==asEXECUTION_EXCEPTION){
+try{
+const char* text=context->GetExceptionString();
+exception=text?text:"";
+}
+catch(...){
+lost_text=true;
+}
+}
+return -1;
+}
+if(generation_!=generation){
+changed=true;
+return -1;
+}
+return context->GetReturnByte()!=0?1:0;
+};
+// Bottom-up merge sort: every loop is bounded by indices, never by what less answers, so any answer keeps every access in range and
+// the buffer a permutation of the entries. Stable: the right run's entry goes first only when it is less than the left run's.
+std::uint32_t* from=order;
+std::uint32_t* to=scratch;
+complete=true;
+for(std::size_t width=1;complete&&width<count;width*=2){
+for(std::size_t low=0;low<count;low+=2*width){
+const std::size_t middle=std::min<std::size_t>(low+width,count);
+const std::size_t high=std::min<std::size_t>(low+2*width,count);
+if(middle<high){
+// Two runs already in order (the right one's first is not less than the left one's last) are joined after this one call.
+const int crossed=middle-low==1?1:compare(from[middle],from[middle-1]);
+if(crossed<0){
+complete=false;
+break;
+}
+if(crossed){
+std::size_t left=low;
+std::size_t right=middle;
+std::size_t out=low;
+while(left<middle&&right<high){
+const int first=compare(from[right],from[left]);
+if(first<0){
+complete=false;
+break;
+}
+to[out++]=first?from[right++]:from[left++];
+}
+if(!complete)break;
+while(left<middle)to[out++]=from[left++];
+while(right<high)to[out++]=from[right++];
+continue;
+}
+}
+std::memcpy(to+low,from+low,(high-low)*sizeof(std::uint32_t));
+}
+std::swap(from,to);
+}
+if(complete&&from!=order)std::memcpy(order,from,std::size_t{count}*sizeof(std::uint32_t));
+if(state==asEXECUTION_SUSPENDED){
+// A suspended call's frames are cleaned up by aborting it and preparing the comparison again, which also clears the suspend
+// and abort requests, so the caller goes on.
+context->Abort();
+if(context->Prepare(less)<0)context->Unprepare();
+}
+if(nested)context->PopState();
+else engine->ReturnContext(context);
+}
+if(!context){
+raise_script_exception("out of memory");
+}else if(state==asEXECUTION_ABORTED){
+// Passed on: the caller is aborted too.
+if(asIScriptContext* caller=asGetActiveContext())caller->Abort();
+}else if(state==asEXECUTION_EXCEPTION){
+raise_script_exception(lost_text?"out of memory":exception.c_str());
+}else if(state!=asEXECUTION_FINISHED){
+raise_script_exception("the comparison did not finish");
+}else if(changed||generation_!=generation){
+// Also a change by script code that ran while the context was given back.
+raise_script_exception("the dictionary changed during sort");
+}else if(complete){
+relink([order](std::uint32_t at){return order[at];},count);
+}
+heap::release(order);
+release();
+}
+
+void Dictionary::put_sorted(const String& key,DictionaryValue& value)
+{
+const std::uint64_t hash=key.table_hash();
+const std::uint32_t position=find_position(key,hash);
+if(position!=no_entry){
+entry(index_[position].entry-1).value.swap(value);
+return;
+}
+reserve(1);
+const std::string_view text=key.bytes();
+// before: the first key from the front that sorts after the new one (no_entry when none does: the new key goes last); largest: the
+// entry of the largest key when it is not the new one.
+std::uint32_t before=no_entry;
+std::uint32_t largest=no_entry;
+if(live_){
+if(largest_generation_==generation_){
+// The largest key is known: a new key after it goes last at once (filling in key order), otherwise a later key exists.
+if(!(entry(largest_).key.bytes()<text)){
+largest=largest_;
+before=first_;
+while(before!=no_entry&&!(text<entry(before).key.bytes()))before=entry(before).next;
+}
+}else{
+// One walk finds both the first key after the new one and the largest key.
+std::uint32_t top=first_;
+std::string_view top_bytes=entry(top).key.bytes();
+for(std::uint32_t index=first_;index!=no_entry;index=entry(index).next){
+const std::string_view bytes=entry(index).key.bytes();
+if(before==no_entry&&text<bytes)before=index;
+if(top_bytes<bytes){
+top=index;
+top_bytes=bytes;
+}
+}
+if(text<top_bytes)largest=top;
+}
+}
+const std::uint32_t index=insert_new(String(key),hash,value);
+if(before!=no_entry){
+unlink(index);
+link_before(index,before);
+}
+remember_largest(largest==no_entry?index:largest);
+}
+
+bool Dictionary::set_sorted(const String& key,const void* ref,int type_id)
+{
+DictionaryValue fresh;
+if(!fresh.make(ref,type_id,*cache_))return false;
+// fresh receives the previous value, released when it goes out of scope.
+put_sorted(key,fresh);
+return true;
+}
+
+void Dictionary::set_sorted(const String& key,std::int64_t value)
+{
+DictionaryValue fresh;
+fresh.set_integer(value);
+put_sorted(key,fresh);
+}
+
+void Dictionary::set_sorted(const String& key,double value)
+{
+DictionaryValue fresh;
+fresh.set_number(value);
+put_sorted(key,fresh);
+}
+
+// clone() (see the contract): phase one reads everything reachable from the source into private copies without running script code
+// or telling the garbage collector of anything; phase two copies the script objects held by value (their copies may run script
+// code, which can reach nothing phase one made); phase three hands the new dictionaries to the collector, builds the arrays of
+// dictionaries from them and links every copy into place. A failure before phase three frees everything at once; the cloner holds
+// one reference to every dictionary and array it made until it ends.
+class DictionaryCloner {
+public:
+explicit DictionaryCloner(DictionaryCache& cache) noexcept:cache_(cache) {}
+~DictionaryCloner()
+{
+for(const Node& node:nodes_)node.target->release();
+for(const ArrayCopy& copy:arrays_){
+if(copy.target)copy.target->release();
+}
+}
+DictionaryCloner(const DictionaryCloner&)=delete;
+DictionaryCloner& operator=(const DictionaryCloner&)=delete;
+// The clone with one reference for the caller; nullptr after a raised failure. Throws std::bad_alloc.
+Dictionary* clone(const Dictionary& source)
+{
+node_of(source);
+for(std::uint32_t at=0;at<nodes_.size();++at){
+if(!read(at))return nullptr;
+}
+for(DictionaryValue* value:copies_){
+DictionaryValue fresh;
+if(!fresh.make_object_copy(value->payload_.object,value->type_,value->type_id_,cache_))return nullptr;
+// The original, held since phase one, is released with fresh.
+value->swap(fresh);
+}
+for(const Node& node:nodes_)cache_.engine->NotifyGarbageCollectorOfNewObject(node.target,cache_.dictionary_type);
+for(ArrayCopy& copy:arrays_){
+if(!copy.target&&!build(copy))return nullptr;
+}
+for(const Link& link:links_){
+void* object;
+if(link.is_array){
+ScriptArray* items=arrays_[link.target].target;
+items->add_ref();
+object=items;
+}else{
+Dictionary* dictionary=nodes_[link.target].target;
+dictionary->add_ref();
+object=dictionary;
+}
+link.value->adopt(object,link.type,link.type_id);
+}
+Dictionary* result=nodes_[0].target;
+result->add_ref();
+return result;
+}
+private:
+struct Node {
+const Dictionary* source;
+Dictionary* target;
+};
+// A copied array: flat ones (numbers, strings) are copied in phase one; an array of dictionaries keeps its elements' node numbers
+// (elements_[first, first+count), no_entry for null) until phase three builds it.
+struct ArrayCopy {
+asITypeInfo* type;
+ScriptArray* target;
+std::uint32_t first;
+std::uint32_t count;
+};
+// A value that phase three points at a copied dictionary (a node) or array.
+struct Link {
+DictionaryValue* value;
+asITypeInfo* type;
+int type_id;
+std::uint32_t target;
+bool is_array;
+};
+std::uint32_t node_of(const Dictionary& source)
+{
+const std::uint32_t found=node_memo_.find(&source);
+if(found!=no_entry)return found;
+const auto at=static_cast<std::uint32_t>(nodes_.size());
+// Private until phase three: not known to the garbage collector, so a failure deletes it at once.
+Dictionary* target=new Dictionary(cache_);
+try{
+nodes_.push_back(Node{&source,target});
+}
+catch(...){
+target->release();
+throw;
+}
+node_memo_.insert(&source,at);
+return at;
+}
+// The copy of array source (of type, whose elements have tag), or no_entry after a raised failure.
+std::uint32_t array_of(const ScriptArray& source,asITypeInfo* type,ArrayTag tag)
+{
+const std::uint32_t found=array_memo_.find(&source);
+if(found!=no_entry)return found;
+const auto at=static_cast<std::uint32_t>(arrays_.size());
+if(tag==ArrayTag::dictionary_handle||tag==ArrayTag::dictionary_object){
+const auto count=static_cast<std::uint32_t>(source.length());
+const auto first=static_cast<std::uint32_t>(elements_.size());
+arrays_.push_back(ArrayCopy{type,nullptr,first,count});
+array_memo_.insert(&source,at);
+for(std::uint32_t item=0;item<count;++item){
+const void* element=source.at(static_cast<int>(item));
+if(tag==ArrayTag::dictionary_handle)element=load_pointer(element);
+elements_.push_back(element?node_of(*static_cast<const Dictionary*>(element)):no_entry);
+}
+return at;
+}
+// Numbers are copied as bytes, strings by their copy constructor: no script code, and these arrays are not garbage collected.
+ScriptArray* copy=source.slice(0,-1);
+if(!copy)return no_entry;
+try{
+arrays_.push_back(ArrayCopy{type,copy,0,0});
+}
+catch(...){
+copy->release();
+throw;
+}
+array_memo_.insert(&source,at);
+return at;
+}
+// Phase one for node at: its entries in order, each value copied, held for phase two, or left empty for a link.
+bool read(std::uint32_t at)
+{
+const Dictionary& source=*nodes_[at].source;
+Dictionary& target=*nodes_[at].target;
+target.reserve(source.live_);
+for(std::uint32_t index=source.first_;index!=no_entry;index=source.entry(index).next){
+const Dictionary::Entry& item=source.entry(index);
+const DictionaryValue& value=item.value;
+Link link{nullptr,value.type_,value.type_id_,no_entry,false};
+if(void* object=value.object()){
+if(value.type_==cache_.dictionary_type){
+link.target=node_of(*static_cast<const Dictionary*>(object));
+}else if(ArrayTag tag;is_array_type(value.type_)&&array_tag_of(cache_,value.type_->GetSubTypeId(),tag)){
+link.target=array_of(*static_cast<const ScriptArray*>(object),value.type_,tag);
+if(link.target==no_entry)return false;
+link.is_array=true;
+}
+}
+DictionaryValue copy;
+if(link.target==no_entry&&!copy.snapshot(value,cache_))return false;
+// A push_back that throws after the insert leaves the clone incomplete, but the clone then fails and is freed as a whole.
+const std::uint32_t slot=target.insert_new(String(item.key),item.key.table_hash(),copy);
+DictionaryValue& stored=target.entry(slot).value;
+if(link.target!=no_entry){
+link.value=&stored;
+links_.push_back(link);
+}else if(stored.counted_object()){
+copies_.push_back(&stored);
+}
+}
+return true;
+}
+// Phase three for an array of dictionaries: made with room for its elements, which are the clones themselves (no element is
+// default constructed to be replaced).
+bool build(ArrayCopy& copy)
+{
+ScriptArray* items=ScriptArray::create_reserved(copy.type,static_cast<int>(copy.count));
+if(!items)return false;
+copy.target=items;
+for(std::uint32_t item=0;item<copy.count;++item){
+const std::uint32_t element=elements_[copy.first+item];
+Dictionary* dictionary=element==no_entry?nullptr:nodes_[element].target;
+if(dictionary)dictionary->add_ref();
+if(!items->append_adopted(dictionary)){
+if(dictionary)dictionary->release();
+return false;
+}
+}
+return true;
+}
+
+DictionaryCache& cache_;
+std::vector<Node> nodes_;
+std::vector<ArrayCopy> arrays_;
+std::vector<std::uint32_t> elements_;
+std::vector<Link> links_;
+// Values holding a counted object by reference, replaced by their own copy in phase two.
+std::vector<DictionaryValue*> copies_;
+AddressMap node_memo_;
+AddressMap array_memo_;
+};
+
+Dictionary* Dictionary::clone() const
+{
+DictionaryCloner cloner(*cache_);
+return cloner.clone(*this);
+}
+
 // ---- Script bindings ----
 
 Dictionary* DictionaryCache::make_dictionary() noexcept
@@ -1782,6 +2440,44 @@ const String* key=self.key_at(index);
 if(!key)throw std::out_of_range("index out of range");
 return *key;
 }
+bool key_after(const Dictionary& self,const String& key,String& next)
+{
+return self.key_after(key,next);
+}
+bool key_before(const Dictionary& self,const String& key,String& previous)
+{
+return self.key_before(key,previous);
+}
+bool rename(Dictionary& self,const String& key,const String& new_key)
+{
+return self.rename(key,new_key);
+}
+void sort_keys(Dictionary& self,bool nested)
+{
+self.sort_keys(nested);
+}
+void sort_by(Dictionary& self,asIScriptFunction* less) noexcept
+{
+self.sort(less);
+// A handle passed to an application function is the function's to release.
+if(less)less->Release();
+}
+void set_sorted_any(Dictionary& self,const String& key,const void* ref,int type_id)
+{
+self.set_sorted(key,ref,type_id);
+}
+void set_sorted_integer(Dictionary& self,const String& key,const std::int64_t& value)
+{
+self.set_sorted(key,value);
+}
+void set_sorted_number(Dictionary& self,const String& key,const double& value)
+{
+self.set_sorted(key,value);
+}
+Dictionary* clone(const Dictionary& self)
+{
+return self.clone();
+}
 String serialize(const Dictionary& self)
 {
 return self.serialize();
@@ -1825,6 +2521,10 @@ void register_dictionary(asIScriptEngine* engine)
 {
 check(engine->RegisterObjectType("dictionary_value",sizeof(DictionaryValue),asOBJ_VALUE|asOBJ_ASHANDLE|asOBJ_GC|asGetTypeTraits<DictionaryValue>()),"dictionary_value");
 check(engine->RegisterObjectType("dictionary",0,asOBJ_REF|asOBJ_GC),"dictionary");
+check(engine->RegisterEnum("dictionary_type"),"dictionary_type");
+constexpr std::pair<const char*,DictionaryType> kinds[]={{"dt_missing",DictionaryType::missing},{"dt_none",DictionaryType::none},{"dt_bool",DictionaryType::boolean},{"dt_int64",DictionaryType::int64},{"dt_double",DictionaryType::float64},{"dt_string",DictionaryType::string},{"dt_dictionary",DictionaryType::dictionary},{"dt_array",DictionaryType::array},{"dt_object",DictionaryType::object}};
+for(const auto& [name,value]:kinds)check(engine->RegisterEnumValue("dictionary_type",name,static_cast<int>(value)),name);
+check(engine->RegisterFuncdef("bool dictionary_less(const string &in a_key, const dictionary_value &in a, const string &in b_key, const dictionary_value &in b)"),"dictionary_less");
 auto* cache=new DictionaryCache();
 cache->engine=engine;
 engine->SetUserData(cache,dictionary_cache_slot);
@@ -1885,6 +2585,16 @@ method("bool move_by(const string &in key, int delta)",asMETHOD(Dictionary,move_
 method("bool move(const string &in key, int index)",asMETHOD(Dictionary,move),asCALL_THISCALL);
 method("int index_of(const string &in key) const",asMETHOD(Dictionary,index_of),asCALL_THISCALL);
 method("string key_at(int index) const",asFUNCTION(guarded<&key_at>::call),asCALL_CDECL_OBJFIRST);
+method("bool key_after(const string &in key, string &out next) const",asFUNCTION(guarded<&key_after>::call),asCALL_CDECL_OBJFIRST);
+method("bool key_before(const string &in key, string &out previous) const",asFUNCTION(guarded<&key_before>::call),asCALL_CDECL_OBJFIRST);
+method("bool rename(const string &in key, const string &in new_key)",asFUNCTION(guarded<&rename>::call),asCALL_CDECL_OBJFIRST);
+method("dictionary_type type_of(const string &in key) const",asMETHOD(Dictionary,type_of),asCALL_THISCALL);
+method("void sort_keys(bool nested = false)",asFUNCTION(guarded<&sort_keys>::call),asCALL_CDECL_OBJFIRST);
+method("void sort(dictionary_less@ less)",asFUNCTION(sort_by),asCALL_CDECL_OBJFIRST);
+method("void set_sorted(const string &in key, const ?&in value)",asFUNCTION(guarded<&set_sorted_any>::call),asCALL_CDECL_OBJFIRST);
+method("void set_sorted(const string &in key, const int64 &in value)",asFUNCTION(guarded<&set_sorted_integer>::call),asCALL_CDECL_OBJFIRST);
+method("void set_sorted(const string &in key, const double &in value)",asFUNCTION(guarded<&set_sorted_number>::call),asCALL_CDECL_OBJFIRST);
+method("dictionary@ clone() const",asFUNCTION(guarded<&clone>::call),asCALL_CDECL_OBJFIRST);
 method("string serialize() const",asFUNCTION(guarded<&serialize>::call),asCALL_CDECL_OBJFIRST);
 method("bool deserialize(const string &in text)",asFUNCTION(guarded<&deserialize>::call),asCALL_CDECL_OBJFIRST);
 cache->dictionary_type=engine->GetTypeInfoByName("dictionary");
