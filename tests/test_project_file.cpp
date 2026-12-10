@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -332,11 +333,11 @@ CHECK(writable->pack.external);
 CHECK(writable->pack.enabled);
 }
 
-TEST_CASE("pack and release sections ignore unknown keys")
+TEST_CASE("unknown keys and sections change nothing and are warned about, sorted by section and key")
 {
 TempProject project;
 project.main_script();
-project.toml("[game]\nmain = \"main.zs\"\n[pack]\nwriteable = true\nlevel = \"max\"\n[files]\nhost_path = true\n[release]\nrun_as_administrator = true\n");
+project.toml("title = \"x\"\n[game]\nmain = \"main.zs\"\n[pack]\nwriteable = true\nlevel = \"max\"\n[files]\nhost_path = true\n[release]\nrun_as_administrator = true\n[gaem]\nname = \"x\"\n[build.sign]\ncommand = [\"x\", \"{file}\"]\ntool = \"y\"\n[build.other]\nx = 1\n");
 const auto result=zodiac::load_project(project.dir());
 INFO(result.error_or(""));
 REQUIRE(result.has_value());
@@ -344,6 +345,55 @@ CHECK_FALSE(result->pack.writable);
 CHECK_FALSE(result->pack.external);
 CHECK_FALSE(result->files.host_paths);
 CHECK_FALSE(result->release.run_as_admin);
+CHECK(result->warnings==std::vector<std::string>{
+"zodiac.toml: warning: unknown key \"[build] other\"",
+"zodiac.toml: warning: unknown key \"[build.sign] tool\"",
+"zodiac.toml: warning: unknown key \"[files] host_path\"",
+"zodiac.toml: warning: unknown section \"[gaem]\"",
+"zodiac.toml: warning: unknown key \"[pack] level\"",
+"zodiac.toml: warning: unknown key \"[pack] writeable\"",
+"zodiac.toml: warning: unknown key \"[release] run_as_administrator\"",
+"zodiac.toml: warning: unknown key \"title\"",
+});
+}
+
+TEST_CASE("every key of project_file_keys is read without a warning")
+{
+TempProject project;
+project.main_script();
+project.write("worker.zs","void main(){}\n");
+project.toml(
+"[game]\nname = \"g\"\nmain = \"main.zs\"\n"
+"[modules]\nstatic = []\ndynamic = []\n"
+"[core]\nexclude = [\"window\"]\n"
+"[diagnostics]\nconsole = \"never\"\ndialog = \"never\"\nfile = \"game.log\"\n"
+"[build]\nassets = [\"*.ogg\"]\nstrip_debug_info = true\n"
+"[build.sign]\ncommand = [\"sign\", \"{file}\"]\n"
+"[files]\nhost_paths = true\n"
+"[pack]\nenabled = true\nexternal = true\nwritable = false\nexclude = [\"a.txt\"]\n"
+"[release]\nrun_as_admin = true\n"
+"[workers]\nscripts = [\"worker.zs\"]\n");
+const auto result=zodiac::load_project(project.dir());
+INFO(result.error_or(""));
+REQUIRE(result.has_value());
+CHECK(result->warnings.empty());
+// The file above sets every listed key: one more key in the list, or one less, fails here.
+CHECK(std::size(zodiac::project_file_keys)==18);
+CHECK(result->release.run_as_admin);
+CHECK(result->files.host_paths);
+CHECK(result->build.strip_debug_info);
+CHECK(result->workers.size()==1);
+}
+
+TEST_CASE("load_project_file names its own file in warnings")
+{
+TempProject project;
+project.main_script();
+project.write("ayar.txt","[game]\nmain = \"main.zs\"\n[pack]\nwriteable = true\n");
+const auto result=zodiac::load_project_file(project.dir()/"ayar.txt");
+INFO(result.error_or(""));
+REQUIRE(result.has_value());
+CHECK(result->warnings==std::vector<std::string>{"ayar.txt: warning: unknown key \"[pack] writeable\""});
 }
 
 TEST_CASE("pack section type and pattern errors")

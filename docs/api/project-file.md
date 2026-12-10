@@ -40,7 +40,7 @@
 
 The folder that holds `zodiac.toml` is the project root, and every path in the file is relative to it, written with `/`. Only `[game] main` is required; every other key has a default. A section must be a table, so write it as `[section]` with its keys below.
 
-Keys the kit does not know are ignored: a misspelt key, such as `writeable` for `writable`, silently does nothing, so check the spelling against this page.
+A key or section the kit does not know does nothing, but `zodiac run` and `zodiac build` warn about it, so a misspelt key, such as `writeable` for `writable`, is noticed: `zodiac.toml: warning: unknown key "[pack] writeable"`. A key outside every section gives `zodiac.toml: warning: unknown key "<key>"`, and an unknown section `zodiac.toml: warning: unknown section "[<section>]"`. With `--config`, the warnings start with that file's name.
 
 [Back to contents](#contents)
 
@@ -90,6 +90,7 @@ Every error is one line. Errors about the file's content start with its name, `z
 - `zodiac.toml: error: [<section>] <key> must be an array of strings`
 - `zodiac.toml: error: no zodiac.toml in "<folder>"`; `zodiac.toml: error: cannot read "<file>"`; `zodiac.toml: error: invalid project directory "<folder>"`
 - `error: config file "<file>" does not exist` for a `--config` file.
+- The unknown-key warnings of [About the project file](#about-the-project-file), which never stop the game.
 
 The errors of single keys are listed with each key below.
 

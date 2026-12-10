@@ -811,6 +811,7 @@ if(kit_exe.empty())return fail(diagnostics,"error: cannot find the folder of the
 const KitLayout kit=kit_layout(kit_exe);
 auto project=project_of(options,diagnostics);
 if(!project)return project.error();
+for(const std::string& warning:project->warnings)diagnostics.report(ZODIAC_LOG_WARNING,warning);
 outcome.game_name=project->name;
 outcome.root=project->root;
 outcome.main_script=project->main_script;

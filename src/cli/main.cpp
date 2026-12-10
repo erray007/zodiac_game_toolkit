@@ -231,6 +231,8 @@ return exit_usage_error;
 }
 info.game_name=project->name;
 if(options.log_file.empty()&&!project->diagnostics.file.empty()&&!diagnostics.add_file_sink(project->diagnostics.file))return exit_usage_error;
+// Once every sink is there, so the project's log file gets them too.
+for(const std::string& warning:project->warnings)diagnostics.report(ZODIAC_LOG_WARNING,warning);
 // Every path from the command line is resolved (the module directories) or already used (the log file is open, the project root is absolute)
 // before the project root becomes the working directory, which happens before any module registers or script code runs, exactly as in a release.
 ScriptRuntime runtime(diagnostics,ModuleSearchPaths{dirs});

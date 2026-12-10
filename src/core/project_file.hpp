@@ -1,6 +1,9 @@
 // zodiac::load_project reads and validates <dir>/zodiac.toml (load_project_file any project file): the game name and main script, the modules a game uses, core parts to exclude, diagnostics output, build settings (assets, debug info, signing), file access ([files] host_paths), the release pack ([pack] enabled, external, writable, exclude), the executable's settings ([release] run_as_admin) and worker scripts.
 // toml++ is only included by project_file.cpp, so it never leaks into other translation units. Every error is one plain-text line; the ones about a project file's content start with that file's name ("zodiac.toml").
-// Unknown keys are ignored in every section (a misspelt [pack] writeable leaves writable false); only unknown [core] exclude values are refused.
+// A key or section the kit does not know (project_file_keys) does nothing, but is reported in Project::warnings, so a misspelt
+// [pack] writeable, which leaves writable false, is seen: `zodiac.toml: warning: unknown key "[pack] writeable"`, `zodiac.toml: warning:
+// unknown key "<key>"` for one outside every section, `zodiac.toml: warning: unknown section "[<section>]"`. Unknown [core] exclude
+// values are refused.
 #pragma once
 #include <expected>
 #include <filesystem>
@@ -11,6 +14,34 @@
 #include <vector>
 
 namespace zodiac {
+// One key of the project file, [section] key; a table inside a section is a section of its own, named with a dot ("build.sign").
+struct ProjectKey{
+std::string_view section;
+std::string_view key;
+};
+// Every key load_project reads: the one list behind the unknown-key warnings and the user reference, whose checker
+// (tools/check_docs.py, project_file_keys) reads the {"section","key"} entries below and requires a heading for each key and
+// each section in docs/api/project-file.md. A key added to the parser goes here too, or it is warned about as unknown.
+inline constexpr ProjectKey project_file_keys[]={
+{"game","name"},
+{"game","main"},
+{"modules","static"},
+{"modules","dynamic"},
+{"core","exclude"},
+{"diagnostics","console"},
+{"diagnostics","dialog"},
+{"diagnostics","file"},
+{"build","assets"},
+{"build","strip_debug_info"},
+{"build.sign","command"},
+{"files","host_paths"},
+{"pack","enabled"},
+{"pack","external"},
+{"pack","writable"},
+{"pack","exclude"},
+{"release","run_as_admin"},
+{"workers","scripts"},
+};
 enum class OutputMode{automatic,always,never};
 struct DiagnosticsConfig{
 OutputMode console=OutputMode::automatic;
@@ -68,6 +99,8 @@ PackConfig pack;
 ReleaseConfig release;
 // [workers] scripts: absolute, normalized, inside root, existing .zs regular files, without duplicates, in file order.
 std::vector<std::filesystem::path> workers;
+// The unknown-key and unknown-section warnings (see the top of this file), sorted by section, then key; the caller reports them.
+std::vector<std::string> warnings;
 };
 // Reads <dir>/zodiac.toml. A missing file: `zodiac.toml: error: no zodiac.toml in "<dir>"`; an unreadable one: `zodiac.toml: error: cannot read "<file>"`.
 std::expected<Project,std::string> load_project(const std::filesystem::path& dir);

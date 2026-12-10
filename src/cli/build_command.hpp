@@ -10,6 +10,7 @@
 //    is available (create a project file to add modules)". When its scripts then fail to compile (step 3, exit 1), lone_script_compile_note
 //    (cli/build_report.hpp) follows the compiler's errors at warning level; a missing main() or a failing global initializer draws no note.
 //    A folder (or another file) with no zodiac.toml: "error: zodiac.toml not found; create a project with zodiac new" (exit 2). Project file errors exit 2.
+//    The project file's unknown-key warnings (Project::warnings) are reported as soon as it loads, --patch included.
 // 2. The modules load as in zodiac run (module_dirs, then <root>/plugins). Before any registers, every static module is checked:
 //    a module whose link modes lack ZODIAC_LINK_STATIC is refused ("error: module "<name>" (<license>) cannot be linked statically; list it under dynamic");
 //    a license outside Zlib MIT BSD-2-Clause BSD-3-Clause Apache-2.0 BSL-1.0 ISC Unlicense CC0-1.0 draws

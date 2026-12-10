@@ -182,6 +182,32 @@ out.push_back(digits[byte&15]);
 else out.push_back(c);
 }
 }
+bool known_section(std::string_view name) noexcept
+{
+return std::ranges::any_of(project_file_keys,[name](const ProjectKey& entry){return entry.section==name;});
+}
+bool known_key(std::string_view section,std::string_view key) noexcept
+{
+return std::ranges::any_of(project_file_keys,[section,key](const ProjectKey& entry){return entry.section==section&&entry.key==key;});
+}
+// Appends a warning for every key and section of table (named section, "" for the file's root) that project_file_keys lacks; a known
+// section's table is walked in turn. The keys of a toml::table come in sorted order, so the warnings do too.
+void unknown_keys(const toml::table& table,const std::string& section,std::vector<std::string>& warnings)
+{
+for(const auto& [key,node]:table){
+const std::string_view name=key.str();
+const std::string nested=section.empty()?std::string(name):section+"."+std::string(name);
+if(const toml::table* inner=node.as_table();inner&&known_section(nested)){
+unknown_keys(*inner,nested,warnings);
+continue;
+}
+if(!section.empty()&&known_key(section,name))continue;
+std::string line="zodiac.toml: warning: unknown ";
+if(section.empty())line.append(node.is_table()?"section \"[":"key \"").append(one_line(name)).append(node.is_table()?"]\"":"\"");
+else line.append("key \"[").append(section).append("] ").append(one_line(name)).push_back('"');
+warnings.push_back(std::move(line));
+}
+}
 // Parses and validates content, the text of project.file; project.root and project.file are already set. Errors start with "zodiac.toml".
 std::expected<Project,std::string> parse_project(Project project,const std::string& content)
 {
@@ -303,6 +329,7 @@ if(!main_script)return fail("zodiac.toml: error: main script \""+one_line(main_v
 const bool is_file=fs::is_regular_file(*main_script,ec);
 if(ec||!is_file)return fail("zodiac.toml: error: main script \""+one_line(main_value->get())+"\" does not exist");
 project.main_script=std::move(*main_script);
+unknown_keys(root,{},project.warnings);
 return project;
 }
 }
@@ -332,9 +359,12 @@ const std::optional<std::string> content=read_whole(project.file);
 if(!content)return missing();
 project.root=project.file.parent_path();
 auto result=parse_project(std::move(project),*content);
-if(result)return result;
-// parse_project names the file "zodiac.toml"; the message names the file actually read.
+// parse_project names the file "zodiac.toml"; the messages name the file actually read.
 constexpr std::string_view default_name="zodiac.toml";
+if(result){
+for(std::string& warning:result->warnings)if(warning.starts_with(default_name))warning.replace(0,default_name.size(),one_line(path_to_utf8(config_file.filename())));
+return result;
+}
 std::string message=std::move(result.error());
 if(message.starts_with(default_name))message.replace(0,default_name.size(),one_line(path_to_utf8(config_file.filename())));
 return fail(std::move(message));
