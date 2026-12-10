@@ -9,12 +9,16 @@ A `dictionary` maps string keys to values of any type, and keeps its keys in the
   - [dictionary factory](#dictionary-factory)
   - [dictionary initializer list](#dictionary-initializer-list)
   - [dictionary assignment](#dictionary-assignment)
+  - [dictionary.clone](#dictionaryclone)
 - [Storing and reading values](#storing-and-reading-values)
   - [dictionary.set](#dictionaryset)
   - [dictionary.get](#dictionaryget)
   - [dictionary indexing](#dictionary-indexing)
   - [dictionary.exists](#dictionaryexists)
+  - [dictionary.type_of](#dictionarytype_of)
+  - [dictionary_type](#dictionary_type)
   - [dictionary.remove](#dictionaryremove)
+  - [dictionary.rename](#dictionaryrename)
   - [dictionary.clear](#dictionaryclear)
   - [dictionary.length](#dictionarylength)
   - [dictionary.empty](#dictionaryempty)
@@ -22,8 +26,15 @@ A `dictionary` maps string keys to values of any type, and keeps its keys in the
 - [The order of the keys](#the-order-of-the-keys)
   - [dictionary.index_of](#dictionaryindex_of)
   - [dictionary.key_at](#dictionarykey_at)
+  - [dictionary.key_after](#dictionarykey_after)
+  - [dictionary.key_before](#dictionarykey_before)
   - [dictionary.move_by](#dictionarymove_by)
   - [dictionary.move](#dictionarymove)
+- [Sorting](#sorting)
+  - [dictionary.sort_keys](#dictionarysort_keys)
+  - [dictionary.sort](#dictionarysort)
+  - [dictionary_less](#dictionary_less)
+  - [dictionary.set_sorted](#dictionaryset_sorted)
 - [Saving a dictionary as text](#saving-a-dictionary-as-text)
   - [dictionary.serialize](#dictionaryserialize)
   - [dictionary.deserialize](#dictionarydeserialize)
@@ -47,6 +58,8 @@ Reading converts between all the number types and `bool`: integers wrap, doubles
 Lookups, insertions and removals take the same short time however many keys a dictionary holds, also with keys chosen by players or read from save files to collide. A dictionary holds at most 2^30 keys. Running out of memory throws `out of memory`.
 
 Many threads may read one dictionary that no thread changes.
+
+The NVGT plugin `zodiac_dictionary` offers this same dictionary to NVGT games, so a game moves between NVGT and Zodiac unchanged once its type names are changed: `zodiac_dictionary` is `dictionary` here, `zodiac_dictionary_value` is `dictionary_value`, `zodiac_dictionary_type` is `dictionary_type` with `dt_` for `zdt_` (`zdt_int64` is `dt_int64`), and `zodiac_dictionary_less` is `dictionary_less`. The methods have the same names and the same behaviour.
 
 [Back to contents](#contents)
 
@@ -134,6 +147,34 @@ current = saved;
 current.set("level", 3);
 int64 old_level = 0;
 saved.get("level", old_level); // 2
+}
+```
+
+[Back to contents](#contents)
+
+### dictionary.clone
+
+```declaration
+dictionary@ dictionary::clone() const
+```
+
+A deep copy: a new dictionary with copies of the keys and values, in the same order. Every dictionary reachable through the values (by handle or by value, also inside `array<dictionary@>` and `array<dictionary>`) is copied too, and so is every array the save format knows (`bool`, the integer types, `float`, `double`, `string`, `dictionary@` and `dictionary` elements). Each is copied once, so a dictionary or array reached twice comes back as one copy reached twice, and a dictionary that holds itself gives a copy that holds the copy. Handles to other objects are shared with the original, and other objects held by value are copied as [assignment](#dictionary-assignment) copies them.
+
+- Returns: a handle to the copy.
+- Errors: `cannot copy a value of type <type>` for an object value that cannot be copied (or the exception its copy throws); `out of memory`. The copy is then not made.
+
+```angelscript
+void main()
+{
+dictionary level = {{"name", "Cave"}};
+dictionary@ enemies = dictionary();
+enemies.set("bat", 3);
+level.set("enemies", @enemies);
+dictionary@ copy = level.clone();
+dictionary@ copied_enemies = cast<dictionary>(copy["enemies"]);
+copied_enemies.set("bat", 0);
+int64 bats = int64(enemies["bat"]); // 3
+bool separate = copied_enemies !is enemies; // true
 }
 ```
 
@@ -249,6 +290,66 @@ bool has_blue = doors.exists("blue"); // false
 
 [Back to contents](#contents)
 
+### dictionary.type_of
+
+```declaration
+dictionary_type dictionary::type_of(const string&in key) const
+```
+
+What kind of value a key holds, without reading it. Instant.
+
+- Parameters: `key`, the key.
+- Returns: a [dictionary_type](#dictionary_type): `dt_missing` when the key is missing, `dt_none` for an empty value, `dt_bool`, `dt_int64` for every integer type and enum, `dt_double` for `float` and `double`, `dt_string`, `dt_dictionary` for a dictionary held by value or by handle (a null handle included), `dt_array` for any `array<T>` (a null handle included), and `dt_object` for anything else.
+
+```angelscript
+void main()
+{
+dictionary save = {{"name", "Ada"}, {"level", 3}, {"speed", 1.5}};
+dictionary_type kind = save.type_of("level");
+bool whole_number = kind == dt_int64; // true
+bool missing = save.type_of("gold") == dt_missing; // true
+}
+```
+
+[Back to contents](#contents)
+
+### dictionary_type
+
+```declaration
+enum dictionary_type
+dictionary_type::dt_missing = -1
+dictionary_type::dt_none = 0
+dictionary_type::dt_bool = 1
+dictionary_type::dt_int64 = 2
+dictionary_type::dt_double = 3
+dictionary_type::dt_string = 4
+dictionary_type::dt_dictionary = 5
+dictionary_type::dt_array = 6
+dictionary_type::dt_object = 7
+```
+
+The kinds of value [dictionary.type_of](#dictionarytype_of) tells apart.
+
+```angelscript
+string describe(const dictionary&in d, const string&in key)
+{
+switch(d.type_of(key))
+{
+case dt_missing: return "no such key";
+case dt_string: return "text";
+case dt_int64: return "a whole number";
+}
+return "something else";
+}
+void main()
+{
+dictionary d = {{"hp", 10}};
+string text = describe(d, "hp"); // "a whole number"
+}
+```
+
+[Back to contents](#contents)
+
 ### dictionary.remove
 
 ```declaration
@@ -266,6 +367,32 @@ void main()
 dictionary effects = {{"poison", 3}};
 bool removed = effects.remove("poison"); // true
 bool again = effects.remove("poison"); // false
+}
+```
+
+[Back to contents](#contents)
+
+### dictionary.rename
+
+```declaration
+bool dictionary::rename(const string&in key, const string&in new_key)
+```
+
+Gives a key a new name. The value and the place in the order stay. Instant.
+
+- Parameters:
+  - `key`: the key to rename.
+  - `new_key`: its new name, compared byte for byte (`"Potion"` and `"potion"` are different names).
+- Returns: false when `key` is missing; true when `new_key` is `key` itself; false when `new_key` is another key already; otherwise true, after the rename. Nothing changes when it returns false.
+- Errors: `out of memory`.
+
+```angelscript
+void main()
+{
+dictionary bag = {{"sword", 1}, {"shield", 1}, {"potion", 3}};
+bool renamed = bag.rename("potion", "big potion"); // true
+string third = bag.key_at(2); // "big potion"
+bool taken = bag.rename("sword", "shield"); // false
 }
 ```
 
@@ -353,7 +480,7 @@ array<string>@ names = menu.keys(); // "Start", "Options", "Quit"
 
 ## The order of the keys
 
-Positions count from 0 in the order of [dictionary.keys](#dictionarykeys). A new key joins at the end; removing a key, or storing a new value under an existing one, keeps the order of the others. These methods never run script code and never allocate memory.
+Positions count from 0 in the order of [dictionary.keys](#dictionarykeys). A new key joins at the end; removing a key, or storing a new value under an existing one, keeps the order of the others. These methods never run script code.
 
 [Back to contents](#contents)
 
@@ -403,6 +530,61 @@ string item = menu.key_at(i);
 
 [Back to contents](#contents)
 
+### dictionary.key_after
+
+```declaration
+bool dictionary::key_after(const string&in key, string&out next) const
+```
+
+The key after a key in the order, found at once wherever the key is, so a menu can step to its next item.
+
+- Parameters:
+  - `key`: the key.
+  - `next`: receives the key after it, or `""` when there is none.
+- Returns: true when `key` exists and is not the last key.
+- Errors: `out of memory`.
+
+```angelscript
+void main()
+{
+dictionary menu = {{"Start", 1}, {"Options", 2}, {"Quit", 3}};
+string next;
+bool found = menu.key_after("Start", next); // true
+string after_start = next; // "Options"
+bool at_end = menu.key_after("Quit", next); // false
+string nothing = next; // ""
+}
+```
+
+[Back to contents](#contents)
+
+### dictionary.key_before
+
+```declaration
+bool dictionary::key_before(const string&in key, string&out previous) const
+```
+
+The key before a key in the order, found at once wherever the key is.
+
+- Parameters:
+  - `key`: the key.
+  - `previous`: receives the key before it, or `""` when there is none.
+- Returns: true when `key` exists and is not the first key.
+- Errors: `out of memory`.
+
+```angelscript
+void main()
+{
+dictionary menu = {{"Start", 1}, {"Options", 2}, {"Quit", 3}};
+string previous;
+bool found = menu.key_before("Quit", previous); // true
+string before_quit = previous; // "Options"
+bool missing = menu.key_before("Help", previous); // false
+}
+```
+
+[Back to contents](#contents)
+
 ### dictionary.move_by
 
 ```declaration
@@ -446,6 +628,117 @@ void main()
 dictionary bag = {{"sword", 1}, {"shield", 1}, {"potion", 3}};
 bag.move("sword", 2); // shield, potion, sword
 string first = bag.key_at(0); // "shield"
+}
+```
+
+[Back to contents](#contents)
+
+## Sorting
+
+Putting the keys in order: by their text, by a function of your own, or by adding each key at its sorted place. Keys compare by their bytes, as `<` compares strings and as `array<string>` sorts: capital letters come before small ones, and letters beyond English (bytes from 128 on) after both.
+
+[Back to contents](#contents)
+
+### dictionary.sort_keys
+
+```declaration
+void dictionary::sort_keys(bool nested = false)
+```
+
+Puts the keys in order by their text. Keys that are in order already stay as they are, at the cost of one pass over them.
+
+- Parameters: `nested`, true to sort every dictionary reachable through the values too: those held by handle or by value, and those inside `array<dictionary@>` and `array<dictionary>` values, each one once, so a dictionary that holds itself is fine.
+- Errors: `out of memory`.
+
+```angelscript
+void main()
+{
+dictionary scores = {{"Zoe", 7}, {"Ada", 9}, {"Ben", 4}};
+scores.sort_keys();
+string first = scores.key_at(0); // "Ada"
+}
+```
+
+[Back to contents](#contents)
+
+### dictionary.sort
+
+```declaration
+void dictionary::sort(dictionary_less@ less)
+```
+
+Puts the keys in the order a [dictionary_less](#dictionary_less) function decides. The sort is stable: keys the function does not tell apart keep their order. A dictionary in order already costs one call per key.
+
+Whatever the function answers, even different answers for the same keys, the sort ends with every key in the dictionary exactly once. The new order is put in place only after every call has finished; when the sort fails, the order stays as it was.
+
+- Parameters: `less`, the function.
+- Errors:
+  - `the comparison is null` when `less` is null (also for a dictionary with fewer than 2 keys).
+  - The function's own exception, with the same text.
+  - `the comparison did not finish` when the function was suspended.
+  - `the dictionary changed during sort` when the function added, removed, renamed or moved a key, cleared, assigned or read text into the dictionary, or sorted it. Changing values is fine.
+  - When the function is aborted, the script calling sort is aborted too.
+  - `out of memory`.
+
+```angelscript
+bool higher_score(const string&in a_key, const dictionary_value&in a, const string&in b_key, const dictionary_value&in b)
+{
+return int64(a) > int64(b);
+}
+void main()
+{
+dictionary scores = {{"Zoe", 7}, {"Ada", 9}, {"Ben", 4}};
+scores.sort(higher_score);
+string best = scores.key_at(0); // "Ada"
+string worst = scores.key_at(2); // "Ben"
+}
+```
+
+[Back to contents](#contents)
+
+### dictionary_less
+
+```declaration
+funcdef bool dictionary_less(const string&in a_key, const dictionary_value&in a, const string&in b_key, const dictionary_value&in b)
+```
+
+The kind of function [dictionary.sort](#dictionarysort) takes. It gets two keys with their values and returns true when `a_key` must come before `b_key`. Read a value with a conversion, such as `int64(a)` or `string(a)`.
+
+```angelscript
+void main()
+{
+dictionary prices = {{"bread", 2.5}, {"milk", 1.2}, {"cheese", 6.0}};
+prices.sort(function(a_key, a, b_key, b) { return double(a) < double(b); });
+string cheapest = prices.key_at(0); // "milk"
+}
+```
+
+[Back to contents](#contents)
+
+### dictionary.set_sorted
+
+```declaration
+void dictionary::set_sorted(const string&in key, const ?&in value)
+void dictionary::set_sorted(const string&in key, const int64&in value)
+void dictionary::set_sorted(const string&in key, const double&in value)
+```
+
+Stores a value like [dictionary.set](#dictionaryset), but a new key goes before the first key, counted from the front, that sorts after it (at the end when none does), so a dictionary sorted by [dictionary.sort_keys](#dictionarysort_keys) stays sorted. An existing key keeps its place and gets the new value. Adding keys in sorted order takes the same short time per key however many there are; another new key takes one walk from the front.
+
+- Parameters:
+  - `key`: the key.
+  - `value`: the value, stored as [About dictionaries](#about-dictionaries) says.
+- Errors: `cannot store a value of type <type>`; `cannot copy a value of type <type>`; `out of memory`.
+
+```angelscript
+void main()
+{
+dictionary names;
+names.set_sorted("Zoe", 1);
+names.set_sorted("Ada", 2);
+names.set_sorted("Ben", 3);
+string first = names.key_at(0); // "Ada"
+string last = names.key_at(2); // "Zoe"
 }
 ```
 
