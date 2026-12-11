@@ -98,7 +98,7 @@ class KitTest(unittest.TestCase):
         self.assertIn('<html lang="en">', (KIT / "docs" / "index.html").read_text(encoding="utf-8"))
         self.assertTrue((KIT / "LICENSE").is_file())
         licenses = (KIT / "THIRD_PARTY_LICENSES").read_text(encoding="utf-8")
-        for text in ("AngelCode Scripting Library", "Mark Gillard", "Apache License", "LLVM Exceptions", "mingw-w64 project", "Henry Spencer", "Todd C. Miller", "Yann Collet", "Monocypher 4.0.2", "Copyright (c) 2017-2023, Loup Vaillant", "poly1305-donna (MIT or public domain)", "HACL* packages (MIT)", "Copyright (c) 2016-2022 INRIA, CMU and Microsoft Corporation", "Copyright (c) 2022 Cryspen Sarl","UNICODE, INC. LICENSE AGREEMENT", "Copyright © 1991-2015 Unicode, Inc.", "UNICODE LICENSE V3", "Unicode Character Database 16.0.0", "derived from AngelScript's scriptarray add-on", "an altered version of AngelScript 2.39.0", "its number literal scanner and its compiler"):
+        for text in ("AngelCode Scripting Library", "Mark Gillard", "Apache License", "LLVM Exceptions", "mingw-w64 project", "Henry Spencer", "Todd C. Miller", "Yann Collet", "Monocypher 4.0.2", "Copyright (c) 2017-2023, Loup Vaillant", "poly1305-donna (MIT or public domain)", "HACL* packages (MIT)", "Copyright (c) 2016-2022 INRIA, CMU and Microsoft Corporation", "Copyright (c) 2022 Cryspen Sarl","UNICODE, INC. LICENSE AGREEMENT", "Copyright © 1991-2015 Unicode, Inc.", "UNICODE LICENSE V3", "Unicode Character Database 16.0.0", "derived from AngelScript's scriptarray add-on", "an altered version of AngelScript 2.39.0", "its number literal scanner and its compiler", "an exception in a nested script call is cleaned up once"):
             self.assertIn(text, licenses)
 
     def test_modules_are_the_shipped_ones(self):

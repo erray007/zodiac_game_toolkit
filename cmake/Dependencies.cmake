@@ -1,18 +1,21 @@
 include(FetchContent)
 set(FETCHCONTENT_QUIET ON)
-# Zodiac's change to AngelScript (marked in the source and in THIRD_PARTY_LICENSES, as its zlib license asks): decimal literals compile to the
-# nearest double or float. The hashes of the patch and of the script that applies it are on the command line (the script ignores them) so that
-# FetchContent applies the patch again when either changes.
+# Zodiac's changes to AngelScript (marked in the source and in THIRD_PARTY_LICENSES, as its zlib license asks): decimal literals compile to the
+# nearest double or float, and an exception in a nested call is no longer cleaned up twice (heap corruption) when an outer frame is in a try
+# block. The hashes of the patches and of the script that applies them are on the command line (the script ignores them) so that FetchContent
+# applies the patches again when one changes.
 find_package(Git REQUIRED)
 set(ZODIAC_AS_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-exact-literals.patch")
+set(ZODIAC_AS_NESTED_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-nested-exception.patch")
 set(ZODIAC_APPLY_PATCH "${CMAKE_CURRENT_LIST_DIR}/ZodiacApplyPatch.cmake")
 file(SHA256 "${ZODIAC_AS_PATCH}" ZODIAC_AS_PATCH_SHA256)
+file(SHA256 "${ZODIAC_AS_NESTED_PATCH}" ZODIAC_AS_NESTED_PATCH_SHA256)
 file(SHA256 "${ZODIAC_APPLY_PATCH}" ZODIAC_APPLY_PATCH_SHA256)
 FetchContent_Declare(angelscript_sdk
 URL https://www.angelcode.com/angelscript/sdk/files/angelscript_2.39.0.zip
 URL_HASH SHA256=f029bea4e52c360c750d3a805b80f9317d177241fadbc8f93845e38355d11287
 DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH=${ZODIAC_AS_PATCH}" "-DPATCH_SHA256=${ZODIAC_AS_PATCH_SHA256}" "-DSCRIPT_SHA256=${ZODIAC_APPLY_PATCH_SHA256}" "-DSOURCE_DIR=<SOURCE_DIR>" -P "${ZODIAC_APPLY_PATCH}"
+PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH=${ZODIAC_AS_PATCH}" "-DPATCH_2=${ZODIAC_AS_NESTED_PATCH}" "-DPATCH_SHA256=${ZODIAC_AS_PATCH_SHA256}" "-DPATCH_2_SHA256=${ZODIAC_AS_NESTED_PATCH_SHA256}" "-DSCRIPT_SHA256=${ZODIAC_APPLY_PATCH_SHA256}" "-DSOURCE_DIR=<SOURCE_DIR>" -P "${ZODIAC_APPLY_PATCH}"
 )
 FetchContent_Declare(tomlplusplus
 URL https://github.com/marzer/tomlplusplus/archive/refs/tags/v3.4.0.tar.gz

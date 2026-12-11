@@ -1,0 +1,28 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-exact-literals.patch.
+
+An exception in a nested call (a native function calling back into script on the same context with PushState: array sort,
+find and opEquals callbacks, script class factories, copy constructors, opAssign and destructors) while a frame below the
+nested call's marker was inside a try block corrupted the heap. FindExceptionTryCatch walked past the marker, found that try
+block and made Execute clean the nested call's frame up at once with CleanStack(true), which stops at the marker without a
+catch; PopState's Unprepare then cleaned the same frame up again, destroying its live objects (heap strings, handles) twice.
+FindExceptionTryCatch now stops at a nested call's marker, as CleanStack does: the nested call ends with the exception and
+is cleaned up once, and its native caller passes the exception on to the outer call, whose try block catches it.
+AngelScript's SVN trunk and the 2.40.0 work in progress (2026/12/07) have no fix for this.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -5507,6 +5507,12 @@ bool asCContext::FindExceptionTryCatch()
+ 	for (int level = 1; level < stackSize; level++)
+ 	{
+ 		asPWORD *s = m_callStack.AddressOf() + (stackSize - level - 1)*CALLSTACK_FRAME_SIZE;
++// Zodiac (altered source): a nested call's exception cannot be caught by the frames below its marker (s[0] == 0), as CleanStack
++// stops there too. Looking past the marker made Execute clean the nested call's frame up at once (CleanStack(true), which stops at
++// the marker without a catch) and PopState's Unprepare clean it up again, destroying its live objects twice. The nested call now
++// ends with the exception; its native caller passes it on to the outer call, whose try block then catches it.
++if (s[0] == 0)
++break;
+ 		asCScriptFunction *func = (asCScriptFunction*)s[1];
+ 		if (func && func->scriptData)
+ 		{
