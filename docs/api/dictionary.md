@@ -59,7 +59,7 @@ Lookups, insertions and removals take the same short time however many keys a di
 
 Many threads may read one dictionary that no thread changes.
 
-The NVGT plugin `zodiac_dictionary` offers this same dictionary to NVGT games, so a game moves between NVGT and Zodiac unchanged once its type names are changed: `zodiac_dictionary` is `dictionary` here, `zodiac_dictionary_value` is `dictionary_value`, `zodiac_dictionary_type` is `dictionary_type` with `dt_` for `zdt_` (`zdt_int64` is `dt_int64`), and `zodiac_dictionary_less` is `dictionary_less`. The methods have the same names and the same behaviour.
+The NVGT plugin `zodiac_dictionary` offers this same dictionary to NVGT games, so a game moves between NVGT and Zodiac unchanged once its type names are changed: `zodiac_dictionary` is `dictionary` here, `zodiac_dictionary_value` is `dictionary_value`, `zodiac_dictionary_type` is `dictionary_type` with `dt_` for `zdt_` (`zdt_int64` is `dt_int64`), and `zodiac_dictionary_less` is `dictionary_less`. The methods have the same names and give the same results, with two differences in [dictionary.sort](#dictionarysort): Zodiac's sort is stricter about changes, failing with `the dictionary changed during sort` when the comparison renames or moves a key, or removes a key and adds one back, which the plugin's sort does not notice; and it calls the comparison fewer times, since it checks whether two runs of keys are in order already before merging them.
 
 [Back to contents](#contents)
 
@@ -676,7 +676,8 @@ Whatever the function answers, even different answers for the same keys, the sor
   - `the comparison is null` when `less` is null (also for a dictionary with fewer than 2 keys).
   - The function's own exception, with the same text.
   - `the comparison did not finish` when the function was suspended.
-  - `the dictionary changed during sort` when the function added, removed, renamed or moved a key, cleared, assigned or read text into the dictionary, or sorted it. Changing values is fine.
+  - `the dictionary changed during sort` when the function added, removed, renamed or moved a key, cleared, assigned or read text into the dictionary, or sorted it into another order. Changing values is fine, and so is a sort that leaves the order as it is.
+  - `the script function cannot be called` when the function cannot be started.
   - When the function is aborted, the script calling sort is aborted too.
   - `out of memory`.
 

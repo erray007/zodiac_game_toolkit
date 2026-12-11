@@ -946,10 +946,11 @@ CHECK(value_of(fixture,build+
 =="a,byvalue,child,list,vals,z|y,b,parent,self|q,c,holder|n,m");
 }
 
-TEST_CASE("sort_keys changes nothing, not even the generation, when the keys are sorted")
+TEST_CASE("sort_keys and a sort that keeps the order change nothing, not even the generation, when the keys are sorted")
 {
 ScriptFixture fixture;
-REQUIRE(fixture.run("dictionary@ make(){dictionary@ d=dictionary();for(int i=0;i<100;++i)d.set(\"k\"+(1000+i),i);return d;}","dictionary@ make()")==asEXECUTION_FINISHED);
+REQUIRE(fixture.run("dictionary@ make(){dictionary@ d=dictionary();for(int i=0;i<100;++i)d.set(\"k\"+(1000+i),i);return d;}\n"
+"bool by_key(const string &in ak,const dictionary_value &in a,const string &in bk,const dictionary_value &in b){return ak<bk;}","dictionary@ make()")==asEXECUTION_FINISHED);
 auto* dictionary=static_cast<zodiac::Dictionary*>(fixture.context->GetReturnObject());
 REQUIRE(dictionary!=nullptr);
 dictionary->add_ref();
@@ -957,6 +958,11 @@ fixture.release_context();
 const std::uint64_t before=zodiac::DictionaryTestAccess::generation(*dictionary);
 dictionary->sort_keys(false);
 dictionary->sort_keys(true);
+CHECK(zodiac::DictionaryTestAccess::generation(*dictionary)==before);
+// A sort by a comparison that leaves the order as it is changes nothing either (Task 16).
+asIScriptFunction* by_key=fixture.engine->GetModule("test")->GetFunctionByDecl("bool by_key(const string &in,const dictionary_value &in,const string &in,const dictionary_value &in)");
+REQUIRE(by_key!=nullptr);
+dictionary->sort(by_key);
 CHECK(zodiac::DictionaryTestAccess::generation(*dictionary)==before);
 CHECK(dictionary->move(zodiac::String("k1000"),5));
 const std::uint64_t moved=zodiac::DictionaryTestAccess::generation(*dictionary);
@@ -1031,8 +1037,9 @@ CHECK(call_string(fixture,"string order()")=="k0,k1,k2,k3,k4,k5,k6,k7,k8,k9,k10,
 
 TEST_CASE("a comparison that throws with live objects inside the caller's try block is cleaned up once")
 {
-// The comparison runs on a context of its own: on the caller's, nested with PushState, AngelScript would see the caller's try
-// block, clean the throwing frame up at once and again when the state is popped, destroying these heap strings twice.
+// The comparison runs nested on the caller's context: unpatched, AngelScript would see the caller's try block, clean the throwing
+// frame up at once and again when the state is popped, destroying these heap strings twice (cmake/patches/
+// angelscript-nested-exception.patch; test_nested_exceptions covers the other nested calls).
 ScriptFixture fixture;
 CHECK(value_of(fixture,
 "string r;for(int round=0;round<40;++round){dictionary d;for(int i=0;i<10;++i)d.set(\"key number \"+i+\" of a round\",i);\n"
@@ -1071,7 +1078,7 @@ CHECK(value_of(fixture,
 "8:changed:aa,e,d,c,b,a\n"
 "9:changed:e,d,c,b,a\n"
 "10:changed:o\n"
-"11:changed:e,d,c,b,a\n"
+"11:sorted:a,b,c,d,e\n"
 "12:changed:a,b,c,d,e\n"
 "13:sorted:a,b,c,d,e\n"
 "14:changed:e,d,c,b,a,new_key\n"

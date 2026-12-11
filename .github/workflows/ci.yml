@@ -328,6 +328,21 @@ jobs:
           # restart_as_admin's guard, started, declined and failed paths, which an elevated runner never takes (test_hook_elevation).
           build/hooks/tests/test_elevation "--test-case=*through the elevation hook*" -s | tee elevation-hooks.txt
           grep -q "elevation hook paths checked" elevation-hooks.txt || { echo "::error::the elevation hook tests did not run"; exit 1; }
+      # Task 16: the script callback tests under AddressSanitizer and LeakSanitizer (a tree of their own reusing the patched sources), so a
+      # frame cleaned up twice (cmake/patches/angelscript-nested-exception.patch), a context the pool leaks or a freed object read again
+      # fails here even where it would not crash: test_nested_exceptions (every nested-call path), and test_array and test_dictionary,
+      # whose callbacks run nested. Zodiac's block caches step aside under the sanitizer (core/types/heap.hpp).
+      - name: Test script callbacks under AddressSanitizer
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:detect_stack_use_after_return=0
+        run: |
+          deps="$PWD/.deps/linux-debug"
+          lld=$(command -v ld.lld-18)
+          .tools/cmake/bin/cmake --preset linux-debug -B build/asan "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src"
+          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_array test_dictionary
+          build/asan/tests/test_nested_exceptions
+          build/asan/tests/test_array
+          build/asan/tests/test_dictionary
           # The hooks are in this tree's cores and test, so test_no_test_hooks is seen to find them.
           nm=$(sed -n 's/^CMAKE_NM:[A-Z]*=//p' build/hooks/CMakeCache.txt)
           .tools/cmake/bin/cmake "-DNM=$nm" -DHOOKS=ON -DPRIVATE_HEAP=OFF "-DARCHIVES=build/hooks/src/core/libzodiac_core.a|build/hooks/src/core/libzodiac_core_release.a" -DBINARIES=build/hooks/tests/test_elevation -P tests/check_no_test_hooks.cmake
