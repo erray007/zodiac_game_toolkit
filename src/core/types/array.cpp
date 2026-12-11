@@ -31,6 +31,7 @@
 // forked from AngelScript 2.39.0's add_on/scriptarray/scriptarray.cpp (see array.hpp for the changes and the contract). The
 // native fast paths are in array_fast_paths.cpp.
 #include <core/types/array.hpp>
+#include <core/types/script_calls.hpp>
 #include <core/types/script_guard.hpp>
 #include <core/types/heap.hpp>
 #include <core/types/string.hpp>
@@ -195,80 +196,9 @@ if(!cache)raise(memory_error);
 return cache;
 }
 
-// Calls script functions from inside a native method: on the active context, nested with PushState, when it belongs to the
-// same engine (the add-on's way), otherwise on a context from the engine's pool. The first call that does not finish stops
-// the work and is passed on when this object goes away: an exception is raised again on the calling context with the same
-// text, an abort of a nested call aborts the caller.
-class ScriptCalls {
-public:
-explicit ScriptCalls(asIScriptEngine* engine) noexcept:engine_(engine)
-{
-asIScriptContext* active=asGetActiveContext();
-if(active&&active->GetEngine()==engine&&active->PushState()>=0){
-context_=active;
-nested_=true;
-}else{
-context_=engine->RequestContext();
-if(!context_)fail(memory_error);
-}
-}
-~ScriptCalls()
-{
-if(context_){
-if(nested_)context_->PopState();
-else engine_->ReturnContext(context_);
-}
-if(aborted_){
-if(nested_&&context_)context_->Abort();
-}else if(failed_){
-raise(error_.empty()&&lost_text_?memory_error:error_.c_str());
-}
-}
-ScriptCalls(const ScriptCalls&)=delete;
-ScriptCalls& operator=(const ScriptCalls&)=delete;
-bool ok() const noexcept {return !failed_&&!aborted_;}
-asIScriptContext* context() const noexcept {return context_;}
-bool prepare(asIScriptFunction* function) noexcept
-{
-if(!ok())return false;
-if(context_->Prepare(function)>=0)return true;
-fail("the script function cannot be called");
-return false;
-}
-bool execute() noexcept
-{
-const int result=context_->Execute();
-if(result==asEXECUTION_FINISHED)return true;
-if(result==asEXECUTION_ABORTED){
-aborted_=true;
-}else if(result==asEXECUTION_EXCEPTION){
-const char* text=context_->GetExceptionString();
-fail(text?text:"");
-}else{
-fail("the script function did not finish");
-}
-return false;
-}
-private:
-void fail(const char* text) noexcept
-{
-if(!ok())return;
-failed_=true;
-try{
-error_=text;
-}
-catch(...){
-lost_text_=true;
-}
-}
-asIScriptEngine* engine_;
-asIScriptContext* context_=nullptr;
-bool nested_=false;
-bool failed_=false;
-bool aborted_=false;
-bool lost_text_=false;
-std::string error_;
-};
+// Script calls from inside a native method go through ScriptCalls (core/types/script_calls.hpp); one that does not finish raises
+// unfinished_error.
+constexpr const char* unfinished_error="the script function did not finish";
 
 // Marks an array busy for the duration of a callback sort, find or equality: while busy_ holds a text, every operation that
 // would destroy elements raises it and changes nothing, so a script call cannot free an element still being compared.
@@ -933,7 +863,7 @@ bool ScriptArray::assign_object(void* target,const void* value) noexcept
 {
 if(cache_&&cache_->handle_assign){
 // asOBJ_ASHANDLE types are copied by their opHndlAssign.
-ScriptCalls calls(engine());
+ScriptCalls calls(engine(),unfinished_error);
 if(!calls.prepare(cache_->handle_assign))return false;
 calls.context()->SetObject(target);
 calls.context()->SetArgAddress(0,const_cast<void*>(value));
@@ -1086,7 +1016,7 @@ if(!check_compare(true))return false;
 const BusyGuard busy(busy_,searched_error);
 const BusyGuard other_busy(other.busy_,searched_error);
 asITypeInfo* held=kind_==Kind::handle?sub_type():nullptr;
-ScriptCalls calls(engine());
+ScriptCalls calls(engine(),unfinished_error);
 for(std::uint32_t index=0;index<count_&&index<other.count_;++index){
 if(objects_equal(calls,*cache_,load_pointer(slot(index)),load_pointer(other.slot(index)),held)!=1)return false;
 }
@@ -1213,7 +1143,7 @@ if(!check_compare(true))return -1;
 void* needle=kind_==Kind::handle?load_pointer(value):const_cast<void*>(value);
 const BusyGuard busy(busy_,searched_error);
 asITypeInfo* held=kind_==Kind::handle?sub_type():nullptr;
-ScriptCalls calls(engine());
+ScriptCalls calls(engine(),unfinished_error);
 for(std::uint32_t index=static_cast<std::uint32_t>(start);index<count_;++index){
 const int result=objects_equal(calls,*cache_,load_pointer(slot(index)),needle,held);
 if(result==1)return static_cast<int>(index);
@@ -1302,7 +1232,7 @@ bool stopped=false;
 bool changed=false;
 {
 const BusyGuard busy(busy_,changed_error);
-ScriptCalls calls(owner);
+ScriptCalls calls(owner,unfinished_error);
 const CallLess compare{&calls,less,cache_?cache_->compare:nullptr,&count_,count,descending,indirect_,&stopped,&changed};
 if(calls.ok())std::stable_sort(order,order+count,compare);
 else stopped=true;
@@ -1417,6 +1347,9 @@ clear();
 
 void register_array(asIScriptEngine* engine)
 {
+// The array registers first (ScriptRuntime and the tests): its callbacks, the dictionary's sort and AngelScript's own calls of
+// script constructors and destructors take contexts from this pool when they cannot nest.
+install_context_pool(engine);
 engine->SetTypeInfoUserDataCleanupCallback(cleanup_cache,array_cache_slot);
 check(engine->RegisterObjectType("array<class T>",0,asOBJ_REF|asOBJ_GC|asOBJ_TEMPLATE),"array<class T>");
 auto behaviour=[engine](asEBehaviours kind,const char* declaration,const asSFuncPtr& function,asDWORD convention){

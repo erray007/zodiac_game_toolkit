@@ -32,13 +32,16 @@
 //   array<dictionary> values, is sorted too, each dictionary and array visited once, so cycles end. void sort(dictionary_less@
 //   less) is a stable bottom-up merge sort by bool less(a_key, a, b_key, b) (funcdef dictionary_less): every loop is bounded by
 //   indices only, so no answer of less (inconsistent, random, stateful) can read or write out of range, and two runs already in
-//   order are joined after one call, so a sorted dictionary costs length()-1 calls. The order is relinked only after every call
-//   finished and the entries are still the same; otherwise the dictionary is left as it was and: a null less throws "the
-//   comparison is null" (also with fewer than 2 keys); an exception in less is thrown again with the same text; a suspended
-//   less throws "the comparison did not finish"; an aborted one aborts the caller; and any insert, remove, clear, rename,
-//   deserialize, assignment, move or sort of the dictionary meanwhile (each bumps a generation counter, which sort compares
-//   after every call, so an entry removed and another inserted in its place is seen) throws "the dictionary changed during
-//   sort". set_sorted(key, value) (also int64 and double) replaces an existing key's value in place, as set does, and inserts a
+//   order are joined after one call, so a sorted dictionary costs length()-1 calls. less runs through ScriptCalls
+//   (core/types/script_calls.hpp): nested on the caller's context, or on a pooled one. The order is relinked only after every
+//   call finished and the entries are still the same, and only when it differs from the current order (then neither the order
+//   nor the generation changes, so a sort that changes nothing is no change); otherwise the dictionary is left as it was and:
+//   a null less throws "the comparison is null" (also with fewer than 2 keys); an exception in less is thrown again with the
+//   same text; a suspended less throws "the comparison did not finish"; an aborted one aborts the caller; a less that cannot
+//   be prepared throws "the script function cannot be called" (as array<T>'s callbacks); and any insert, remove, clear,
+//   rename, deserialize, assignment, move or reordering sort of the dictionary meanwhile (each bumps a generation counter,
+//   which sort compares after every call, so an entry removed and another inserted in its place is seen) throws "the
+//   dictionary changed during sort". set_sorted(key, value) (also int64 and double) replaces an existing key's value in place, as set does, and inserts a
 //   new key before the first key (from the front) that sorts after it, or last when none does. The largest key is remembered
 //   until the next change of the entries (by the generation counter), so filling a dictionary in key order is O(1) per key;
 //   otherwise it costs one walk from the front.

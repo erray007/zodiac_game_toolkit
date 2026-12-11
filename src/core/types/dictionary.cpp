@@ -4,6 +4,7 @@
 #include <core/text.hpp>
 #include <core/types/array.hpp>
 #include <core/types/heap.hpp>
+#include <core/types/script_calls.hpp>
 #include <core/types/script_guard.hpp>
 #include <algorithm>
 #include <atomic>
@@ -1892,47 +1893,27 @@ for(std::uint32_t index=first_;index!=no_entry;index=entry(index).next)order[at+
 // The comparison may drop every other reference to this dictionary.
 add_ref();
 const std::uint64_t generation=generation_;
-asIScriptEngine* const engine=cache_->engine;
-// On a context of the engine's pool, never nested in the caller's with PushState: AngelScript 2.39 looks for a try block
-// through every frame of a context, past a nested call's marker, so an exception thrown in a nested comparison inside the
-// caller's try block would have its frame cleaned twice (once when it is thrown, once when the state is popped), destroying
-// its live objects twice.
-asIScriptContext* const context=engine->RequestContext();
-// How the calls ended: every one finished (asEXECUTION_FINISHED), or the state of the first that did not (asERROR when the
-// comparison could not be prepared), or changed when the entries changed meanwhile.
-int state=asEXECUTION_FINISHED;
+// changed: the entries changed during a call; complete: the buffer holds the sorted order; finished: no call failed.
 bool changed=false;
 bool complete=false;
-std::string exception;
-bool lost_text=false;
-if(context){
+bool finished=false;
+{
+// On the caller's context, nested with PushState, or else on a pooled one (ScriptCalls, core/types/script_calls.hpp): an
+// exception, an abort or a suspend is passed on when calls goes away, before anything below runs.
+ScriptCalls calls(cache_->engine,"the comparison did not finish");
+asIScriptContext* const context=calls.context();
+if(calls.ok()){
 // less(a, b) of entries a and b: 1 true, 0 false, -1 the sort stops. Entries never move, so the keys and values handed out stay
 // valid memory whatever the comparison does. Prepare() of the function the context ran last only resets the arguments.
 const auto compare=[&](std::uint32_t a,std::uint32_t b)->int{
+if(!calls.prepare(less))return -1;
 Entry& first=entry(a);
 Entry& second=entry(b);
-if(context->Prepare(less)<0){
-state=asERROR;
-return -1;
-}
 context->SetArgAddress(0,&first.key);
 context->SetArgAddress(1,&first.value);
 context->SetArgAddress(2,&second.key);
 context->SetArgAddress(3,&second.value);
-const int result=context->Execute();
-if(result!=asEXECUTION_FINISHED){
-state=result;
-if(result==asEXECUTION_EXCEPTION){
-try{
-const char* text=context->GetExceptionString();
-exception=text?text:"";
-}
-catch(...){
-lost_text=true;
-}
-}
-return -1;
-}
+if(!calls.execute())return -1;
 if(generation_!=generation){
 changed=true;
 return -1;
@@ -1978,24 +1959,25 @@ std::memcpy(to+low,from+low,(high-low)*sizeof(std::uint32_t));
 std::swap(from,to);
 }
 if(complete&&from!=order)std::memcpy(order,from,std::size_t{count}*sizeof(std::uint32_t));
-// A suspended call is aborted, so giving the context back cleans its frames up (the next Prepare clears the requests).
-if(state==asEXECUTION_SUSPENDED)context->Abort();
-engine->ReturnContext(context);
 }
-if(!context){
-raise_script_exception("out of memory");
-}else if(state==asEXECUTION_ABORTED){
-// Passed on: the caller's context is aborted too.
-if(asIScriptContext* caller=asGetActiveContext())caller->Abort();
-}else if(state==asEXECUTION_EXCEPTION){
-raise_script_exception(lost_text?"out of memory":exception.c_str());
-}else if(state!=asEXECUTION_FINISHED){
-raise_script_exception("the comparison did not finish");
-}else if(changed||generation_!=generation){
-// Also a change by script code that ran while the context was given back.
+// Every call finished (a call that did not stopped the sort and is passed on as calls goes away).
+finished=calls.ok();
+}
+if(finished){
+if(changed||generation_!=generation){
+// Also a change by script code that ran while the nested state was popped or the context given back.
 raise_script_exception("the dictionary changed during sort");
 }else if(complete){
-relink([order](std::uint32_t at){return order[at];},count);
+// An unchanged order is left alone, generation included, so a sort that changes nothing (a sorted dictionary, or a sort
+// nested in another's comparison) is not a change.
+std::uint32_t at=0;
+std::uint32_t index=first_;
+while(index!=no_entry&&order[at]==index){
+index=entry(index).next;
+++at;
+}
+if(index!=no_entry)relink([order](std::uint32_t position){return order[position];},count);
+}
 }
 heap::release(order);
 release();

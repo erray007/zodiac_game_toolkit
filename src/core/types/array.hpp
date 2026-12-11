@@ -32,7 +32,8 @@
 // texts, elements stored in one block next to the length (no separate header allocation), geometric growth, native sort/find/
 // equality for primitive and string elements, callback sorts that work on a copy, and no generic calling convention.
 // Contract:
-// - register_array(engine) registers the template array<T> (asOBJ_REF|asOBJ_GC|asOBJ_TEMPLATE, the default array type, so
+// - register_array(engine) first installs the engine's context pool (install_context_pool, core/types/script_calls.hpp), then
+//   registers the template array<T> (asOBJ_REF|asOBJ_GC|asOBJ_TEMPLATE, the default array type, so
 //   T[] works) with native calling conventions, keeping the add-on's template callback, type-info cache (opCmp/opEquals
 //   found once per instance), garbage-collector behaviours (reference count, flag, enumerate and release references; an
 //   instance is only garbage collected when its elements can form cycles) and copy semantics (opAssign copies elements:
@@ -55,8 +56,9 @@
 //   "type \"<name>\" has no opEquals or opCmp method" ("... more than one ..." when overloads are ambiguous).
 // - Callback sorts (sort(less), and sort()/sort_descending() through opCmp) are stable and all-or-nothing: they sort a copy
 //   (holding a reference to every handle) and write it back only when every call finished. A call that throws or aborts
-//   leaves the array unchanged and passes the exception (same text) or the abort on to the caller; a compare that inserts
-//   elements stops the sort with "the array changed while it was sorted".
+//   leaves the array unchanged and passes the exception (same text) or the abort on to the caller; a suspended call raises
+//   "the script function did not finish" (ScriptCalls, core/types/script_calls.hpp); a compare that inserts elements stops
+//   the sort with "the array changed while it was sorted".
 // - While a callback sort, find, contains or opEquals runs, the arrays involved are busy: remove_at, remove_last,
 //   remove_range, clear, a shrinking resize and opAssign raise "the array changed while it was sorted" (during a sort) or
 //   "the array changed while it was searched" and change nothing, so script code can never free an element still being
