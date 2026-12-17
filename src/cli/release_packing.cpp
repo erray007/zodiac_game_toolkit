@@ -435,9 +435,10 @@ return hasher.digest();
 AssetSplit split_assets(const Project& project,const std::vector<fs::path>& assets)
 {
 AssetSplit split;
+const AssetRules rules(project);
 for(const fs::path& asset:assets){
 const std::string relative=relative_text(asset,project.root);
-(packed_in_release(project.pack,relative)?split.packed:split.plain).push_back(asset);
+(rules.packed(relative)?split.packed:split.plain).push_back(asset);
 }
 return split;
 }
@@ -609,11 +610,12 @@ std::unordered_set<std::string> declared;
 declared.reserve(expanded->size());
 // The plain assets now: their paths and files.
 std::vector<std::pair<std::string,const fs::path*>> plain_now;
+const AssetRules rules(project);
 for(const fs::path& asset:*expanded){
 std::string relative=relative_text(asset,project.root);
 std::string fold=vfs::fold_name(relative);
 declared.insert(fold);
-if(!packed_in_release(project.pack,relative)){
+if(!rules.packed_fold(fold)){
 plain_now.emplace_back(std::move(relative),&asset);
 continue;
 }

@@ -3,7 +3,8 @@
 //
 // split_assets(project, assets): assets (absolute, under project.root, as expand_assets gives them, the output folder's already
 // left out) in two lists, both keeping their order: plain (copied next to the executable as plan 3 does) for each asset
-// packed_in_release refuses (core/project_file.hpp: [pack] enabled false, a [pack] exclude match, a *.zpk file), packed for the rest.
+// AssetRules::packed refuses (core/project_file.hpp: [pack] enabled false, a [pack] exclude match ignoring case, a *.zpk file),
+// packed for the rest.
 //
 // new_build_id(): 32 lowercase hex digits of fresh random bytes (`error: cannot make a build id: the entropy source failed`). zodiac
 // build makes it before the link, so the payload carries it (GamePayload::build_id) and the release refuses a pack of another build.
@@ -56,7 +57,7 @@
 //   nothing) differs from what the game sees now; only then is a patch written. Hashes are made only where size and spelling
 //   agree, streamed through one 1 MiB buffer; nothing is held whole in memory, and an asset written into the patch is read again
 //   as write_release_pack reads one (hashed on the way, for its patched line).
-// - Plain assets: a patch carries packed assets only. Every plain asset now (packed_in_release refuses it) that has no plain line
+// - Plain assets: a patch carries packed assets only. Every plain asset now (AssetRules::packed refuses it) that has no plain line
 //   of that path, size and hash (new, or changed since the release; hashed only where path and size agree) gets, in path order,
 //   `warning: "<path>" is not packed; patches carry packed assets only, so ship it with the patch or build a full release`, in
 //   PatchResult::warnings, whether a patch is written or not; never an error. A manifest written before plain lines were

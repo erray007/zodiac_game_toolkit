@@ -127,9 +127,26 @@ std::expected<Project,std::string> load_project_for_script(const std::filesystem
 // the file system compares names (same_path_text: case-insensitively on Windows). A pattern matching nothing is not an error; a missing or unreadable directory is: the error is one line, `zodiac.toml: error: cannot read directory "<path>": <reason>`.
 // A link whose target no longer exists is skipped (there is nothing to copy); any other entry whose type cannot be read is an error: `zodiac.toml: error: cannot read "<entry path>": <reason>`.
 std::expected<std::vector<std::filesystem::path>,std::string> expand_assets(const Project& project);
-// True when a release build puts the asset relative (project-relative, '/' separators, as expand_assets' patterns see it) into its
-// pack: [pack] enabled, no [pack] exclude pattern matches it, and it is no ".zpk" file (ASCII case-insensitively; a pack shipped as
-// an asset stays a plain file, so a script opens it with its own key). Shared by zodiac build's asset split and zodiac run's
-// release pack check, so both agree.
-bool packed_in_release(const PackConfig& pack,std::string_view relative) noexcept;
+// A release's asset rules, [build] assets and [pack] exclude, matched as VFS lookups match names: every pattern is folded once
+// (vfs::fold_name) and every path is folded before glob_match ('*', '?' and '/' fold to themselves), so "sounds/**" takes a disk
+// folder spelled Sounds/ and the release's lookup of sounds/... then finds it. Shared by expand_assets, zodiac build's asset split
+// and patches (cli/release_packing.hpp) and zodiac run's release pack check (vfs/startup.hpp), so all of them agree. Paths are
+// project-relative with '/' separators; each is folded on the stack when it is shorter than 1 KiB.
+class AssetRules{
+public:
+explicit AssetRules(const Project& project);
+// One [build] assets pattern matches relative.
+bool asset(std::string_view relative) const;
+// A release build puts the asset relative into its pack: [pack] enabled, no [pack] exclude pattern matches it, and it is no
+// ".zpk" file (a pack shipped as an asset stays a plain file, so a script opens it with its own key).
+bool packed(std::string_view relative) const;
+// asset and packed of a path already folded.
+bool asset_fold(std::string_view fold) const noexcept;
+bool packed_fold(std::string_view fold) const noexcept;
+private:
+std::vector<std::string> assets_;
+std::vector<std::string> exclude_;
+std::string zpk_;
+bool pack_=false;
+};
 }

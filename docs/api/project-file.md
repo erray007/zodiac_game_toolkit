@@ -107,6 +107,7 @@ The game's name and its main script.
 - Type: string.
 - Default: the name of the project folder.
 - The game's name: the release is `<name>.exe`, its external pack `<name>.zpk`, and the player's data folder `data:/` is named after it. Use a name that can be a file name.
+- Choose a distinctive name, such as `Space Rescue` rather than `Code` or `Python`: `data:/` is the folder of that name directly in the player's application data folder, so a name another program already uses there would make the game read, write and delete that program's files.
 - Errors: `zodiac.toml: error: [game] name must be a string`; at build time, `error: the game name "<name>" cannot be used as a file name; change [game] name in zodiac.toml`.
 
 ```toml
@@ -245,7 +246,7 @@ What `zodiac build` puts into a release.
 
 - Type: array of strings, glob patterns.
 - Default: empty, no assets.
-- The files the release ships, matched against each file's path relative to the project root, with `/`, case-sensitively: `*` matches any run of characters within one folder name, `?` one character, and a `**` segment any number of folders, none included. A pattern that matches nothing is no error. `zodiac.toml`, the project file, and everything in `release/` and `.zodiac/` are never assets.
+- The files the release ships, matched against each file's path relative to the project root, with `/`, ignoring case as scripts' file names do (`sounds/**` takes a folder `Sounds`): `*` matches any run of characters within one folder name, `?` one character, and a `**` segment any number of folders, none included. A pattern that matches nothing is no error. `zodiac.toml`, the project file, and everything in `release/` and `.zodiac/` are never assets.
 - Packed assets go into the release's pack, the others are copied next to the executable; see [[pack] section](#pack-section) and [Releases and patches](releases.md#what-a-release-holds).
 - Errors: `zodiac.toml: error: [build] assets "<pattern>" must use / and stay inside the project` for a pattern with `\`, a leading `/`, a drive letter or a `..` segment.
 

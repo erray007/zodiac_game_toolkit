@@ -559,6 +559,32 @@ REQUIRE(files.has_value());
 CHECK(*files==std::vector<fs::path>{loaded->root/"sounds"/"a.ogg",loaded->root/"sounds"/"guns"/"b.ogg"});
 }
 
+TEST_CASE("asset and exclude patterns ignore case as VFS lookups do")
+{
+TempProject project;
+project.main_script();
+project.write("Sounds/Shot.OGG","");
+project.write("Docs/ReadMe.TXT","");
+project.write(zodiac::path_from_utf8("Maps/\xC4\xB0ZM\xC4\xB0R.map"),"");
+project.write("levels/Extra.ZPK","");
+project.toml("[game]\nmain = \"main.zs\"\n[build]\nassets = [\"sounds/**\", \"docs/*.txt\", \"MAPS/\xC4\xB0zm\xC4\xB0r.map\", \"levels/*\"]\n[pack]\nexclude = [\"DOCS/readme.txt\"]\n");
+const auto loaded=zodiac::load_project(project.dir());
+REQUIRE(loaded.has_value());
+const auto files=zodiac::expand_assets(*loaded);
+REQUIRE(files.has_value());
+CHECK(*files==std::vector<fs::path>{loaded->root/"Docs"/"ReadMe.TXT",loaded->root/"Maps"/zodiac::path_from_utf8("\xC4\xB0ZM\xC4\xB0R.map"),loaded->root/"Sounds"/"Shot.OGG",loaded->root/"levels"/"Extra.ZPK"});
+const zodiac::AssetRules rules(*loaded);
+CHECK(rules.asset("SOUNDS/shot.ogg"));
+CHECK_FALSE(rules.asset("music/a.ogg"));
+CHECK(rules.packed("Sounds/Shot.OGG"));
+// The exclude pattern takes another spelling of the file; a .zpk in any case stays plain.
+CHECK_FALSE(rules.packed("Docs/ReadMe.TXT"));
+CHECK_FALSE(rules.packed("levels/Extra.ZPK"));
+// Folding is per code point (Unicode simple uppercase), never by language: U+0130 is no spelling of "i".
+CHECK(rules.asset("maps/\xC4\xB0ZM\xC4\xB0R.MAP"));
+CHECK_FALSE(rules.asset("maps/izmir.map"));
+}
+
 TEST_CASE("expand_assets never returns zodiac.toml or release files and allows no matches")
 {
 TempProject project;

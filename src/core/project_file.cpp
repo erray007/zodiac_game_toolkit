@@ -5,8 +5,10 @@
 #include <core/project_file.hpp>
 #include <core/path_utf8.hpp>
 #include <core/text.hpp>
+#include <core/vfs/path.hpp>
 #include <toml++/toml.hpp>
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <ios>
 #include <optional>
@@ -465,6 +467,7 @@ std::expected<std::vector<fs::path>,std::string> expand_assets(const Project& pr
 {
 std::vector<fs::path> files;
 if(project.build.assets.empty())return files;
+const AssetRules rules(project);
 const fs::path release_dir=project.root/"release";
 // The build's own state (the pack key, the last release's manifest): never an asset, so a key can never be packed or copied out.
 const fs::path state_dir=project.root/".zodiac";
@@ -504,7 +507,7 @@ continue;
 if(!fs::is_regular_file(status))continue;
 const std::u8string relative=path.lexically_relative(project.root).generic_u8string();
 const std::string_view text(reinterpret_cast<const char*>(relative.data()),relative.size());
-if(std::ranges::any_of(project.build.assets,[text](const std::string& pattern){return glob_match(pattern,text);}))files.push_back(path);
+if(rules.asset(text))files.push_back(path);
 }
 // A failed increment turns the iterator into end and leaves the reason in ec.
 if(ec)return fail("zodiac.toml: error: cannot read directory \""+one_line(path_to_utf8(project.root))+"\": "+one_line(error_text(ec)));
@@ -513,22 +516,47 @@ files.erase(std::ranges::unique(files).begin(),files.end());
 return files;
 }
 
-bool packed_in_release(const PackConfig& pack,std::string_view relative) noexcept
+namespace {
+// Calls use(fold of relative): folded on the stack for every usual path, a longer one into a string.
+template<class Use>
+bool with_fold(std::string_view relative,Use&& use)
 {
-if(!pack.enabled)return false;
-constexpr std::string_view extension=".zpk";
-if(relative.size()>=extension.size())
-{
-bool zpk=true;
-const std::string_view tail=relative.substr(relative.size()-extension.size());
-for(std::size_t i=0;i<extension.size();++i)
-{
-char c=tail[i];
-if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
-if(c!=extension[i])zpk=false;
+char buffer[1024];
+const std::size_t length=vfs::fold_into(relative,buffer,sizeof buffer);
+if(length!=SIZE_MAX)return use(std::string_view(buffer,length));
+const std::string fold=vfs::fold_name(relative);
+return use(std::string_view(fold));
 }
-if(zpk)return false;
 }
-return std::ranges::none_of(pack.exclude,[relative](const std::string& pattern){return glob_match(pattern,relative);});
+
+AssetRules::AssetRules(const Project& project):zpk_(vfs::fold_name(".zpk")),pack_(project.pack.enabled)
+{
+assets_.reserve(project.build.assets.size());
+for(const std::string& pattern:project.build.assets)assets_.push_back(vfs::fold_name(pattern));
+exclude_.reserve(project.pack.exclude.size());
+for(const std::string& pattern:project.pack.exclude)exclude_.push_back(vfs::fold_name(pattern));
+}
+
+bool AssetRules::asset_fold(std::string_view fold) const noexcept
+{
+return std::ranges::any_of(assets_,[fold](const std::string& pattern){return glob_match(pattern,fold);});
+}
+
+bool AssetRules::packed_fold(std::string_view fold) const noexcept
+{
+if(!pack_||fold.ends_with(zpk_))return false;
+return std::ranges::none_of(exclude_,[fold](const std::string& pattern){return glob_match(pattern,fold);});
+}
+
+bool AssetRules::asset(std::string_view relative) const
+{
+if(assets_.empty())return false;
+return with_fold(relative,[this](std::string_view fold){return asset_fold(fold);});
+}
+
+bool AssetRules::packed(std::string_view relative) const
+{
+if(!pack_)return false;
+return with_fold(relative,[this](std::string_view fold){return packed_fold(fold);});
 }
 }

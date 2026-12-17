@@ -14,15 +14,13 @@
 
 namespace zodiac::vfs {
 namespace {
-// The dev mode release pack check of mount_project (startup.hpp): what zodiac build would put into a read-only pack.
-// Every pattern and name is folded (fold_name), and so is the path asked about: the check matches as the VFS looks names up, so a
-// write spelled "Sounds/a.ogg" counts for "sounds/**" ('*', '?' and '/' fold to themselves).
+// The dev mode release pack check of mount_project (startup.hpp): what zodiac build would put into a read-only pack, by zodiac
+// build's own AssetRules. The path asked about is folded once (fold_name), as AssetRules folds every path, so a write spelled
+// "Sounds/a.ogg" counts for "sounds/**".
 class ReleasePackCheck{
 public:
-explicit ReleasePackCheck(const Project& project):zpk_(fold_name(".zpk"))
+explicit ReleasePackCheck(const Project& project):rules_(project)
 {
-for(const std::string& pattern:project.build.assets)assets_.push_back(fold_name(pattern));
-for(const std::string& pattern:project.pack.exclude)exclude_.push_back(fold_name(pattern));
 // expand_assets never ships these, whatever the patterns say: zodiac.toml, the project file, release/ and .zodiac/ in the root.
 skipped_files_.push_back(fold_name("zodiac.toml"));
 if(!project.file.empty())skipped_files_.push_back(fold_name(path_to_utf8(project.file.filename())));
@@ -41,17 +39,14 @@ long_fold=fold_name(relative);
 fold=long_fold;
 }
 else fold=std::string_view(buffer,length);
-const auto matches=[fold](const std::string& pattern){return glob_match(pattern,fold);};
-if(std::ranges::none_of(assets_,matches)||std::ranges::any_of(exclude_,matches)||fold.ends_with(zpk_))return false;
+if(!rules_.asset_fold(fold)||!rules_.packed_fold(fold))return false;
 const std::size_t cut=fold.find('/');
 const std::string_view first=fold.substr(0,cut);
 const std::vector<std::string>& skipped=cut==std::string_view::npos?skipped_files_:skipped_folders_;
 return std::ranges::find(skipped,first)==skipped.end();
 }
 private:
-std::vector<std::string> assets_;
-std::vector<std::string> exclude_;
-std::string zpk_;
+AssetRules rules_;
 std::vector<std::string> skipped_files_;
 std::vector<std::string> skipped_folders_;
 };
