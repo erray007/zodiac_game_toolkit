@@ -226,7 +226,7 @@ Reads the value of a key into a variable, converting it as [About dictionaries](
 - Parameters:
   - `key`: the key.
   - `value`: the variable that receives the value.
-- Returns: true when the key exists and its value converts to the variable's type. Otherwise false: then give the variable a value of your own, since its value is not one the dictionary held (AngelScript resets an object variable, such as a string, to its default).
+- Returns: true when the key exists and its value converts to the variable's type. Otherwise false, and the variable holds the default of its type, whatever it held before: 0 for numbers and enums, `false`, `""`, null for a handle, or a newly made object.
 
 ```angelscript
 void main()
@@ -237,8 +237,10 @@ if(!inventory.get("arrows", arrows))
 {
 arrows = 10;
 }
-string text;
+string text = "old";
 bool found = inventory.get("arrows", text); // false, and text is "": a number does not read as a string
+int64 gold = 99;
+bool has_gold = inventory.get("gold", gold); // false, and gold is 0
 }
 ```
 
@@ -915,7 +917,7 @@ int64 dictionary_value::opConv() const
 double dictionary_value::opConv() const
 ```
 
-Reading a value: write the type you want, `int64(d[key])`, `double(d[key])`, `string(d[key])`, or `cast<T>(d[key])` for a handle. A value that does not convert leaves the default of the type: 0, `""`, or null.
+Reading a value: write the type you want, `int64(d[key])`, `double(d[key])`, `string(d[key])`, or `cast<T>(d[key])` for a handle. A value that does not convert gives the default of the type: 0 for numbers and enums, `false`, `""`, or null.
 
 - Returns: the converted value.
 
@@ -927,6 +929,7 @@ int64 level = int64(d["level"]); // 4
 double as_double = double(d["level"]); // 4.0
 string name = string(d["name"]); // "Ada"
 string nothing = string(d["level"]); // "": a number is not a string
+bool flag = bool(d["name"]); // false: a string is not a bool
 }
 ```
 

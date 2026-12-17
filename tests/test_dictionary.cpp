@@ -197,7 +197,7 @@ CHECK(value_of(fixture,
 "r+=\"|\"+d.exists(\"s\")+\",\"+d.remove(\"s\")+\",\"+d.exists(\"s\")+\",\"+d.remove(\"s\")+\",\"+d.length()+\",\"+d.empty();\n"
 "d.clear();r+=\",\"+d.length()+\",\"+d.empty()+\",\"+d.exists(\"i\");\n"
 "return r;")
-=="true,42,1.5,true,\xC5\x9F" "ehir,7,7,8,true|false,5,false,,false,true|true,true,false,false,5,false,0,true,false");
+=="true,42,1.5,true,\xC5\x9F" "ehir,7,7,8,true|false,0,false,,false,true|true,true,false,false,5,false,0,true,false");
 // Numbers convert to every numeric type and bool; integers are kept as int64, so large values survive.
 CHECK(value_of(fixture,
 "dictionary d;d.set(\"i\",42);d.set(\"f\",-2.75);d.set(\"b\",true);d.set(\"big\",int64(9007199254740993));d.set(\"u\",uint64(18446744073709551615));\n"
@@ -205,8 +205,161 @@ CHECK(value_of(fixture,
 "d.get(\"i\",small);d.get(\"i\",wide);d.get(\"f\",trunc);d.get(\"i\",nonzero);d.set(\"w\",300);d.get(\"w\",wrapped);d.get(\"f\",narrow);d.get(\"u\",u);d.get(\"big\",big);d.get(\"b\",from_bool);\n"
 "return small+\",\"+wide+\",\"+trunc+\",\"+nonzero+\",\"+wrapped+\",\"+narrow+\",\"+u+\",\"+big+\",\"+from_bool;")
 =="42,42,-2,true,44,-2.75,18446744073709551615,9007199254740993,1");
-// A setting replaces the value in place. (A failed get() writes nothing, but AngelScript resets an object &out argument.)
+// A setting replaces the value in place. (A failed get() writes the out value's default.)
 CHECK(value_of(fixture,"dictionary d;d.set(\"k\",\"text\");d.set(\"k\",5);int64 v;string s=\"kept\";return d.get(\"k\",v)+\",\"+v+\",\"+d.get(\"k\",s)+\",\"+s.length()+\",\"+d.length();")=="true,5,false,0,1");
+}
+
+namespace {
+// Scripts for the test below. AngelScript hands an &out argument over as a temporary of its type and copies it to the target
+// after the call; a primitive temporary is not initialised, so a get that wrote nothing would hand over what the slot held.
+// Before every read that finds nothing, dirty_stack() leaves non-zero values in the stack, and a successful read of the same
+// type leaves one in the temporary slot the next statement reuses.
+constexpr std::string_view default_scripts=R"(
+enum shade{shade_none,shade_dark,shade_light}
+class Other{int v;Other(){v=1;}}
+class Box{int64 i=5;double f=2.5;bool b=true;int8 small=7;shade s=shade_light;}
+int64 dirty_stack(int64 seed)
+{
+int64 a=seed*3,b=seed*5,c=seed*7,d=seed*11,e=seed*13,f=seed*17,g=seed*19,h=seed*23;
+double x=seed*1.5,y=seed*2.5,z=seed*3.5,w=seed*4.5;
+bool p=true,q=true,r=true;
+int8 s=int8(seed);uint16 t=uint16(seed);float u=float(seed)+0.5;
+return a+b+c+d+e+f+g+h+int64(x+y+z+w)+(p&&q&&r?1:0)+s+t+int64(u);
+}
+string missing_defaults()
+{
+dictionary d;d.set("i",42);d.set("s","text");Item it(9);d.set("obj",it);d.set("h",@it);
+Item keep(3);
+int64 i=5;double f=2.5;bool b=true;int n=5;int8 i8=7;uint16 u16=9;uint u32=11;uint64 u64=13;float fl=1.5;shade e=shade_light;string s="x";Item@ h=keep;Item o(4);
+int64 pi;double pf;bool pb;int pn;int8 pi8;uint16 pu16;uint pu32;uint64 pu64;float pfl;shade pe;string ps;Item@ ph;Item po;
+dirty_stack(99);d.get("i",pi);
+string r=d.get("nope",i)+":"+i+",";
+dirty_stack(98);d.get("i",pf);
+r+=d.get("nope",f)+":"+f+",";
+dirty_stack(97);d.get("i",pb);
+r+=d.get("nope",b)+":"+b+",";
+dirty_stack(96);d.get("i",pn);
+r+=d.get("nope",n)+":"+n+",";
+dirty_stack(95);d.get("i",pi8);
+r+=d.get("nope",i8)+":"+i8+",";
+dirty_stack(94);d.get("i",pu16);
+r+=d.get("nope",u16)+":"+u16+",";
+dirty_stack(93);d.get("i",pu32);
+r+=d.get("nope",u32)+":"+u32+",";
+dirty_stack(92);d.get("i",pu64);
+r+=d.get("nope",u64)+":"+u64+",";
+dirty_stack(91);d.get("i",pfl);
+r+=d.get("nope",fl)+":"+fl+",";
+dirty_stack(90);d.get("i",pe);
+r+=d.get("nope",e)+":"+int(e)+",";
+dirty_stack(89);d.get("s",ps);
+r+=d.get("nope",s)+":"+s.length()+",";
+dirty_stack(88);d.get("h",@ph);
+r+=d.get("nope",@h)+":"+(h is null)+",";
+dirty_stack(87);d.get("obj",po);
+r+=d.get("nope",o)+":"+o.v;
+return r;
+}
+string wrong_type_defaults()
+{
+dictionary d;d.set("i",42);d.set("s","text");Item it(9);d.set("obj",it);d.set("h",@it);Other other;d.set("other",@other);
+Item keep(3);
+int64 i=5;double f=2.5;bool b=true;int n=5;shade e=shade_light;string s="x";Item@ h=keep;Item@ h2=keep;Item o(4);
+int64 pi;double pf;bool pb;int pn;shade pe;string ps;Item@ ph;Item po;
+dirty_stack(99);d.get("i",pi);
+string r=d.get("s",i)+":"+i+",";
+dirty_stack(98);d.get("i",pf);
+r+=d.get("s",f)+":"+f+",";
+dirty_stack(97);d.get("i",pb);
+r+=d.get("obj",b)+":"+b+",";
+dirty_stack(96);d.get("i",pn);
+r+=d.get("h",n)+":"+n+",";
+dirty_stack(95);d.get("i",pe);
+r+=d.get("s",e)+":"+int(e)+",";
+dirty_stack(94);d.get("s",ps);
+r+=d.get("i",s)+":"+s.length()+",";
+dirty_stack(93);d.get("h",@ph);
+r+=d.get("i",@h)+":"+(h is null)+",";
+dirty_stack(92);d.get("h",@ph);
+r+=d.get("other",@h2)+":"+(h2 is null)+",";
+dirty_stack(91);d.get("obj",po);
+r+=d.get("s",o)+":"+o.v;
+return r;
+}
+string target_defaults()
+{
+dictionary d;d.set("s","text");d.set("i",42);
+Box x;array<int64> list={5,6};array<double> numbers={2.5};int64 pi;double pf;
+dirty_stack(99);
+d.get("i",pi);d.get("nope",x.i);d.get("i",pf);d.get("nope",x.f);d.get("s",x.b);d.get("nope",x.small);d.get("s",x.s);
+dirty_stack(98);
+d.get("i",pi);d.get("nope",list[1]);d.get("i",pf);d.get("s",numbers[0]);
+return x.i+","+x.f+","+x.b+","+x.small+","+int(x.s)+"|"+list[0]+","+list[1]+","+numbers[0];
+}
+string proxy_and_neighbour_defaults()
+{
+dictionary d;d.set("i",42);d.set("s","text");d.set("e",shade_dark);Item it(9);d.set("h",@it);
+dirty_stack(99);
+Item@ ph=cast<Item>(d["h"]);
+Item@ h=cast<Item>(d["i"]);
+dirty_stack(98);
+shade pe=shade(d["e"]);
+shade e=shade(d["s"]);
+string next="x",previous="y";
+dirty_stack(97);
+bool a=d.key_after("h",next);bool p=d.key_before("i",previous);
+return (h is null)+","+int(e)+"|"+a+":"+next.length()+","+p+":"+previous.length();
+}
+string found_values()
+{
+dictionary d;d.set("i",42);d.set("f",-2.75);d.set("b",true);d.set("s",")" "\xC5\x9F" R"(ehir");Item it(9);d.set("obj",it);d.set("h",@it);d.set("e",shade_dark);
+int64 i=5;double f=2.5;bool b=false;int n=5;shade e=shade_light;string s="x";Item@ h=null;Item o(4);
+dirty_stack(99);
+bool all=d.get("i",i)&&d.get("f",f)&&d.get("b",b)&&d.get("i",n)&&d.get("e",e)&&d.get("s",s)&&d.get("h",@h)&&d.get("obj",o);
+return all+","+i+","+f+","+b+","+n+","+int(e)+","+s+","+(h is it)+","+o.v;
+}
+string pod_defaults()
+{
+dictionary d;d.set("i",42);pod_pair p;p.a=7;p.b=9;d.set("pp",p);
+pod_pair q;q.a=3;q.b=4;pod_pair r;r.a=5;r.b=6;pod_pair w;w.a=8;w.b=8;
+dirty_stack(99);
+bool found=d.get("pp",q);
+bool missing=d.get("nope",r);
+dirty_stack(98);
+d.get("pp",q);
+bool wrong=d.get("i",w);
+return found+":"+q.a+","+q.b+"|"+missing+":"+r.a+","+r.b+"|"+wrong+":"+w.a+","+w.b;
+}
+)";
+// A POD value type without a default constructor: its &out temporary is not constructed.
+struct PodPair{
+std::int32_t a;
+std::int32_t b;
+};
+}
+
+TEST_CASE("a get or conversion that reads nothing leaves the out value at its default, whatever the stack held")
+{
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterObjectType("pod_pair",sizeof(PodPair),asOBJ_VALUE|asOBJ_POD|asOBJ_APP_CLASS_ALLINTS|asGetTypeTraits<PodPair>())>=0);
+REQUIRE(fixture.engine->RegisterObjectProperty("pod_pair","int a",asOFFSET(PodPair,a))>=0);
+REQUIRE(fixture.engine->RegisterObjectProperty("pod_pair","int b",asOFFSET(PodPair,b))>=0);
+CHECK(value_of(fixture,"return missing_defaults();",default_scripts)=="false:0,false:0,false:false,false:0,false:0,false:0,false:0,false:0,false:0,false:0,false:0,false:true,false:0");
+CHECK(value_of(fixture,"return wrong_type_defaults();",default_scripts)=="false:0,false:0,false:false,false:0,false:0,false:0,false:true,false:true,false:0");
+CHECK(value_of(fixture,"return target_defaults();",default_scripts)=="0,0,false,0,0|5,0,0");
+CHECK(value_of(fixture,"return proxy_and_neighbour_defaults();",default_scripts)=="true,0|false:0,false:0");
+CHECK(value_of(fixture,"return found_values();",default_scripts)=="true,42,-2.75,true,42,1,\xC5\x9F" "ehir,true,9");
+CHECK(value_of(fixture,"return pod_defaults();",default_scripts)=="true:7,9|false:0,0|false:0,0");
+// The C++ API: Dictionary::get writes the default too.
+auto* dictionary=static_cast<zodiac::Dictionary*>(fixture.engine->CreateScriptObject(fixture.engine->GetTypeInfoByName("dictionary")));
+REQUIRE(dictionary!=nullptr);
+std::int64_t integer=7;
+double number=2.5;
+CHECK_FALSE(dictionary->get(zodiac::String("nope"),&integer,asTYPEID_INT64));
+CHECK_FALSE(dictionary->get(zodiac::String("nope"),&number,asTYPEID_DOUBLE));
+CHECK(integer==0);
+CHECK(number==0.0);
+dictionary->release();
 }
 
 TEST_CASE("keys() lists keys in insertion order after removals and re-inserts")

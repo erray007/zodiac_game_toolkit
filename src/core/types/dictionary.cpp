@@ -202,6 +202,47 @@ value=is_double?saturate<T>(number):static_cast<T>(integer);
 }
 std::memcpy(out,&value,sizeof value);
 }
+// Called only after a read wrote nothing (a missing key, or a value that does not read as type_id), so a read that succeeds
+// pays nothing for it. AngelScript hands an &out argument (and ?&out) over as a temporary of the argument's type and copies it
+// to the caller's target after the call; a primitive temporary is not initialised, so without this the caller would read
+// whatever the stack held. Writes the default: 0 for every integer type and enum (by its underlying type's size), 0.0 for float
+// and double (all bits zero), false for bool, null for every handle. An object out is left as it is: the engine
+// default-constructed the temporary before the call (an empty string, array, dictionary or dictionary_value), so it holds its
+// default already; a POD value type without a default constructor is the exception, its temporary is not constructed, so its
+// bytes are zeroed. Any other type id (void, or a non-enum type that is neither primitive nor object) never reaches an &out
+// argument and has no size this function could know, so it is left untouched rather than written past.
+void write_default(void* out,int type_id,const DictionaryCache& cache) noexcept
+{
+if(type_id&asTYPEID_OBJHANDLE){
+store_pointer(out,nullptr);
+return;
+}
+if(type_id&asTYPEID_MASK_OBJECT){
+// The engine's own value types have default constructors; only other POD value types need a look.
+if(type_id==cache.string_type_id||type_id==cache.value_type_id)return;
+const asITypeInfo* type=cache.engine->GetTypeInfoById(type_id);
+if(!type||(type->GetFlags()&(asOBJ_VALUE|asOBJ_POD))!=(asOBJ_VALUE|asOBJ_POD))return;
+asEBehaviours kind;
+for(asUINT at=0,count=type->GetBehaviourCount();at<count;++at){
+const asIScriptFunction* function=type->GetBehaviourByIndex(at,&kind);
+if(kind==asBEHAVE_CONSTRUCT&&function&&function->GetParamCount()==0)return;
+}
+std::memset(out,0,type->GetSize());
+return;
+}
+if(type_id>asTYPEID_DOUBLE){
+const asITypeInfo* type=cache.engine->GetTypeInfoById(type_id);
+if(!type||!(type->GetFlags()&asOBJ_ENUM))return;
+type_id=type->GetUnderlyingTypeId();
+}
+switch(type_id){
+case asTYPEID_BOOL:case asTYPEID_INT8:case asTYPEID_UINT8:std::memset(out,0,1);return;
+case asTYPEID_INT16:case asTYPEID_UINT16:std::memset(out,0,2);return;
+case asTYPEID_INT32:case asTYPEID_UINT32:case asTYPEID_FLOAT:std::memset(out,0,4);return;
+case asTYPEID_INT64:case asTYPEID_UINT64:case asTYPEID_DOUBLE:std::memset(out,0,8);return;
+default:return;
+}
+}
 [[gnu::cold]] void raise_copy_failure(asIScriptEngine* engine,int type_id) noexcept
 {
 try{
@@ -923,7 +964,9 @@ put(key,fresh);
 bool Dictionary::get(const String& key,void* out,int type_id) const
 {
 const DictionaryValue* value=find(key);
-return value&&value->get(out,type_id,*cache_);
+if(value&&value->get(out,type_id,*cache_))[[likely]]return true;
+write_default(out,type_id,*cache_);
+return false;
 }
 
 bool Dictionary::remove(const String& key) noexcept
@@ -2334,7 +2377,7 @@ return *self;
 void DictionaryCache::value_read(void* out,int type_id,const DictionaryValue* self) noexcept
 {
 try{
-self->get(out,type_id,*this);
+if(!self->get(out,type_id,*this))write_default(out,type_id,*this);
 }
 catch(...){
 raise_current_exception();

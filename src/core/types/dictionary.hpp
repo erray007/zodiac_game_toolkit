@@ -62,9 +62,11 @@
 //   bool; objects as their own copy (a counted reference for handles, null handles included). An empty value (a key made
 //   by d[key]) has type id 0. Reading converts between all numeric types and bool (integers wrap, doubles truncate and
 //   saturate, NaN reads as 0); an object reads into the same type (by its assignment) or, through RefCastObject, into a
-//   compatible handle; nothing else converts: get() returns false and writes nothing (AngelScript itself resets an object
-//   &out argument), a proxy conversion leaves the target's default. Conversions are explicit (int(d[key]),
-//   string(d[key]), cast<T>(d[key])), as in the add-on. Storing a dictionary_value stores its content.
+//   compatible handle; nothing else converts. A get() that finds no value, or one that does not read as the out type,
+//   returns false and leaves the out value at its default, and so does a proxy conversion: 0 for every integer type and
+//   enum, 0.0, false, null for a handle, an object as the engine default-constructed it (a POD value type without a default
+//   constructor zeroed), never what the stack held; a read that succeeds pays nothing for this. Conversions are explicit
+//   (int(d[key]), string(d[key]), cast<T>(d[key])), as in the add-on. Storing a dictionary_value stores its content.
 // - Table: entries live in segments that never move (the 16 entries of segment 0, then doubling), so a reference returned
 //   by d[key] stays valid memory for the dictionary's lifetime; removed entries go to a free list for reuse. Keys are
 //   chained in insertion order. An open-addressing index (linear probing, power-of-two size, at most half full,
@@ -152,8 +154,8 @@ void reset() noexcept;
 // exception (or when the copy raised one), leaving the value unchanged. Throws std::bad_alloc.
 bool assign(const void* ref,int type_id,const DictionaryCache& cache);
 bool assign(const DictionaryValue& other,const DictionaryCache& cache);
-// Writes the value to out as type_id (?&out) with the conversions of the contract; false when it does not convert.
-// Throws std::bad_alloc.
+// Writes the value to out as type_id (?&out) with the conversions of the contract; false, writing nothing, when it does not
+// convert (the callers then write the default). Throws std::bad_alloc.
 bool get(void* out,int type_id,const DictionaryCache& cache) const;
 
 void enum_references(asIScriptEngine* engine) noexcept;
@@ -215,6 +217,8 @@ void set(const String& key,double value);
 // Stores value under key; value receives what the entry held before (released by the caller after the table is
 // consistent).
 void put(const String& key,DictionaryValue& value);
+// Reads key's value into out as type_id; false when key is missing or its value does not read as type_id, out then holding
+// the default of the contract.
 bool get(const String& key,void* out,int type_id) const;
 bool remove(const String& key) noexcept;
 void clear() noexcept;
