@@ -135,6 +135,11 @@ public:
 virtual ~WriteTarget()=default;
 virtual std::int64_t read_at(std::uint64_t offset,std::span<std::byte> buffer)=0;
 virtual std::expected<void,FileError> write_at(std::uint64_t offset,std::span<const std::byte> bytes)=0;
+// Writes bytes at the end of the file and returns the offset just past them. A target opened with WriteMode::append on a host
+// file (a folder or a host path) writes at the file's real end at that moment (platform::File::append), after whatever another
+// writer appended since the open; any other target (the default) writes at its own size(), which is the whole file as this target
+// sees it (a pack's write target, whose entry is replaced as a whole at commit).
+virtual std::expected<std::uint64_t,FileError> append(std::span<const std::byte> bytes);
 virtual std::uint64_t size() const=0;
 virtual std::expected<void,FileError> truncate(std::uint64_t size)=0;
 virtual std::expected<void,FileError> commit()=0;
@@ -174,6 +179,9 @@ virtual std::expected<void,FileError> make_directory(std::string_view relative)=
 virtual std::expected<void,FileError> remove_directory(std::string_view relative,bool recursive)=0;
 // Moves the file from over to (replacing a file there) at once: true when done; false when this source cannot, so the Vfs copies
 // and removes instead (a source without renames, or two places the system cannot rename between). The default returns false.
+// A source with host files compares from and to itself (Vfs::rename does not, within one source): one file under two names (links
+// to one another, by identity) is a success that changes nothing, and one entry under two spellings at most takes to's spelling
+// of its last segment (a case-only rename).
 virtual std::expected<bool,MoveError> rename(std::string_view from,std::string_view to);
 // The host file behind relative, for the Vfs's own renames and copies between sources: with for_write the place a write of
 // relative would create or replace (its folder must exist; a source that makes its root on the first write makes it here),
@@ -184,6 +192,14 @@ virtual std::expected<std::optional<std::filesystem::path>,FileError> host_file(
 // Tells the source that the file relative was made, replaced or removed behind its back (through host_file), so whatever it
 // caches about its folder is dropped. The default does nothing.
 virtual void forget(std::string_view relative);
+// Around a change the Vfs makes to file relative through host_file that succeeded (write_file, copy, write_from, and a rename
+// between two sources, whose from side is removed): before_change runs just before the change and changed just after it, with
+// what before_change returned, so a source that caches its folders can update the cache in place (one name added, removed or
+// kept) instead of dropping it, as forget does. A write that fails (its temporary file came and went, and the target may or may
+// not have been replaced) gets forget instead; a rename that fails changed nothing and gets neither. The defaults return nullopt
+// and call forget.
+virtual std::optional<std::int64_t> before_change(std::string_view relative);
+virtual void changed(std::string_view relative,std::optional<std::int64_t> before,bool removed);
 // The most bytes one file of this source can hold (its write target refuses more with disk_full). The Vfs refuses an "a" or "r+"
 // whose older file, which would start the new one, is larger before anything is opened or allocated. The default is no limit.
 virtual std::uint64_t max_file_size() const noexcept;
@@ -278,9 +294,11 @@ std::expected<void,Failure> remove(std::string_view path);
 // Moves the file from over to at once: from as remove finds it (the first mount that has it; a read-only one fails with
 // read_only_pack), to as open_write finds it (the newest writable mount covering it). One source renames itself (Source::rename);
 // two sources that are both host folders, or a host path and a host folder, are renamed by the system (replace_file), after
-// which both sources forget the paths. Whenever both sides are host files (in one source too) their identities are compared
-// first (links followed): true when moved, or when from and to are one file (the same identity, a link to the other, or one entry
-// under two spellings): nothing changes then. An identity that cannot be read fails with its side's error, never guessed. false
+// which both sources update what they cache (Source::changed). Whenever both sides are host files their identities are compared
+// first (links followed; within one source by the source itself, on the paths it resolves): true when moved, or when from and to
+// are one file (the same identity, a link to the other, or one entry under two spellings): nothing changes then, except that one
+// entry of a folder source whose last segment to spells otherwise takes that spelling (a case-only rename, FolderSource::rename).
+// An identity that cannot be read fails with its side's error, never guessed. false
 // when only a copy can do it (a source without host files, two volumes) and the two are known to be different files; nothing has
 // changed then. A folder on either side is is_directory, named by MoveFailure::to.
 std::expected<bool,MoveFailure> rename(std::string_view from,std::string_view to);

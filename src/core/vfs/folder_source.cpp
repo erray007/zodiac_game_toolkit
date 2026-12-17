@@ -31,10 +31,10 @@ platform::File file_;
 std::uint64_t size_;
 };
 // A folder's file opened for writing. Every byte goes straight to the file, so commit has nothing left to do; the size is tracked
-// from the writes, since one file object owns the target.
+// from the writes (and, in append mode, from where the system put them, which another writer's appends move on).
 class FileWriter final:public WriteTarget{
 public:
-explicit FileWriter(platform::File file) noexcept:file_(std::move(file)),size_(file_.size()){}
+FileWriter(platform::File file,bool append) noexcept:file_(std::move(file)),size_(file_.size()),append_(append){}
 std::int64_t read_at(std::uint64_t offset,std::span<std::byte> buffer) override
 {
 const std::int64_t got=file_.read_at(offset,buffer);
@@ -46,6 +46,14 @@ if(offset>std::numeric_limits<std::uint64_t>::max()-bytes.size())return std::une
 if(auto written=file_.write_at(offset,bytes);!written)return std::unexpected(detail::file_error(written.error()));
 size_=std::max(size_,offset+bytes.size());
 return {};
+}
+std::expected<std::uint64_t,FileError> append(std::span<const std::byte> bytes) override
+{
+if(!append_)return WriteTarget::append(bytes);
+const auto end=file_.append(bytes);
+if(!end)return std::unexpected(detail::file_error(end.error()));
+size_=std::max(size_,*end);
+return *end;
 }
 std::uint64_t size() const override{return size_;}
 std::expected<void,FileError> truncate(std::uint64_t size) override
@@ -63,6 +71,7 @@ return {};
 private:
 platform::File file_;
 std::uint64_t size_;
+bool append_;
 };
 }
 
@@ -110,7 +119,7 @@ switch(mode){
 case WriteMode::truncate:
 return platform::FileAccess::create_truncate;
 case WriteMode::append:
-return platform::FileAccess::create_or_open;
+return platform::FileAccess::create_or_append;
 default:
 return platform::FileAccess::read_write;
 }
@@ -121,9 +130,9 @@ std::shared_ptr<Reader> make_file_reader(platform::File file)
 return std::make_shared<FileReader>(std::move(file));
 }
 
-std::unique_ptr<WriteTarget> make_file_writer(platform::File file)
+std::unique_ptr<WriteTarget> make_file_writer(platform::File file,WriteMode mode)
 {
-return std::make_unique<FileWriter>(std::move(file));
+return std::make_unique<FileWriter>(std::move(file),mode==WriteMode::append);
 }
 
 namespace {
@@ -510,6 +519,10 @@ if(relative.empty())return std::unexpected(FileError::is_directory);
 if(trusted_prefix(relative)==relative.size()){
 auto file=platform::File::open(host_path(relative),platform::FileAccess::read);
 if(file)return detail::make_file_reader(std::move(*file));
+#ifndef _WIN32
+// A FIFO, socket or device, which POSIX File::open refuses with EINVAL, is no file to a script, as stat says (not_found).
+if(file.error()==std::errc::invalid_argument)return std::unexpected(FileError::not_found);
+#endif
 if(const FileError error=detail::file_error(file.error());!fall_through(error))return std::unexpected(error);
 }
 const auto found=resolve(relative,false);
@@ -529,11 +542,13 @@ if(mode!=WriteMode::update)if(auto made=ensure_root();!made)return std::unexpect
 const auto found=resolve(relative,mode!=WriteMode::update);
 if(!found)return std::unexpected(found.error());
 if(found->node.kind==platform::NodeKind::directory)return std::unexpected(FileError::is_directory);
+// A FIFO, socket or device is never written through (as host_file refuses it).
+if(found->node.kind==platform::NodeKind::other)return std::unexpected(FileError::access_denied);
 const bool created=found->node.kind==platform::NodeKind::none;
 auto file=platform::File::open(host_path(found->real),detail::access_of(mode));
 if(!file)return std::unexpected(detail::file_error(file.error()));
 if(created)note_change(parent_of(found->real),leaf_of(found->real),platform::NodeKind::file,true,found->parent_modified_ns);
-return detail::make_file_writer(std::move(*file));
+return detail::make_file_writer(std::move(*file),mode);
 }
 
 std::expected<void,FileError> FolderSource::list(std::string_view relative,std::vector<EntryInfo>& out)
@@ -647,6 +662,51 @@ void FolderSource::forget(std::string_view relative)
 invalidate(parent_of(relative));
 }
 
+std::optional<std::int64_t> FolderSource::before_change(std::string_view relative)
+{
+// The cache is keyed by the folder's fold, which the path as asked shares with the real folder.
+const std::string key=fold_name(parent_of(relative));
+std::string real;
+{
+const std::lock_guard lock(cache_mutex_);
+const auto entry=cache_.find(key);
+if(entry==cache_.end()||!entry->second.names)return std::nullopt;
+real=entry->second.names->real;
+}
+return folder_time(real);
+}
+
+void FolderSource::changed(std::string_view relative,std::optional<std::int64_t> before,bool removed)
+{
+const std::string_view parent=parent_of(relative);
+if(!before){
+invalidate(parent);
+return;
+}
+std::shared_ptr<const Names> names;
+{
+const std::lock_guard lock(cache_mutex_);
+const auto entry=cache_.find(fold_name(parent));
+if(entry!=cache_.end())names=entry->second.names;
+}
+if(!names){
+invalidate(parent);
+return;
+}
+const std::string_view leaf=leaf_of(relative);
+const Match found=match(*names,leaf);
+if(found.ambiguous||(removed&&!found.name)){
+invalidate(parent);
+return;
+}
+// The write reused the match it found, or made the name as given; note_change checks the names still belong to before. Its
+// arguments are copied out and this reference dropped first, so note_change may update an unshared Names in place.
+const std::string folder=names->real;
+const std::string name(found.name?std::string_view(found.name->real):leaf);
+names.reset();
+note_change(folder,name,platform::NodeKind::file,!removed,before);
+}
+
 std::expected<bool,MoveError> FolderSource::rename(std::string_view from,std::string_view to)
 {
 const auto on_from=[](FileError code){return std::unexpected(MoveError{code,false});};
@@ -661,10 +721,24 @@ if(old_entry->node.kind!=platform::NodeKind::file)return on_from(FileError::not_
 const auto new_entry=resolve(to,true);
 if(!new_entry)return on_to(new_entry.error());
 if(new_entry->node.kind==platform::NodeKind::directory)return on_to(FileError::is_directory);
+// A FIFO, socket or device is never replaced (as host_file refuses it for writing).
+if(new_entry->node.kind==platform::NodeKind::other)return on_to(FileError::access_denied);
+// One entry under two spellings (to reused from's name, or the file system ignores case): at most a case-only rename.
+if(same_real_path(old_entry->real,new_entry->real))return respell(from,to,*old_entry);
+if(new_entry->node.kind==platform::NodeKind::file){
+// Two entries of one file (links to one another, hard links): renaming one over the other would at best do nothing and at worst
+// (a link renamed over its own target) lose the file, so nothing is done. An identity that cannot be read fails with its side's
+// error, never a guess; a to gone meanwhile is another file.
+const auto first=platform::file_identity(host_path(old_entry->real));
+if(!first)return on_from(detail::file_error(first.error()));
+const auto second=platform::file_identity(host_path(new_entry->real));
+if(second){
+if(*first==*second)return true;
+}
+else if(platform::error_kind(second.error())!=platform::ErrorKind::not_found)return on_to(detail::file_error(second.error()));
+}
 const std::string_view old_parent=parent_of(old_entry->real);
 const std::string_view new_parent=parent_of(new_entry->real);
-// One entry under two spellings (to reused from's name, or the file system ignores case): nothing to do.
-if(same_real_path(old_entry->real,new_entry->real))return true;
 const std::string target=write_name(to,*new_entry);
 const bool same_folder=same_real_path(old_parent,new_parent);
 const std::optional<std::int64_t> old_before=folder_time(old_parent);
@@ -681,6 +755,28 @@ return std::unexpected(MoveError{detail::file_error(error),platform::stat_path(h
 note_change(old_parent,leaf_of(old_entry->real),platform::NodeKind::file,false,old_before);
 // In one folder the first change already moved the cached names to the folder's time after the rename.
 note_change(new_parent,leaf_of(target),platform::NodeKind::file,true,same_folder?folder_time(new_parent):new_before);
+return true;
+}
+
+std::expected<bool,MoveError> FolderSource::respell(std::string_view from,std::string_view to,const Resolved& entry)
+{
+// The stored name: an exact hit on a file system that ignores case spells the entry as asked.
+const std::string stored=write_name(from,entry);
+const std::string_view wanted=leaf_of(to);
+if(leaf_of(stored)==wanted)return true;
+const std::string_view parent=parent_of(stored);
+std::string target;
+target.reserve(parent.size()+1+wanted.size());
+if(!parent.empty())target.append(parent).push_back('/');
+target.append(wanted);
+const std::optional<std::int64_t> before=folder_time(parent);
+std::error_code error;
+if(!platform::replace_file(host_path(stored),host_path(target),error)){
+invalidate(parent);
+return std::unexpected(MoveError{detail::file_error(error),false});
+}
+note_change(parent,leaf_of(stored),platform::NodeKind::file,false,before);
+note_change(parent,wanted,platform::NodeKind::file,true,folder_time(parent));
 return true;
 }
 

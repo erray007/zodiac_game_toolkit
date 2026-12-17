@@ -32,7 +32,7 @@ std::expected<std::unique_ptr<WriteTarget>,FileError> HostSource::open_write(std
 {
 auto file=platform::File::open(path_from_utf8(relative),detail::access_of(mode));
 if(!file)return std::unexpected(detail::file_error(file.error()));
-return detail::make_file_writer(std::move(*file));
+return detail::make_file_writer(std::move(*file),mode);
 }
 
 std::expected<void,FileError> HostSource::list(std::string_view relative,std::vector<EntryInfo>& out)
@@ -83,7 +83,20 @@ if(!node)return std::unexpected(MoveError{detail::file_error(node.error()),false
 if(node->kind==platform::NodeKind::directory)return std::unexpected(MoveError{FileError::is_directory,false});
 if(node->kind!=platform::NodeKind::file)return std::unexpected(MoveError{FileError::not_found,false});
 const fs::path target=path_from_utf8(to);
-if(const auto existing=platform::stat_path(target);existing&&existing->kind==platform::NodeKind::directory)return std::unexpected(MoveError{FileError::is_directory,true});
+const auto existing=platform::stat_path(target);
+if(existing){
+if(existing->kind==platform::NodeKind::directory)return std::unexpected(MoveError{FileError::is_directory,true});
+if(existing->kind!=platform::NodeKind::file)return std::unexpected(MoveError{FileError::access_denied,true});
+// One file under two paths (a link to the other, another spelling where the system ignores case): never renamed onto itself,
+// which at worst (a link renamed over its own target) would lose it. An identity that cannot be read fails, never a guess.
+const auto first=platform::file_identity(source);
+if(!first)return std::unexpected(MoveError{detail::file_error(first.error()),false});
+const auto second=platform::file_identity(target);
+if(second){
+if(*first==*second)return true;
+}
+else if(platform::error_kind(second.error())!=platform::ErrorKind::not_found)return std::unexpected(MoveError{detail::file_error(second.error()),true});
+}
 std::error_code error;
 if(platform::replace_file(source,target,error))return true;
 if(platform::error_kind(error)==platform::ErrorKind::cross_device)return false;

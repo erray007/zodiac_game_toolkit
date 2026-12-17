@@ -20,7 +20,9 @@
 //   read(count) whose last byte is the "\r" of a "\r\n" takes the "\n" too, so no line end is ever split. A lone "\r" stays. Binary
 //   mode returns the bytes as they are. Writing never converts, so the bytes are the same everywhere.
 // - bool write(const string &in data): at position (at the end in "a"), growing the file; false and error set when it fails (the
-//   reason from the write target: "disk full", "access denied", ...).
+//   reason from the write target: "disk full", "access denied", ...). "a" writes through WriteTarget::append: on a host file at its
+//   real end at that moment (another writer's appends since the open kept, position and size moved past them, the read buffer
+//   dropped when they came between); in a pack mount at the end of the copy this object writes.
 // - int64 size, int64 position (bytes from the start of the file), bool eof (position >= size), all 0, 0 and true when closed;
 //   bool seek(int64 position): false (nothing changed) outside 0 to size.
 // - bool sync(): flushes what was written so far to the device (FlushFileBuffers; fdatasync, fsync on macOS); true at once for a

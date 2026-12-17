@@ -19,7 +19,8 @@ std::expected<void,FileError> list(std::string_view relative,std::vector<EntryIn
 std::expected<void,FileError> remove(std::string_view relative,bool leave_marker) override;
 std::expected<void,FileError> make_directory(std::string_view relative) override;
 std::expected<void,FileError> remove_directory(std::string_view relative,bool recursive) override;
-// platform::replace_file; false (copy instead) between volumes.
+// platform::replace_file; false (copy instead) between volumes. from and to of one identity (a link to the other) is a success that
+// changes nothing; a to that is no file and no folder is access_denied.
 std::expected<bool,MoveError> rename(std::string_view from,std::string_view to) override;
 // The path itself: an existing file, or (for_write) a file or nothing there.
 std::expected<std::optional<std::filesystem::path>,FileError> host_file(std::string_view relative,bool for_write) override;

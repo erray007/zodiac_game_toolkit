@@ -327,5 +327,11 @@ const ScopedEnv unset(name,std::nullopt);
 const ScopedEnv no_home("HOME",std::nullopt);
 CHECK(zodiac::platform::user_data_folder().empty());
 }
+{
+// A relative $HOME would put data:/ below the working folder: refused like a relative $XDG_DATA_HOME.
+const ScopedEnv unset(name,std::nullopt);
+const ScopedEnv relative_home("HOME",fs::path("relative/home"));
+CHECK(zodiac::platform::user_data_folder().empty());
+}
 #endif
 }

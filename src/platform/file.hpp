@@ -14,7 +14,8 @@
 //   WRITE_THROUGH) where the file system lacks it). A link at from is moved itself, never what it leads to (the handle is opened
 //   with FILE_FLAG_OPEN_REPARSE_POINT on Windows, as POSIX rename does).
 // - user_data_folder: where per-user game data lives: %APPDATA%, else the roaming application data folder, on Windows;
-//   $XDG_DATA_HOME when it is absolute, else $HOME/.local/share, elsewhere. Empty when there is none. Nothing is created.
+//   $XDG_DATA_HOME when it is absolute, else $HOME/.local/share when $HOME is absolute, elsewhere. Empty when there is none.
+//   Nothing is created.
 // Every function is thread-safe; a File object is used by one thread at a time except for read_at and size.
 #pragma once
 #include <cstddef>
@@ -29,13 +30,14 @@
 
 namespace zodiac::platform {
 // read and read_write open an existing file; create_truncate creates it or empties it; create_or_open creates it or keeps its bytes;
-// create_new creates it and fails with EEXIST when anything is there (O_EXCL, CREATE_NEW: never through a link); create_private
+// create_or_append is create_or_open for File::append (POSIX: O_APPEND, so every write of the file goes to its end, pwrite's offset
+// included on Linux; Windows: the same handle as create_or_open, append() asking for the end itself); create_new creates it and fails with EEXIST when anything is there (O_EXCL, CREATE_NEW: never through a link); create_private
 // is create_new with POSIX mode 0600 (a temporary file that takes another file's mode with copy_mode only once it is complete).
 // create_secret is create_new for a secret (the release pack key): POSIX mode 0600; on Windows a protected DACL (inherited entries
 // dropped) granting full access only to the owner, SYSTEM and the Administrators group ("D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)").
 // A rename or a hard link keeps it, since the descriptor belongs to the file.
 // Every mode but read opens the file for writing too. Opening a folder fails with EISDIR in every mode.
-enum class FileAccess{read,read_write,create_truncate,create_or_open,create_new,create_private,create_secret};
+enum class FileAccess{read,read_write,create_truncate,create_or_open,create_or_append,create_new,create_private,create_secret};
 // Equal for two paths or handles of one file (links and other spellings included), different for different files.
 struct FileIdentity{
 std::uint64_t volume=0;
@@ -66,6 +68,11 @@ std::int64_t read_at(std::uint64_t offset,std::span<std::byte> buffer) const noe
 // Writes every byte at offset (growing the file as needed); the system's error when it fails (ENOSPC for a full disk, EIO when
 // the system reports no progress without an error).
 std::expected<void,std::error_code> write_at(std::uint64_t offset,std::span<const std::byte> bytes) noexcept;
+// Writes every byte at the file's real end at the moment of the write, whatever another File or process wrote there since this one
+// opened it (a file opened create_or_append only): POSIX write() on the O_APPEND descriptor, Windows WriteFile with the OVERLAPPED
+// offset 0xFFFFFFFF:0xFFFFFFFF (write at end of file). Each system write (at most 1 GiB) lands whole at the end; a larger append is
+// several, so another writer's append may come between them. Returns the offset just past the last byte this call wrote.
+std::expected<std::uint64_t,std::error_code> append(std::span<const std::byte> bytes) noexcept;
 // The file's current size; 0 when the system cannot tell.
 std::uint64_t size() const noexcept;
 std::expected<void,std::error_code> truncate(std::uint64_t size) noexcept;

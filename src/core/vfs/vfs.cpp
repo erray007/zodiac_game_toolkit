@@ -334,10 +334,19 @@ std::optional<std::pair<std::string,std::string>> Source::ambiguous_names(std::s
 return std::nullopt;
 }
 
+std::expected<std::uint64_t,FileError> WriteTarget::append(std::span<const std::byte> bytes)
+{
+const std::uint64_t at=size();
+if(at>std::numeric_limits<std::uint64_t>::max()-bytes.size())return std::unexpected(FileError::io);
+if(!bytes.empty())if(auto written=write_at(at,bytes);!written)return std::unexpected(written.error());
+return at+bytes.size();
+}
+
 std::expected<bool,MoveError> Source::rename(std::string_view,std::string_view)
 {
 return false;
 }
+
 
 std::expected<std::optional<std::filesystem::path>,FileError> Source::host_file(std::string_view,bool)
 {
@@ -346,6 +355,16 @@ return std::nullopt;
 
 void Source::forget(std::string_view)
 {
+}
+
+std::optional<std::int64_t> Source::before_change(std::string_view)
+{
+return std::nullopt;
+}
+
+void Source::changed(std::string_view relative,std::optional<std::int64_t>,bool)
+{
+forget(relative);
 }
 
 std::uint64_t Source::max_file_size() const noexcept
@@ -1272,22 +1291,8 @@ if(!source)return move_failed(source.error(),false);
 const auto target=writing_end(*table,to,*new_path);
 if(!target)return move_failed(target.error(),true);
 if(source->mount)check_spelling(from,*old_path,Target{source->mount,source->sub});
-// Host files on both sides are compared first, in one source too: one identity is one file (two mounts of one folder, a host
-// path and a mount, a link to the other), and renaming it onto itself would at best do nothing and at worst (a link renamed over
-// its own target) lose it, so nothing is done.
-const auto old_file=source->source->host_file(source->sub,false);
-if(!old_file)return move_failed(end_failure(from,*source,old_file.error()),false);
-std::optional<std::filesystem::path> new_host;
-if(*old_file){
-const auto new_file=target->source->host_file(target->sub,true);
-if(!new_file)return move_failed(end_failure(to,*target,new_file.error()),true);
-if(*new_file){
-const auto same=same_file(from,to,**old_file,**new_file);
-if(!same)return std::unexpected(same.error());
-if(*same)return true;
-new_host=std::move(*new_file);
-}
-}
+// One source renames itself, and a source with host files compares both sides as below on the paths it resolves anyway
+// (Source::rename), so the paths are not resolved twice.
 if(source->source==target->source){
 const auto renamed=source->source->rename(source->sub,target->sub);
 if(!renamed){
@@ -1297,15 +1302,28 @@ return move_failed(end_failure(on_to?to:from,on_to?*target:*source,renamed.error
 if(*renamed)written(to,*new_path,*target);
 return *renamed;
 }
-// Two sources: the system renames when both hand out host files (known by now to be two files).
-if(!*old_file||!new_host)return false;
+// Two sources with host files are compared first: one identity is one file (two mounts of one folder, a host path and a mount, a
+// link to the other), and renaming it onto itself would at best do nothing and at worst (a link renamed over its own target) lose
+// it, so nothing is done.
+const auto old_file=source->source->host_file(source->sub,false);
+if(!old_file)return move_failed(end_failure(from,*source,old_file.error()),false);
+if(!*old_file)return false;
+const auto new_file=target->source->host_file(target->sub,true);
+if(!new_file)return move_failed(end_failure(to,*target,new_file.error()),true);
+if(!*new_file)return false;
+const auto same=same_file(from,to,**old_file,**new_file);
+if(!same)return std::unexpected(same.error());
+if(*same)return true;
+const std::optional<std::filesystem::path>& new_host=*new_file;
+const std::optional<std::int64_t> old_before=source->source->before_change(source->sub);
+const std::optional<std::int64_t> new_before=target->source->before_change(target->sub);
 std::error_code error;
 if(!platform::replace_file(**old_file,*new_host,error)){
 if(platform::error_kind(error)==platform::ErrorKind::cross_device)return false;
 return move_failed(Failure{detail::file_error(error),{}},platform::stat_path(**old_file).has_value());
 }
-source->source->forget(source->sub);
-target->source->forget(target->sub);
+source->source->changed(source->sub,old_before,true);
+target->source->changed(target->sub,new_before,false);
 written(to,*new_path,*target);
 return true;
 });
@@ -1338,6 +1356,7 @@ if(*same)return true;
 }
 std::error_code metadata;
 std::expected<void,MoveFailure> replaced;
+const std::optional<std::int64_t> before=target->source->before_change(target->sub);
 if(*old_file){
 // The system's copy makes the temporary file itself (O_EXCL, COPY_FILE_FAIL_IF_EXISTS), so it is never handed an existing file.
 replaced=replace_host(**new_file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan){
@@ -1351,8 +1370,11 @@ if(!reader)return move_failed(reader.error(),false);
 std::byte* const buffer=copy_buffer();
 replaced=replace_host(**new_file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan){return write_reader(temp,plan,**reader,buffer,copy_chunk);},metadata);
 }
+if(!replaced){
 target->source->forget(target->sub);
-if(!replaced)return std::unexpected(replaced.error());
+return std::unexpected(replaced.error());
+}
+target->source->changed(target->sub,before,false);
 if(metadata)warn_copy_metadata(to,metadata);
 written(to,*new_path,*target);
 return false;
@@ -1390,9 +1412,13 @@ const auto file=target->source->host_file(target->sub,true);
 if(!file)return move_failed(end_failure(path,*target,file.error()),true);
 if(*file){
 std::error_code unused;
+const std::optional<std::int64_t> before=target->source->before_change(target->sub);
 const auto replaced=replace_host(**file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan){return write_reader(temp,plan,from,copy_buffer(),copy_chunk);},unused);
+if(!replaced){
 target->source->forget(target->sub);
-if(!replaced)return std::unexpected(replaced.error());
+return std::unexpected(replaced.error());
+}
+target->source->changed(target->sub,before,false);
 written(path,*p,*target);
 return {};
 }
@@ -1451,9 +1477,13 @@ const auto file=target->source->host_file(target->sub,true);
 if(!file)return std::unexpected(end_failure(path,*target,file.error()));
 if(*file){
 std::error_code unused;
+const std::optional<std::int64_t> before=target->source->before_change(target->sub);
 const auto replaced=replace_host(**file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan){return write_bytes(temp,plan,bytes);},unused);
+if(!replaced){
 target->source->forget(target->sub);
-if(!replaced)return std::unexpected(replaced.error().failure);
+return std::unexpected(replaced.error().failure);
+}
+target->source->changed(target->sub,before,false);
 written(path,*p,*target);
 return {};
 }

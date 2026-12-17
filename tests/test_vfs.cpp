@@ -8,6 +8,7 @@
 #include <core/vfs/startup.hpp>
 #include <core/vfs/vfs.hpp>
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -29,6 +30,8 @@
 #include <vector>
 #ifdef _WIN32
 #include <stdlib.h>
+#else
+#include <sys/stat.h>
 #endif
 
 namespace {
@@ -651,6 +654,85 @@ REQUIRE(dirs);
 CHECK(*dirs==std::vector<std::string>{"sub"});
 CHECK(source->scans()-before<=6);
 }
+
+TEST_CASE("write_file, copy, write_from and a rename between sources keep the folder's cached names")
+{
+const TempDir temp;
+fs::create_directories(temp.at("game/saves"));
+fs::create_directories(temp.at("data"));
+temp.write("game/saves/Old.txt","old");
+// Old folder times, so the scans below are not racy and only a real change of a folder could call for another.
+for(const char* folder:{"game/saves","data"})fs::last_write_time(temp.at(folder),fs::last_write_time(temp.at(folder))-std::chrono::hours(1));
+const auto game=std::make_shared<FolderSource>(temp.at("game"),false);
+const auto data=std::make_shared<FolderSource>(temp.at("data"),false,true);
+Vfs vfs;
+REQUIRE(vfs.mount("/",game,true,nullptr));
+REQUIRE(vfs.mount("data:/",data,true,nullptr));
+// Other-case lookups walk the cache, so each folder is scanned once here.
+REQUIRE(read_vfs(vfs,"SAVES/OLD.TXT"));
+CHECK_FALSE(vfs.stat("data:/MISSING.TXT"));
+const std::uint64_t game_before=game->scans();
+const std::uint64_t data_before=data->scans();
+constexpr int count=100;
+const std::string bytes="save";
+for(int i=0;i<count;++i){
+const std::string name="saves/Slot"+std::to_string(i)+".txt";
+REQUIRE(vfs.write_file(name,std::as_bytes(std::span(bytes))));
+// Found again by another spelling, which walks the cached names.
+REQUIRE(read_vfs(vfs,"SAVES/SLOT"+std::to_string(i)+".TXT")==std::optional<std::string>("save"));
+}
+// Replacing a file by another spelling keeps its stored name.
+REQUIRE(vfs.write_file("SAVES/old.TXT",std::as_bytes(std::span(bytes))));
+REQUIRE(vfs.copy("saves/Slot0.txt","saves/Copy.txt"));
+REQUIRE(read_vfs(vfs,"saves/copy.TXT")==std::optional<std::string>("save"));
+{
+const auto reader=vfs.open_read("saves/Slot2.txt");
+REQUIRE(reader);
+REQUIRE(vfs.write_from("saves/From.txt",**reader));
+}
+REQUIRE(read_vfs(vfs,"SAVES/FROM.TXT")==std::optional<std::string>("save"));
+// Two sources: the system renames, the from side's name goes and the to side's comes.
+REQUIRE(vfs.move("saves/Slot1.txt","data:/Moved.txt"));
+CHECK_FALSE(vfs.stat("SAVES/SLOT1.TXT"));
+REQUIRE(read_vfs(vfs,"data:/MOVED.TXT")==std::optional<std::string>("save"));
+// Every write leaves its folder racy, which allows one rescan per racy window at most.
+CHECK(game->scans()-game_before<=3);
+CHECK(data->scans()-data_before<=3);
+const auto listed=vfs.list("saves",ListKind::files);
+REQUIRE(listed);
+CHECK(listed->size()==static_cast<std::size_t>(count+2));
+CHECK(std::ranges::count(*listed,std::string("Old.txt"))==1);
+CHECK(std::ranges::count(*listed,std::string("Copy.txt"))==1);
+CHECK(std::ranges::count(*listed,std::string("From.txt"))==1);
+CHECK(std::ranges::count(*listed,std::string("Slot1.txt"))==0);
+const auto moved=vfs.list("data:/",ListKind::files);
+REQUIRE(moved);
+CHECK(*moved==std::vector<std::string>{"Moved.txt"});
+CHECK(fs::exists(temp.at("game/saves/Old.txt")));
+}
+
+#ifndef _WIN32
+TEST_CASE("a FIFO is no file: stat and open_read say not_found, writes are refused")
+{
+const TempDir temp;
+REQUIRE(::mkfifo(temp.at("pipe").c_str(),0600)==0);
+Vfs vfs;
+REQUIRE(vfs.mount_folder("/",temp.dir(),true));
+for(const char* path:{"pipe","PIPE"}){
+CAPTURE(path);
+const auto info=vfs.stat(path);
+REQUIRE_FALSE(info);
+CHECK(info.error().code==FileError::not_found);
+FileError error{};
+CHECK_FALSE(read_vfs(vfs,path,&error));
+CHECK(error==FileError::not_found);
+}
+// Writing by its own name never opens it (another spelling is a new file, since a listing leaves the FIFO out).
+const auto writer=vfs.open_write("pipe",WriteMode::truncate);
+REQUIRE_FALSE(writer);
+CHECK(writer.error().code==FileError::access_denied);
+}
+#endif
 
 TEST_CASE("a folder time in the future does not keep the cache racy")
 {

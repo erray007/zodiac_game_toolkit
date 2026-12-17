@@ -80,7 +80,7 @@ In error texts, `<path>` is the path as the script gave it, with control charact
 - on Windows, `%APPDATA%\<game name>`, such as `C:\Users\Ada\AppData\Roaming\mygame`;
 - elsewhere, `$XDG_DATA_HOME/<game name>`, or `~/.local/share/<game name>` when `XDG_DATA_HOME` is not set to a full path.
 
-The game name is `[game] name` of `zodiac.toml`, or the project folder's name. The folder is made by the first write into `data:/` (a file or a folder), never at start-up, so a game that saves nothing leaves nothing behind. Until then `data:/` reads as an empty folder. Writing there never needs administrator rights.
+The game name is `[game] name` of `zodiac.toml`, or the project folder's name; give the game a distinctive one (see [[game] name](project-file.md#game-name)), since another program's folder of the same name would be the game's `data:/`. The folder is made by the first write into `data:/` (a file or a folder), never at start-up, so a game that saves nothing leaves nothing behind. Until then `data:/` reads as an empty folder. Writing there never needs administrator rights.
 
 When no such folder exists, or the game name cannot be a folder name, `data:/` is not available, and the game reports `warning: data:/ is not available: <reason>` at start-up.
 
@@ -222,7 +222,7 @@ Opens a file. An open file is closed first.
 - Modes:
   - `r`: read an existing file.
   - `w`: create the file, or empty an existing one, then write (and read back).
-  - `a`: create the file, or keep an existing one; every write goes to the end.
+  - `a`: create the file, or keep an existing one; every write goes to the end. In a folder, the end is the file's real end at the moment of the write, so bytes that [append_file](#append_file), another `file` or another program added meanwhile are kept, and [file.position](#fileposition) and [file.size](#filesize) move past them. In a writable pack mount, the file object writes a copy that replaces the pack's file when it closes, so its writes go to the end of what it saw when it opened.
   - `r+`: read and write an existing file, keeping its bytes.
   - Add `b` for binary mode: `rb`, `wb`, `ab`, `r+b` or `rb+`. Without `b`, the file is in text mode: reading turns `\r\n` into `\n` and skips a UTF-8 byte order mark at the start. Writing never converts anything, in either mode, so the bytes are the same on every system.
 - Parameters:
@@ -687,7 +687,7 @@ copy_file("data:/save.txt", "data:/save.bak");
 bool move_file(const string&in from, const string&in to, bool sync = false)
 ```
 
-Moves or renames a file, replacing any file at `to`. Within one folder source it is a rename; between sources (a pack and a folder, two drives) it copies the file and then deletes the original. Moving a file onto itself succeeds and changes nothing.
+Moves or renames a file, replacing any file at `to`. Within one folder source it is a rename; between sources (a pack and a folder, two drives) it copies the file and then deletes the original. Moving a file onto itself succeeds and changes nothing, except that a `to` whose file name differs only in case renames the file on disk to that spelling (the folders above it keep theirs): this is how a name that `zodiac run` warns about is fixed from a script.
 
 - Parameters:
   - `from`: the file to move.

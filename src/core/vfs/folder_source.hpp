@@ -49,7 +49,8 @@ EntryKind entry_kind(platform::NodeKind kind) noexcept;
 std::int64_t to_ms(std::int64_t ns) noexcept;
 platform::FileAccess access_of(WriteMode mode) noexcept;
 std::shared_ptr<Reader> make_file_reader(platform::File file);
-std::unique_ptr<WriteTarget> make_file_writer(platform::File file);
+// file opened with access_of(mode); with WriteMode::append the writer's append() goes to the file's real end (platform::File::append).
+std::unique_ptr<WriteTarget> make_file_writer(platform::File file,WriteMode mode);
 // Removes path and, for a folder, everything in it; links are removed, never followed.
 std::error_code remove_tree(const std::filesystem::path& path);
 // Creates path and every missing folder above it; success when it is already a folder.
@@ -73,14 +74,23 @@ std::expected<void,FileError> list(std::string_view relative,std::vector<EntryIn
 std::expected<void,FileError> remove(std::string_view relative,bool leave_marker) override;
 std::expected<void,FileError> make_directory(std::string_view relative) override;
 std::expected<void,FileError> remove_directory(std::string_view relative,bool recursive) override;
-// platform::replace_file, so readers of a replaced file keep reading it. to reuses an existing case-insensitive match as writes do;
-// from and to naming one entry is a success that changes nothing. false (copy instead) when the system cannot rename across them.
+// platform::replace_file, so readers of a replaced file keep reading it. to reuses an existing case-insensitive match as writes do.
+// from and to naming one entry is a case-only rename when to's last segment is spelled otherwise than the stored name (the entry
+// takes that spelling; the folders above keep theirs), else a success that changes nothing. Two entries of one file (links, by
+// identity, compared only when to exists) are a success that changes nothing. false (copy instead) when the system cannot rename
+// across them.
 std::expected<bool,MoveError> rename(std::string_view from,std::string_view to) override;
 // The real host path (an existing case-insensitive match reused, its stored spelling kept, as writes do); for_write makes the
 // root when it is missing (create_root) and refuses a read-only source with access_denied.
 std::expected<std::optional<std::filesystem::path>,FileError> host_file(std::string_view relative,bool for_write) override;
 // Drops the cached names of relative's folder.
 void forget(std::string_view relative) override;
+// The time of relative's folder when its names are cached (a stat), else nullopt (nothing to keep, and no system call).
+std::optional<std::int64_t> before_change(std::string_view relative) override;
+// note_change for the file the change wrote or removed, found in the cached names as a write finds it (an existing case-insensitive
+// match, else the name as given), so the names stay cached, the folder's time moved on, when nothing else changed the folder
+// since before; otherwise (no before, an ambiguous name, a removed name not cached) they are dropped as forget does.
+void changed(std::string_view relative,std::optional<std::int64_t> before,bool removed) override;
 bool read_only() const noexcept override{return read_only_;}
 bool real_spelling(std::string_view relative,std::string& real) override;
 std::optional<std::pair<std::string,std::string>> ambiguous_names(std::string_view relative) override;
@@ -124,6 +134,9 @@ std::string write_name(std::string_view relative,const Resolved& found);
 // The real path and the node of relative. With leaf_may_miss, a missing last segment (below an existing folder) gives the folder's
 // real path joined with the segment as given and node kind none.
 std::expected<Resolved,FileError> resolve(std::string_view relative,bool leaf_may_miss);
+// rename's case-only part: entry (from, resolved) takes to's last segment as its stored name when that is spelled otherwise
+// (platform::replace_file onto the other spelling, which NTFS and case-sensitive file systems both accept).
+std::expected<bool,MoveError> respell(std::string_view from,std::string_view to,const Resolved& entry);
 std::expected<std::shared_ptr<const Names>,FileError> folder_names(const std::string& real_folder);
 static Match match(const Names& names,std::string_view segment);
 // After this source made (added) or removed the entry leaf of kind in real_folder: updates the cached names in place when they

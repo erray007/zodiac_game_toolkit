@@ -679,6 +679,23 @@ CHECK(holds(fixture,"return move_file(\""+outside+"\", \"inside.txt\")&&read_fil
 CHECK_FALSE(fs::exists(fixture.folder/"outside.txt"));
 }
 
+TEST_CASE("move_file to another case of a name renames the entry on disk")
+{
+ScriptFixture fixture;
+fs::create_directories(fixture.root()/"Saves");
+put(fixture.root()/"Saves"/"Slot.TXT","slot");
+// The folder keeps its spelling; only the file's name takes the new one, on every platform.
+CHECK(holds(fixture,"return move_file(\"saves/slot.txt\", \"SAVES/slot.txt\");"));
+std::vector<std::string> names;
+for(const auto& entry:fs::directory_iterator(fixture.root()/"Saves"))names.push_back(utf8(entry.path().filename()));
+CHECK(names==std::vector<std::string>{"slot.txt"});
+CHECK(fs::exists(fixture.root()/"Saves"));
+CHECK(text_of(fixture,"return list_files(\"saves\")[0]+\"|\"+read_file(\"Saves/slot.txt\");")=="slot.txt|slot");
+// The same spelling again, or another spelling of the folder only, changes nothing.
+CHECK(holds(fixture,"return move_file(\"Saves/slot.txt\", \"saves/slot.txt\");"));
+CHECK(contents(fixture.root()/"Saves"/"slot.txt")=="slot");
+}
+
 TEST_CASE("a bad mode leaves the open file, read(0) leaves the BOM, and \"a\" reads")
 {
 ScriptFixture fixture;
@@ -688,6 +705,33 @@ CHECK(text_of(fixture,"file f; f.open(\"bom.txt\", \"r\"); string a=f.read(0); s
 CHECK(text_of(fixture,"file f; f.open(\"bom.txt\", \"r\"); string p=\"\"+f.position+f.eof; string line=f.read_line(); return p+\",\"+line+\",\"+f.position;")=="0false,hi,7");
 CHECK(text_of(fixture,"write_file(\"am.txt\", \"one\"); file f; f.open(\"am.txt\", \"a\"); string a=f.read(); f.write(\"two\"); string p=\"\"+f.position; f.seek(0); return a+\"|\"+p+\"|\"+f.read()+\"|\"+f.position;")=="one|6|onetwo|6");
 CHECK(text_of(fixture,"write_file(\"ab.txt\", \"x\\r\\ny\"); file f; f.open(\"ab.txt\", \"ab\"); return f.read(2)+\"|\"+f.read_line()+\"|\"+f.read();")=="x\r||y");
+}
+
+TEST_CASE("\"a\" writes at the file's real end, after what other writers appended since the open")
+{
+ScriptFixture fixture;
+// append_file between the open and the write: its byte stays, the write follows it.
+CHECK(text_of(fixture,"write_file(\"l.txt\", \"A\"); file f; f.open(\"l.txt\", \"a\"); append_file(\"l.txt\", \"B\"); f.write(\"C\"); f.close(); return read_file(\"l.txt\");")=="ABC");
+// Two file objects appending in turn: nothing is overwritten, and each one's size and position follow the real end it wrote at.
+CHECK(text_of(fixture,"write_file(\"two.txt\", \"\"); file a; file b; a.open(\"two.txt\", \"a\"); b.open(\"two.txt\", \"ab\"); a.write(\"1\"); b.write(\"2\"); a.write(\"3\"); string s=a.size+\",\"+a.position+\",\"+b.size+\",\"+b.position; a.seek(0); s+=\",\"+a.read(); a.close(); b.close(); return s+\",\"+read_file(\"two.txt\");")=="3,3,2,2,123,123");
+// A buffer read before another writer's append never shows a gap or stale bytes afterwards.
+CHECK(text_of(fixture,"write_file(\"buf.txt\", \"A\"); file f; f.open(\"buf.txt\", \"a\"); string first=f.read(); append_file(\"buf.txt\", \"B\"); f.write(\"C\"); f.seek(0); string all=f.read(); f.close(); return first+\"|\"+all+\"|\"+read_file(\"buf.txt\");")=="A|ABC|ABC");
+// The system's append itself, as two programs would do it: two opens of one file, each told the end just past its own bytes.
+{
+namespace platform=zodiac::platform;
+put(fixture.root()/"ext.txt","0");
+auto first=platform::File::open(fixture.root()/"ext.txt",platform::FileAccess::create_or_append);
+auto second=platform::File::open(fixture.root()/"ext.txt",platform::FileAccess::create_or_append);
+REQUIRE(first);
+REQUIRE(second);
+const auto bytes=[](const char* text){return std::as_bytes(std::span(text,std::strlen(text)));};
+CHECK(first->append(bytes("1"))==std::expected<std::uint64_t,std::error_code>(2));
+CHECK(second->append(bytes("22"))==std::expected<std::uint64_t,std::error_code>(4));
+CHECK(first->append(bytes("3"))==std::expected<std::uint64_t,std::error_code>(5));
+// Nothing to write: the end as it is.
+CHECK(second->append(bytes(""))==std::expected<std::uint64_t,std::error_code>(5));
+}
+CHECK(contents(fixture.root()/"ext.txt")=="01223");
 }
 
 TEST_CASE("a link moved or copied onto its own target leaves it whole, and a moved link is the link itself")

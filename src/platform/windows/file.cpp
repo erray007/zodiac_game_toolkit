@@ -182,6 +182,7 @@ desired|=GENERIC_WRITE;
 disposition=CREATE_ALWAYS;
 break;
 case FileAccess::create_or_open:
+case FileAccess::create_or_append:
 desired|=GENERIC_WRITE;
 disposition=OPEN_ALWAYS;
 break;
@@ -253,6 +254,33 @@ if(put==0)return std::unexpected(errno_code(EIO));
 done+=put;
 }
 return {};
+}
+
+std::expected<std::uint64_t,std::error_code> File::append(std::span<const std::byte> bytes) noexcept
+{
+const HANDLE handle=handle_of(handle_);
+std::size_t done=0;
+while(done<bytes.size()){
+const DWORD chunk=static_cast<DWORD>(std::min(bytes.size()-done,io_chunk));
+// Both halves 0xFFFFFFFF: the file system writes at the file's end as it is when the write runs (FILE_WRITE_TO_END_OF_FILE).
+OVERLAPPED overlapped{};
+overlapped.Offset=0xFFFFFFFFu;
+overlapped.OffsetHigh=0xFFFFFFFFu;
+DWORD put=0;
+if(!WriteFile(handle,bytes.data()+done,chunk,&put,&overlapped))return std::unexpected(last_error());
+if(put==0)return std::unexpected(errno_code(EIO));
+done+=put;
+}
+LARGE_INTEGER end;
+if(bytes.empty()){
+if(!GetFileSizeEx(handle,&end))return std::unexpected(last_error());
+}
+else{
+// A synchronous handle's file pointer is left just past the bytes a positional write wrote, the end it chose included.
+const LARGE_INTEGER zero{};
+if(!SetFilePointerEx(handle,zero,&end,FILE_CURRENT))return std::unexpected(last_error());
+}
+return static_cast<std::uint64_t>(end.QuadPart);
 }
 
 std::uint64_t File::size() const noexcept

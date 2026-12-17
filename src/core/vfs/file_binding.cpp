@@ -414,7 +414,25 @@ if(!writer_){
 raise_script_exception(kNotWritable);
 return false;
 }
-if(append_)position_=size_;
+if(append_){
+if(!data.empty()){
+// At the file's real end, after whatever another writer appended since the open (WriteTarget::append).
+const auto end=writer_->append(bytes_of(data));
+if(!end){
+error_=vfs::write_failure_text(path_,Failure{end.error(),{}});
+return false;
+}
+const std::uint64_t at=*end-data.size();
+// Bytes another writer put between this object's end and this write are not in the buffer: it is dropped rather than mirrored.
+if(at==size_)mirror(at,data);
+else buffer_size_=0;
+position_=*end;
+size_=std::max(size_,*end);
+}
+else position_=size_;
+error_.clear();
+return true;
+}
 if(!data.empty()){
 if(auto written=writer_->write_at(position_,bytes_of(data));!written){
 error_=vfs::write_failure_text(path_,Failure{written.error(),{}});
@@ -665,8 +683,12 @@ bool store(std::string_view path,std::string_view data,WriteMode mode) noexcept
 auto target=vfs_.open_write(path,mode);
 if(!target)return failed(FileAction::write,path,target.error());
 vfs::WriteTarget& out=**target;
-const std::uint64_t at=mode==WriteMode::append?out.size():0;
-if(!data.empty())if(auto written=out.write_at(at,bytes_of(data));!written)return failed(FileAction::write,path,written.error());
+if(!data.empty()){
+if(mode==WriteMode::append){
+if(auto written=out.append(bytes_of(data));!written)return failed(FileAction::write,path,written.error());
+}
+else if(auto written=out.write_at(0,bytes_of(data));!written)return failed(FileAction::write,path,written.error());
+}
 if(const auto committed=out.commit();!committed)return failed(FileAction::write,path,committed.error());
 return succeeded();
 }

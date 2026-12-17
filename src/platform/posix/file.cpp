@@ -72,6 +72,9 @@ break;
 case FileAccess::create_or_open:
 flags|=O_RDWR|O_CREAT;
 break;
+case FileAccess::create_or_append:
+flags|=O_RDWR|O_CREAT|O_APPEND;
+break;
 case FileAccess::create_new:
 case FileAccess::create_private:
 case FileAccess::create_secret:
@@ -124,6 +127,30 @@ if(put==0)return std::unexpected(errno_code(EIO));
 done+=static_cast<std::size_t>(put);
 }
 return {};
+}
+
+std::expected<std::uint64_t,std::error_code> File::append(std::span<const std::byte> bytes) noexcept
+{
+const int fd=static_cast<int>(handle_);
+// Nothing written leaves the descriptor's offset where it was, which need not be the end.
+if(bytes.empty()){
+struct stat info;
+if(::fstat(fd,&info)!=0)return std::unexpected(errno_code(errno));
+return static_cast<std::uint64_t>(info.st_size);
+}
+std::size_t done=0;
+while(done<bytes.size()){
+const std::size_t chunk=std::min<std::size_t>(bytes.size()-done,0x40000000u);
+const ssize_t put=::write(fd,bytes.data()+done,chunk);
+if(put<0&&errno==EINTR)continue;
+if(put<0)return std::unexpected(errno_code(errno));
+if(put==0)return std::unexpected(errno_code(EIO));
+done+=static_cast<std::size_t>(put);
+}
+// O_APPEND moved the descriptor's offset to the end before the write and past its bytes after it; nothing else of File uses it.
+const off_t end=::lseek(fd,0,SEEK_CUR);
+if(end<0)return std::unexpected(errno_code(errno));
+return static_cast<std::uint64_t>(end);
 }
 
 std::uint64_t File::size() const noexcept
@@ -525,9 +552,10 @@ return result;
 
 fs::path user_data_folder()
 {
-// The XDG Base Directory rules: a relative $XDG_DATA_HOME is invalid and ignored.
+// The XDG Base Directory rules: a relative $XDG_DATA_HOME is invalid and ignored. A relative $HOME is refused the same way, so
+// data:/ never lands below whatever folder the game happens to start in.
 if(const char* data=std::getenv("XDG_DATA_HOME");data&&data[0]=='/')return fs::path(data).lexically_normal();
-if(const char* home=std::getenv("HOME");home&&home[0]!='\0')return (fs::path(home)/".local"/"share").lexically_normal();
+if(const char* home=std::getenv("HOME");home&&home[0]=='/')return (fs::path(home)/".local"/"share").lexically_normal();
 return {};
 }
 }
