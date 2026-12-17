@@ -9,6 +9,7 @@
 #include <core/types/string.hpp>
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -216,6 +217,8 @@ namespace {
 // type leaves one in the temporary slot the next statement reuses.
 constexpr std::string_view default_scripts=R"(
 enum shade{shade_none,shade_dark,shade_light}
+enum Tiny:int8{tiny_none,tiny_max=127}
+enum Huge:int64{huge_none,huge_max=9000000000000000000}
 class Other{int v;Other(){v=1;}}
 class Box{int64 i=5;double f=2.5;bool b=true;int8 small=7;shade s=shade_light;}
 int64 dirty_stack(int64 seed)
@@ -257,7 +260,13 @@ r+=d.get("nope",s)+":"+s.length()+",";
 dirty_stack(88);d.get("h",@ph);
 r+=d.get("nope",@h)+":"+(h is null)+",";
 dirty_stack(87);d.get("obj",po);
-r+=d.get("nope",o)+":"+o.v;
+r+=d.get("nope",o)+":"+o.v+",";
+// Enums of the smallest and the largest underlying size; the int64 slot is primed with all bits set, so a 4-byte write shows.
+d.set("ones",int64(-1));Tiny t8=tiny_max;Huge h64=huge_max;Tiny pt8;Huge ph64;
+dirty_stack(86);d.get("i",pt8);
+r+=d.get("nope",t8)+":"+int(t8)+",";
+dirty_stack(85);d.get("ones",ph64);
+r+=d.get("nope",h64)+":"+int64(h64);
 return r;
 }
 string wrong_type_defaults()
@@ -283,7 +292,12 @@ r+=d.get("i",@h)+":"+(h is null)+",";
 dirty_stack(92);d.get("h",@ph);
 r+=d.get("other",@h2)+":"+(h2 is null)+",";
 dirty_stack(91);d.get("obj",po);
-r+=d.get("s",o)+":"+o.v;
+r+=d.get("s",o)+":"+o.v+",";
+d.set("ones",int64(-1));Tiny t8=tiny_max;Huge h64=huge_max;Tiny pt8;Huge ph64;
+dirty_stack(90);d.get("i",pt8);
+r+=d.get("s",t8)+":"+int(t8)+",";
+dirty_stack(89);d.get("ones",ph64);
+r+=d.get("obj",h64)+":"+int64(h64);
 return r;
 }
 string target_defaults()
@@ -344,8 +358,8 @@ ScriptFixture fixture;
 REQUIRE(fixture.engine->RegisterObjectType("pod_pair",sizeof(PodPair),asOBJ_VALUE|asOBJ_POD|asOBJ_APP_CLASS_ALLINTS|asGetTypeTraits<PodPair>())>=0);
 REQUIRE(fixture.engine->RegisterObjectProperty("pod_pair","int a",asOFFSET(PodPair,a))>=0);
 REQUIRE(fixture.engine->RegisterObjectProperty("pod_pair","int b",asOFFSET(PodPair,b))>=0);
-CHECK(value_of(fixture,"return missing_defaults();",default_scripts)=="false:0,false:0,false:false,false:0,false:0,false:0,false:0,false:0,false:0,false:0,false:0,false:true,false:0");
-CHECK(value_of(fixture,"return wrong_type_defaults();",default_scripts)=="false:0,false:0,false:false,false:0,false:0,false:0,false:true,false:true,false:0");
+CHECK(value_of(fixture,"return missing_defaults();",default_scripts)=="false:0,false:0,false:false,false:0,false:0,false:0,false:0,false:0,false:0,false:0,false:0,false:true,false:0,false:0,false:0");
+CHECK(value_of(fixture,"return wrong_type_defaults();",default_scripts)=="false:0,false:0,false:false,false:0,false:0,false:0,false:true,false:true,false:0,false:0,false:0");
 CHECK(value_of(fixture,"return target_defaults();",default_scripts)=="0,0,false,0,0|5,0,0");
 CHECK(value_of(fixture,"return proxy_and_neighbour_defaults();",default_scripts)=="true,0|false:0,false:0");
 CHECK(value_of(fixture,"return found_values();",default_scripts)=="true,42,-2.75,true,42,1,\xC5\x9F" "ehir,true,9");
@@ -359,6 +373,22 @@ CHECK_FALSE(dictionary->get(zodiac::String("nope"),&integer,asTYPEID_INT64));
 CHECK_FALSE(dictionary->get(zodiac::String("nope"),&number,asTYPEID_DOUBLE));
 CHECK(integer==0);
 CHECK(number==0.0);
+// An enum out gets exactly its underlying type's size: 1 byte for Tiny (the rest of the buffer untouched), 8 for Huge.
+asIScriptModule* module=fixture.engine->GetModule("test");
+REQUIRE(module!=nullptr);
+const int tiny=module->GetTypeIdByDecl("Tiny");
+const int huge=module->GetTypeIdByDecl("Huge");
+REQUIRE(tiny>asTYPEID_DOUBLE);
+REQUIRE(huge>asTYPEID_DOUBLE);
+unsigned char bytes[16];
+std::fill(std::begin(bytes),std::end(bytes),static_cast<unsigned char>(0xAB));
+CHECK_FALSE(dictionary->get(zodiac::String("nope"),bytes,tiny));
+CHECK(bytes[0]==0);
+CHECK(std::all_of(bytes+1,std::end(bytes),[](unsigned char byte){return byte==0xAB;}));
+std::fill(std::begin(bytes),std::end(bytes),static_cast<unsigned char>(0xAB));
+CHECK_FALSE(dictionary->get(zodiac::String("nope"),bytes,huge));
+CHECK(std::all_of(bytes,bytes+8,[](unsigned char byte){return byte==0;}));
+CHECK(std::all_of(bytes+8,std::end(bytes),[](unsigned char byte){return byte==0xAB;}));
 dictionary->release();
 }
 

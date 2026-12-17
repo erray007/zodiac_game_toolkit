@@ -65,7 +65,11 @@
 //   compatible handle; nothing else converts. A get() that finds no value, or one that does not read as the out type,
 //   returns false and leaves the out value at its default, and so does a proxy conversion: 0 for every integer type and
 //   enum, 0.0, false, null for a handle, an object as the engine default-constructed it (a POD value type without a default
-//   constructor zeroed), never what the stack held; a read that succeeds pays nothing for this. Conversions are explicit
+//   constructor zeroed), never what the stack held; a read that succeeds pays nothing for this. out is treated as the slot
+//   the engine hands over (a temporary it constructed, or uninitialised memory for a primitive or a POD without a default
+//   constructor): an object out is never reset, so a C++ caller's string that held "abc" still holds it after a miss, and
+//   a handle out is overwritten (with null on a miss, the found handle otherwise) without releasing what it held, so a
+//   C++ caller must pass an empty handle slot. Conversions are explicit
 //   (int(d[key]), string(d[key]), cast<T>(d[key])), as in the add-on. Storing a dictionary_value stores its content.
 // - Table: entries live in segments that never move (the 16 entries of segment 0, then doubling), so a reference returned
 //   by d[key] stays valid memory for the dictionary's lifetime; removed entries go to a free list for reuse. Keys are
@@ -154,8 +158,9 @@ void reset() noexcept;
 // exception (or when the copy raised one), leaving the value unchanged. Throws std::bad_alloc.
 bool assign(const void* ref,int type_id,const DictionaryCache& cache);
 bool assign(const DictionaryValue& other,const DictionaryCache& cache);
-// Writes the value to out as type_id (?&out) with the conversions of the contract; false, writing nothing, when it does not
-// convert (the callers then write the default). Throws std::bad_alloc.
+// Writes the value to out as type_id (?&out) with the conversions of the contract; false when it does not convert, having
+// written nothing, except that an object's opAssign that raises a script exception may have changed out partly (the callers
+// then write the default, which leaves objects as they are). Throws std::bad_alloc.
 bool get(void* out,int type_id,const DictionaryCache& cache) const;
 
 void enum_references(asIScriptEngine* engine) noexcept;
@@ -217,8 +222,10 @@ void set(const String& key,double value);
 // Stores value under key; value receives what the entry held before (released by the caller after the table is
 // consistent).
 void put(const String& key,DictionaryValue& value);
-// Reads key's value into out as type_id; false when key is missing or its value does not read as type_id, out then holding
-// the default of the contract.
+// Reads key's value into out as type_id; false when key is missing or its value does not read as type_id. out is the slot
+// the engine would hand over (see the contract): on false a primitive, an enum or a POD value type without a default
+// constructor holds its zero default and a handle holds null (written over without a release), while an object out is
+// left as it was.
 bool get(const String& key,void* out,int type_id) const;
 bool remove(const String& key) noexcept;
 void clear() noexcept;
