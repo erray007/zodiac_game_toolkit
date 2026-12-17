@@ -5,8 +5,10 @@
 #include <core/library/date_time.hpp>
 #include <platform/clock.hpp>
 #include <platform/local_offset_cache.hpp>
+#include <chrono>
 #include <cstdint>
 #include <limits>
+#include <thread>
 #include <string>
 #include <string_view>
 
@@ -194,14 +196,21 @@ namespace {
 // historical transitions), and no conversion at or after second 100 000. It counts its refreshes.
 struct FakeZone {
 int refreshes=0;
+// Every offset lookup, so a test sees which calls the cache answered alone.
+mutable int lookups=0;
 void refresh() noexcept
 {
 ++refreshes;
 }
-std::optional<std::int64_t> offset_seconds(std::int64_t utc_seconds) const noexcept
+static std::optional<std::int64_t> offset_at(std::int64_t utc_seconds) noexcept
 {
 if(utc_seconds>=100000)return std::nullopt;
 return utc_seconds<600?3600:utc_seconds<1234?7200:10800;
+}
+std::optional<std::int64_t> offset_seconds(std::int64_t utc_seconds) const noexcept
+{
+++lookups;
+return offset_at(utc_seconds);
 }
 };
 }
@@ -214,12 +223,32 @@ for(std::int64_t ms=-5000;ms<2000000;ms+=250){
 const std::int64_t seconds=ms/1000-(ms%1000<0);
 const std::int64_t expected=seconds<600?3600:seconds<1234?7200:10800;
 REQUIRE(cache.to_local(ms)==ms+expected*1000);
-// Again from the cache, and an instant of another minute in between.
+// Again: from the cache alone, without a zone lookup, when the minute has one offset throughout (1234 s falls inside its minute,
+// whose instants are always looked up) and no refresh came between.
+const int refreshes=cache.zone().refreshes;
+const int lookups=cache.zone().lookups;
 REQUIRE(cache.to_local(ms)==ms+expected*1000);
+const std::int64_t minute=seconds/60-(seconds%60<0);
+if(cache.zone().refreshes==refreshes&&FakeZone::offset_at(minute*60)==FakeZone::offset_at(minute*60+59))REQUIRE(cache.zone().lookups==lookups);
 }
 const std::int64_t seconds_taken=(zodiac::platform::monotonic_us()-start_us)/1000000;
 CHECK(cache.zone().refreshes>=1);
 CHECK(cache.zone().refreshes<=seconds_taken+1);
+// A refresh empties the cache: an instant just answered from it is looked up again once the second has passed.
+REQUIRE(cache.to_local(0)==3600000);
+const int refreshes=cache.zone().refreshes;
+const int lookups=cache.zone().lookups;
+REQUIRE(cache.to_local(0)==3600000);
+if(cache.zone().refreshes==refreshes)REQUIRE(cache.zone().lookups==lookups);
+std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+REQUIRE(cache.to_local(0)==3600000);
+// The second at the minute's start is the one asked about: one lookup for it and one for the last second, none twice.
+if(cache.zone().refreshes==refreshes+1)CHECK(cache.zone().lookups==lookups+2);
+else{
+// A refresh between the two calls above already emptied the cache once.
+CHECK(cache.zone().refreshes==refreshes+2);
+CHECK(cache.zone().lookups==lookups+4);
+}
 CHECK(cache.to_local(100000000)==100000000);
 CHECK(cache.to_local(std::numeric_limits<std::int64_t>::min())==std::numeric_limits<std::int64_t>::min()+3600000);
 }

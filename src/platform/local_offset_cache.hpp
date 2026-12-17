@@ -75,7 +75,10 @@ if((packed>>kOffsetBits)==minute&&packed!=kEmpty)return utc_ms+offset_of(packed)
 const std::optional<std::int64_t> offset=zone_.offset_seconds(utc_seconds);
 if(!offset)return utc_ms;
 if(minute>-kMinuteLimit&&minute<kMinuteLimit&&*offset>-kOffsetLimit&&*offset<kOffsetLimit){
-if(zone_.offset_seconds(minute*60)==offset&&zone_.offset_seconds(minute*60+59)==offset){
+// The second asked about is already known: an instant at the minute's first or last second costs one lookup less.
+const std::int64_t first=minute*60;
+const std::int64_t last=first+59;
+if((utc_seconds==first||zone_.offset_seconds(first)==offset)&&(utc_seconds==last||zone_.offset_seconds(last)==offset)){
 entry_.store(pack(minute,*offset),std::memory_order_release);
 }
 }

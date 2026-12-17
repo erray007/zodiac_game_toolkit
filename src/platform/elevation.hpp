@@ -42,7 +42,14 @@
 //     (Alt+Y accepts it, Escape declines).
 //   - A game started from a mapped network drive or a subst drive cannot restart elevated: the elevated token does not see the
 //     user's drive mappings, so the launch fails and restart_as_admin returns false.
-// Threads: every function may be called from any thread.
+//   - Squatting (a note, not guarded against): any process of the session can create and hold Local\zodiac-restart-<hash> first,
+//     so every start of that game waits kRestartWaitMs. Only a program already running as the same user can, and it has easier
+//     ways to do harm.
+// Threads: is_elevated, wait_for_restart and restart_parameters may be called from any thread. restart_elevated and
+// release_held_restart_guard must run on one thread, which must outlive the guard: the mutex is created owned by the calling
+// thread (CreateMutexW with bInitialOwner), so a release from another thread fails (ERROR_NOT_OWNER) and the copy waits until the
+// owner exits, and an owner that exits early abandons the guard before the old process has committed its files. zodiac run and
+// the release call both on main()'s thread (restart_as_admin acts only on main()'s context).
 #pragma once
 #include <cstdint>
 #include <string>
