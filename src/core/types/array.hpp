@@ -227,4 +227,14 @@ ArrayCache* cache_=nullptr;
 
 // Registers array<T> as the default array type; throws std::runtime_error naming the declaration the engine refuses.
 void register_array(asIScriptEngine* engine);
+
+namespace array_detail {
+// The search find, find from a start and contains run on bool, integer, enum and floating-point elements (array_fast_paths.cpp): the
+// index of the first of the count elements at data, from start on, equal to value (an element of kind), or -1. On x86 with SSE2 it
+// is SIMD, in AVX2 when avx2 is true (only where find_runs_avx2() is) and SSE2 otherwise, so the tests run both on any CPU; elsewhere
+// it is std::find and avx2 changes nothing.
+int find_primitive(ScriptArray::Kind kind,const std::byte* data,std::uint32_t start,std::uint32_t count,const void* value,bool avx2) noexcept;
+// Whether find runs the AVX2 search on this CPU (CPUID and XCR0, asked once before main).
+bool find_runs_avx2() noexcept;
+}
 }

@@ -29,7 +29,7 @@
 */
 // ALTERED SOURCE: the native paths of zodiac::ScriptArray (spec 8.2), replacing the add-on's per-element type switch
 // (CScriptArray::Less/Equals) and its insertion sort. For bool, integer, floating-point and enum elements sort, find and
-// equality work on the element memory as the element's C++ type (std::sort, std::find, memcmp); for Zodiac's string they
+// equality work on the element memory as the element's C++ type (std::sort, an SSE2 or AVX2 search, memcmp); for Zodiac's string they
 // compare zodiac::String objects directly (find and equality without a memcmp call per element, see
 // string_detail::same_bytes). Nothing here calls into the script engine. Floating point: NaN goes last in both sort orders
 // (so the order is strict weak) and equals nothing, -0 equals 0.
@@ -43,6 +43,12 @@
 #include <functional>
 #include <string_view>
 #include <type_traits>
+#if defined(__SSE2__)&&(defined(__x86_64__)||defined(__i386__))
+#define ZODIAC_ARRAY_FIND_SIMD 1
+#include <bit>
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
 
 namespace zodiac {
 namespace {
@@ -86,14 +92,179 @@ else std::sort(first,last);
 }
 }
 
+// What find compares an element as: integers and bools by their bits (an unsigned integer of their size, so signed and unsigned
+// elements share one search), floating point as itself (NaN equals nothing, -0 equals 0).
 template<class T>
-int find_value(const std::byte* data,std::uint32_t start,std::uint32_t count,const void* value) noexcept
+using FindBits=std::conditional_t<std::is_floating_point_v<T>,T,
+std::conditional_t<sizeof(T)==1,std::uint8_t,std::conditional_t<sizeof(T)==2,std::uint16_t,std::conditional_t<sizeof(T)==4,std::uint32_t,std::uint64_t>>>>;
+
+#if defined(ZODIAC_ARRAY_FIND_SIMD)
+// The search of primitive elements in SIMD, 64 bytes per step in SSE2 and 128 in AVX2 (when the CPU runs it): every element of a
+// step is compared, the results are or-ed into one test, so a step costs one branch, and only the step that holds a match works out
+// where. It replaced std::find, which libc++ vectorizes with its main loop marked [[unlikely]]: LLVM then lays that loop out as cold
+// code, unaligned and not rotated (a taken jump back and four tests per 64 bytes), wherever the surrounding code happens to end. Under
+// the release code alignment (cmake/ZodiacReleaseFlags.cmake) the padding of the blocks before it put its 106 bytes across three
+// 64-byte lines instead of two, which cost array_find_int 11-14 % on the EPYC 9V45 (Zen 5) and nothing elsewhere (gate-replica
+// 50252635139 and 50267514482; placement-study 50279187180: 1.137 with the blocks alignment, 0.981 without it). Each search is a function of
+// its own on a 64-byte boundary, as find_string, so its loop sits at the same offset of a 64-byte line in every build.
+// Loads stay inside the searched elements: a range shorter than one vector is searched element by element, the first vector is loaded
+// unaligned, the steps from the next aligned address, and the last part by one unaligned vector ending at the last element (it may
+// cover elements already searched, which matched nothing). A match's byte offset is always an element's first byte, since a compare
+// sets every byte of an equal element.
+template<class T>
+[[gnu::always_inline]] inline __m128i broadcast128(T value) noexcept
 {
-T needle;
+if constexpr(std::is_same_v<T,float>)return _mm_castps_si128(_mm_set1_ps(value));
+else if constexpr(std::is_same_v<T,double>)return _mm_castpd_si128(_mm_set1_pd(value));
+else if constexpr(sizeof(T)==1)return _mm_set1_epi8(static_cast<char>(value));
+else if constexpr(sizeof(T)==2)return _mm_set1_epi16(static_cast<short>(value));
+else if constexpr(sizeof(T)==4)return _mm_set1_epi32(static_cast<int>(value));
+else return _mm_set1_epi64x(static_cast<long long>(value));
+}
+// Every byte of an element equal to needle set, the others clear.
+template<class T>
+[[gnu::always_inline]] inline __m128i equal128(const std::byte* at,__m128i needle,bool aligned) noexcept
+{
+const __m128i block=aligned?_mm_load_si128(reinterpret_cast<const __m128i*>(at)):_mm_loadu_si128(reinterpret_cast<const __m128i*>(at));
+if constexpr(std::is_same_v<T,float>)return _mm_castps_si128(_mm_cmpeq_ps(_mm_castsi128_ps(block),_mm_castsi128_ps(needle)));
+else if constexpr(std::is_same_v<T,double>)return _mm_castpd_si128(_mm_cmpeq_pd(_mm_castsi128_pd(block),_mm_castsi128_pd(needle)));
+else if constexpr(sizeof(T)==1)return _mm_cmpeq_epi8(block,needle);
+else if constexpr(sizeof(T)==2)return _mm_cmpeq_epi16(block,needle);
+else if constexpr(sizeof(T)==4)return _mm_cmpeq_epi32(block,needle);
+else{
+// SSE2 has no 64-bit compare: both 32-bit halves equal.
+const __m128i halves=_mm_cmpeq_epi32(block,needle);
+return _mm_and_si128(halves,_mm_shuffle_epi32(halves,_MM_SHUFFLE(2,3,0,1)));
+}
+}
+[[gnu::always_inline]] inline std::uint32_t mask128(__m128i equal) noexcept
+{
+return static_cast<std::uint32_t>(_mm_movemask_epi8(equal));
+}
+template<std::size_t width>
+[[gnu::always_inline]] inline const std::byte* next_aligned(const std::byte* at) noexcept
+{
+return reinterpret_cast<const std::byte*>((reinterpret_cast<std::uintptr_t>(at)&~static_cast<std::uintptr_t>(width-1))+width);
+}
+
+template<class T>
+[[gnu::noinline,gnu::aligned(64)]] const T* find_sse2(const T* first,const T* last,T needle) noexcept
+{
+const std::byte* const from=reinterpret_cast<const std::byte*>(first);
+const std::byte* const end=reinterpret_cast<const std::byte*>(last);
+if(end-from<16){
+for(;first!=last;++first){
+if(*first==needle)return first;
+}
+return nullptr;
+}
+const __m128i wanted=broadcast128(needle);
+if(const std::uint32_t mask=mask128(equal128<T>(from,wanted,false)))return reinterpret_cast<const T*>(from+std::countr_zero(mask));
+const std::byte* at=next_aligned<16>(from);
+// A step that holds a match stops here, and the vector loop below finds it within that step's 64 bytes: the step keeps no compare
+// alive past its or, so it needs five vector registers (more would make every call save and restore XMM6, callee-saved on Windows).
+const std::byte* const steps_end=at+((end-at)&~std::ptrdiff_t{63});
+for(;at!=steps_end;at+=64){
+const __m128i any=_mm_or_si128(_mm_or_si128(equal128<T>(at,wanted,true),equal128<T>(at+16,wanted,true)),_mm_or_si128(equal128<T>(at+32,wanted,true),equal128<T>(at+48,wanted,true)));
+if(mask128(any))break;
+}
+for(;end-at>=16;at+=16){
+if(const std::uint32_t mask=mask128(equal128<T>(at,wanted,true)))return reinterpret_cast<const T*>(at+std::countr_zero(mask));
+}
+if(at!=end){
+const std::byte* const tail=end-16;
+if(const std::uint32_t mask=mask128(equal128<T>(tail,wanted,false)))return reinterpret_cast<const T*>(tail+std::countr_zero(mask));
+}
+return nullptr;
+}
+
+template<class T>
+[[gnu::target("avx2"),gnu::always_inline]] inline __m256i broadcast256(T value) noexcept
+{
+if constexpr(std::is_same_v<T,float>)return _mm256_castps_si256(_mm256_set1_ps(value));
+else if constexpr(std::is_same_v<T,double>)return _mm256_castpd_si256(_mm256_set1_pd(value));
+else if constexpr(sizeof(T)==1)return _mm256_set1_epi8(static_cast<char>(value));
+else if constexpr(sizeof(T)==2)return _mm256_set1_epi16(static_cast<short>(value));
+else if constexpr(sizeof(T)==4)return _mm256_set1_epi32(static_cast<int>(value));
+else return _mm256_set1_epi64x(static_cast<long long>(value));
+}
+template<class T>
+[[gnu::target("avx2"),gnu::always_inline]] inline __m256i equal256(const std::byte* at,__m256i needle,bool aligned) noexcept
+{
+const __m256i block=aligned?_mm256_load_si256(reinterpret_cast<const __m256i*>(at)):_mm256_loadu_si256(reinterpret_cast<const __m256i*>(at));
+if constexpr(std::is_same_v<T,float>)return _mm256_castps_si256(_mm256_cmp_ps(_mm256_castsi256_ps(block),_mm256_castsi256_ps(needle),_CMP_EQ_OQ));
+else if constexpr(std::is_same_v<T,double>)return _mm256_castpd_si256(_mm256_cmp_pd(_mm256_castsi256_pd(block),_mm256_castsi256_pd(needle),_CMP_EQ_OQ));
+else if constexpr(sizeof(T)==1)return _mm256_cmpeq_epi8(block,needle);
+else if constexpr(sizeof(T)==2)return _mm256_cmpeq_epi16(block,needle);
+else if constexpr(sizeof(T)==4)return _mm256_cmpeq_epi32(block,needle);
+else return _mm256_cmpeq_epi64(block,needle);
+}
+[[gnu::target("avx2"),gnu::always_inline]] inline std::uint32_t mask256(__m256i equal) noexcept
+{
+return static_cast<std::uint32_t>(_mm256_movemask_epi8(equal));
+}
+
+template<class T>
+[[gnu::target("avx2"),gnu::noinline,gnu::aligned(64)]] const T* find_avx2(const T* first,const T* last,T needle) noexcept
+{
+const std::byte* const from=reinterpret_cast<const std::byte*>(first);
+const std::byte* const end=reinterpret_cast<const std::byte*>(last);
+if(end-from<32)return find_sse2(first,last,needle);
+const __m256i wanted=broadcast256(needle);
+if(const std::uint32_t mask=mask256(equal256<T>(from,wanted,false)))return reinterpret_cast<const T*>(from+std::countr_zero(mask));
+const std::byte* at=next_aligned<32>(from);
+// As in find_sse2, a step that holds a match stops here and the vector loop below finds it within that step's 128 bytes.
+const std::byte* const steps_end=at+((end-at)&~std::ptrdiff_t{127});
+for(;at!=steps_end;at+=128){
+const __m256i any=_mm256_or_si256(_mm256_or_si256(equal256<T>(at,wanted,true),equal256<T>(at+32,wanted,true)),_mm256_or_si256(equal256<T>(at+64,wanted,true),equal256<T>(at+96,wanted,true)));
+if(mask256(any))break;
+}
+for(;end-at>=32;at+=32){
+if(const std::uint32_t mask=mask256(equal256<T>(at,wanted,true)))return reinterpret_cast<const T*>(at+std::countr_zero(mask));
+}
+if(at!=end){
+const std::byte* const tail=end-32;
+if(const std::uint32_t mask=mask256(equal256<T>(tail,wanted,false)))return reinterpret_cast<const T*>(tail+std::countr_zero(mask));
+}
+return nullptr;
+}
+
+// AVX2 needs the CPU's instructions and the operating system saving the YMM registers on a switch: CPUID leaf 1 ECX bit 27 (OSXSAVE)
+// and bit 28 (AVX), XCR0 bits 1 and 2 (XMM and YMM state, read by XGETBV), and leaf 7 EBX bit 5 (AVX2), the test crypto.cpp's
+// dispatches make. Asked once, before main (no array exists before then).
+bool cpu_runs_avx2() noexcept
+{
+unsigned a=0,b=0,c=0,d=0;
+if(!__get_cpuid(1,&a,&b,&c,&d))return false;
+constexpr unsigned osxsave=1u<<27;
+constexpr unsigned avx=1u<<28;
+if((c&(osxsave|avx))!=(osxsave|avx))return false;
+unsigned xcr0_low=0,xcr0_high=0;
+asm volatile("xgetbv":"=a"(xcr0_low),"=d"(xcr0_high):"c"(0));
+if((xcr0_low&6u)!=6u)return false;
+if(!__get_cpuid_count(7,0,&a,&b,&c,&d))return false;
+return (b&(1u<<5))!=0;
+}
+const bool find_in_avx2=cpu_runs_avx2();
+#else
+constexpr bool find_in_avx2=false;
+#endif
+
+template<class T>
+int find_value(const std::byte* data,std::uint32_t start,std::uint32_t count,const void* value,[[maybe_unused]] bool avx2) noexcept
+{
+using Bits=FindBits<T>;
+static_assert(sizeof(Bits)==sizeof(T));
+Bits needle;
 std::memcpy(&needle,value,sizeof needle);
-const T* first=reinterpret_cast<const T*>(data);
-const T* hit=std::find(first+start,first+count,needle);
+const Bits* first=reinterpret_cast<const Bits*>(data);
+#if defined(ZODIAC_ARRAY_FIND_SIMD)
+const Bits* hit=avx2?find_avx2(first+start,first+count,needle):find_sse2(first+start,first+count,needle);
+return hit?static_cast<int>(hit-first):-1;
+#else
+const Bits* hit=std::find(first+start,first+count,needle);
 return hit==first+count?-1:static_cast<int>(hit-first);
+#endif
 }
 
 template<class T>
@@ -141,12 +312,23 @@ sort_values(first,first+count_,descending);
 });
 }
 
+namespace array_detail {
+int find_primitive(ScriptArray::Kind kind,const std::byte* data,std::uint32_t start,std::uint32_t count,const void* value,bool avx2) noexcept
+{
+int found=-1;
+with_type(kind,[&]<class T>(std::type_identity<T>){found=find_value<T>(data,start,count,value,avx2);});
+return found;
+}
+bool find_runs_avx2() noexcept
+{
+return find_in_avx2;
+}
+}
+
 int ScriptArray::native_find(const void* value,std::uint32_t start) const noexcept
 {
 if(kind_==Kind::string)return find_string(strings(data_),start,count_,static_cast<const String*>(value)->bytes());
-int found=-1;
-with_type(kind_,[&]<class T>(std::type_identity<T>){found=find_value<T>(data_,start,count_,value);});
-return found;
+return array_detail::find_primitive(kind_,data_,start,count_,value,find_in_avx2);
 }
 
 bool ScriptArray::native_equals(const ScriptArray& other) const noexcept
