@@ -1259,7 +1259,16 @@ const auto blocked=pack::PackStorage::open(path,key,true,kFast);
 REQUIRE_FALSE(blocked);
 CHECK(blocked.error().create_blocked);
 CHECK_FALSE(blocked.error().in_use);
-CHECK(blocked.error().failure.message=="\""+zodiac::path_to_utf8(temp)+"\""+pack::kCreateBlockedText);
+// The storage may spell the folder its own way (Windows expands a short 8.3 temporary folder name), so the quoted path is
+// compared as a file system name.
+const std::string& message=blocked.error().failure.message;
+const std::string tail="\""+std::string(pack::kCreateBlockedText);
+REQUIRE(message.size()>tail.size()+1);
+CHECK(message.front()=='"');
+CHECK(message.ends_with(tail));
+const fs::path named=zodiac::path_from_utf8(message.substr(1,message.size()-tail.size()-1));
+CHECK(named.filename()==temp.filename());
+CHECK(fs::equivalent(named.parent_path(),temp.parent_path()));
 CHECK_FALSE(fs::exists(fs::symlink_status(path)));
 }
 }
