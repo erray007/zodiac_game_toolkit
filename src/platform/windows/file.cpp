@@ -276,7 +276,11 @@ if(bytes.empty()){
 if(!GetFileSizeEx(handle,&end))return std::unexpected(last_error());
 }
 else{
-// A synchronous handle's file pointer is left just past the bytes a positional write wrote, the end it chose included.
+// A synchronous handle's file pointer is left just past the bytes a positional write wrote, the end it chose included. This is
+// what the I/O manager and the local file system drivers do (NTFS, FAT and ReFS set CurrentByteOffset from the resolved end on
+// synchronous handles); a network redirector is assumed to do the same, which is not verified. Were it wrong, only the caller's
+// idea of the size and position would be (the bytes are at the real end either way). GetFileSizeEx after the write would be exact
+// only when nobody else writes, so the pointer is the better answer.
 const LARGE_INTEGER zero{};
 if(!SetFilePointerEx(handle,zero,&end,FILE_CURRENT))return std::unexpected(last_error());
 }

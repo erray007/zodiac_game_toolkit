@@ -441,9 +441,14 @@ return PackError{FileAction::write,Failure{FileError::access_denied,std::move(te
 
 bool PackStorage::names_file(const platform::File& file) const
 {
+return file_at(file,host_);
+}
+
+bool PackStorage::file_at(const platform::File& file,const std::filesystem::path& path)
+{
 const auto held=file.identity();
 if(!held)return false;
-const auto named=platform::file_identity(host_);
+const auto named=platform::file_identity(path);
 return named&&*held==*named;
 }
 
@@ -576,6 +581,10 @@ stale_removed=true;
 }
 // Locked before anything is written, so a create racing this one sees it in progress; the lock moves with the rename.
 if(auto locked=lock_file(*made);!locked)return std::unexpected(std::move(locked.error()));
+// Between the create and the lock, another create may have taken this file for a crash's leftover (it was not locked yet),
+// removed its name and made a temporary file of its own under it. This one is then no name's file: writing it would be lost, and
+// the name, which is the other create's, is not ours to rename or remove. That create is in progress: in use.
+if(!file_at(*made,temp))return std::unexpected(in_use_error());
 lock_held_=true;
 // A pack that could not be made whole is removed, so nothing half made ever takes the pack's name.
 struct Discard{
@@ -602,6 +611,14 @@ return std::unexpected(system_failure(FileAction::write,error));
 discard.done=true;
 // The fallback's link worked but its unlink did not: the pack has its name, and the second name goes.
 if(error)platform::discard_file(temp);
+// The pack's name leads to the file this storage locked and wrote (the check above keeps another create's file from being the
+// one renamed); should it not, the storage would write a file no name leads to, so it lets go of it and refuses, touching no name.
+if(!names_file(*file_)){
+file_->unlock();
+file_.reset();
+lock_held_=false;
+return std::unexpected(in_use_error());
+}
 // The new name reaches the device too (POSIX; nothing on Windows), else a crash could lose the whole new pack. The pack is in
 // place by now, so a failure here is reported with the pack kept (it is complete; only its name may not be durable yet).
 if(const std::error_code synced=platform::sync_directory(host_.parent_path()))return std::unexpected(system_failure(FileAction::write,synced));

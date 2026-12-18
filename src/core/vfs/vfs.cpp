@@ -1046,7 +1046,10 @@ if(*seed){
 // A seed larger than one file of this source can hold is refused as a full disk would be, before the target is made or anything
 // is allocated for the copy (a pack's file holds at most pack::kMaxPackWriteBytes).
 if((*seed)->size()>source.max_file_size())return failed(FileError::disk_full);
-auto made=source.open_write(target.sub,WriteMode::truncate);
+// "a" opens its copy for appending too (a host file: O_APPEND, or the write-at-end offset), so its later writes go to the real
+// end, after whatever another writer appends to the new copy meanwhile. The copy itself is written from offset 0 of the new,
+// empty file, where an append and a positional write put the bytes alike.
+auto made=source.open_write(target.sub,mode==WriteMode::append?WriteMode::append:WriteMode::truncate);
 if(!made)return fail(made.error());
 writer=std::move(*made);
 if(auto copied=fill(**seed,*writer);!copied){

@@ -276,6 +276,8 @@ std::expected<void,PackError> lock_file(platform::File& file) const;
 // Whether file is still the file host_ names (links followed): a compact of another program may replace it between an open and
 // its lock. An identity that cannot be read counts as replaced.
 bool names_file(const platform::File& file) const;
+// Whether path names file (links followed); an identity that cannot be read counts as another file.
+static bool file_at(const platform::File& file,const std::filesystem::path& path);
 // Makes a new pack at host_ through "<file>.create.tmp", renamed into place only once complete (see open). True with the storage
 // made; false when another program made the pack meanwhile (the caller opens that one).
 std::expected<bool,PackError> create_file(const PackOptions& options,const KeySource& key);

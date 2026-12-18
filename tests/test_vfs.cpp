@@ -527,7 +527,8 @@ Vfs vfs;
 LogLines log;
 log.attach(vfs);
 zodiac::vfs::mount_project(vfs,project,true);
-CHECK_FALSE(vfs.host_paths());
+// [files] host_paths is on by default.
+CHECK(vfs.host_paths());
 CHECK(vfs.dev_mode());
 const fs::path game_data=user_data/path_from_utf8(project.name);
 // Nothing is made at start-up; data:/ reads as an empty folder until then.
@@ -546,10 +547,10 @@ CHECK(fs::is_directory(game_data/"saves"/"slot1"));
 REQUIRE(write_vfs(vfs,"/root.txt","r"));
 CHECK(read_disk(project.root/"root.txt")=="r");
 CHECK(log.lines==std::vector<std::string>{"warning: \"DATA:/X\" was found as \"data:/x\"; use the real name, other systems may not find it"});
-project.files.host_paths=true;
+project.files.host_paths=false;
 Vfs host_vfs;
 zodiac::vfs::mount_project(host_vfs,project,false);
-CHECK(host_vfs.host_paths());
+CHECK_FALSE(host_vfs.host_paths());
 CHECK_FALSE(host_vfs.dev_mode());
 }
 
@@ -560,11 +561,66 @@ const ScopedEnv env(data_variable,temp.at("user data"));
 Vfs vfs;
 LogLines log;
 log.attach(vfs);
-zodiac::vfs::mount_game_folders(vfs,temp.dir(),"a/b",false,false);
+zodiac::vfs::mount_game_folders(vfs,temp.dir(),"a/b",{},false,false);
 CHECK(log.lines==std::vector<std::string>{"warning: data:/ is not available: the game name \"a/b\" cannot be used as a folder name"});
 const auto written=vfs.open_write("data:/x",WriteMode::truncate);
 REQUIRE_FALSE(written);
 CHECK(written.error().code==FileError::not_found);
+}
+
+TEST_CASE("the first \"a\" open of a file only an older mount has appends at the real end of its new copy")
+{
+const TempDir temp;
+temp.write("old/log.txt","A");
+fs::create_directories(temp.at("new"));
+Vfs vfs;
+REQUIRE(vfs.mount_folder("/",temp.at("old"),false));
+REQUIRE(vfs.mount_folder("/",temp.at("new"),true));
+const std::string_view b="B";
+const std::string_view c="C";
+// The copy starts with the older file's bytes.
+auto first=vfs.open_write("log.txt",WriteMode::append);
+REQUIRE(first);
+CHECK((*first)->size()==1);
+// Another writer appends to the new copy meanwhile.
+{
+auto other=vfs.open_write("log.txt",WriteMode::append);
+REQUIRE(other);
+REQUIRE((*other)->append(std::as_bytes(std::span(b))));
+REQUIRE((*other)->commit());
+}
+// This writer's append lands after it, not over it.
+const auto end=(*first)->append(std::as_bytes(std::span(c)));
+REQUIRE(end);
+CHECK(*end==3);
+REQUIRE((*first)->commit());
+first->reset();
+CHECK(read_disk(temp.at("new/log.txt"))=="ABC");
+CHECK(read_disk(temp.at("old/log.txt"))=="A");
+}
+
+TEST_CASE("[game] data_folder is data:/'s folder, made with the folders above it by the first write")
+{
+const TempDir temp;
+const ScopedEnv env(data_variable,temp.at("user data"));
+zodiac::Project project;
+project.root=temp.at("game");
+fs::create_directories(project.root);
+project.name="Space Rescue";
+project.data_folder="Erray Games/Space Rescue";
+Vfs vfs;
+zodiac::vfs::mount_project(vfs,project,false);
+REQUIRE(write_vfs(vfs,"data:/save.txt","s"));
+CHECK(read_disk(temp.at("user data/Erray Games/Space Rescue/save.txt"))=="s");
+// The game name names nothing then: no folder of it is made.
+CHECK_FALSE(fs::exists(temp.at("user data/Space Rescue")));
+// A data folder that cannot be one (a payload made by hand) is refused at the mount as the game name is.
+Vfs refused;
+LogLines log;
+log.attach(refused);
+zodiac::vfs::mount_game_folders(refused,temp.dir(),"game","../escape",false,false);
+CHECK(log.lines==std::vector<std::string>{"warning: data:/ is not available: the data folder \"../escape\" cannot be used as a folder path"});
+CHECK_FALSE(refused.open_write("data:/x",WriteMode::truncate));
 }
 
 TEST_CASE("the release pack check warns once per path in dev mode")

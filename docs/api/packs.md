@@ -72,7 +72,7 @@ Through a writable mount, every file function writes into the pack: `write_file`
 
 Through a read-only mount (a release's own pack, or a patch), writing a name the pack holds fails with `"<path>" is in a read-only pack; save files in data:/ instead`.
 
-Any number of programs, two copies of your game among them, may open and read one pack at once. Only one at a time may write it: the first change (an add, a remove, a compact or a writable mount) takes the pack for the program that makes it until it closes the pack. While another program holds it, that change fails with `"<path>" is in use by another program`, and so does a change after another program wrote the pack since this one opened it (open it again to see what the other wrote). Opening and reading are never refused.
+Any number of programs, two copies of your game among them, may open and read one pack at once. Only one at a time may write it: the first change (an add, a remove, a compact or a writable mount) takes the pack for the program that makes it until it closes the pack. While another program holds it, that change fails with `"<path>" is in use by another program`, and so does a change after another program wrote the pack since this one opened it (open it again to see what the other wrote). Opening and reading are never refused. A program that only reads sees the pack as it was when it opened it.
 
 A write into a pack mount, such as `write_file` or a `file` closed after writing, is added to the pack at once but survives a crash of the game only once the pack is flushed: by [file.sync](files.md#filesync), [pack.flush](#packflush), or the pack's close (a game that ends normally closes every pack). A crash before that leaves the pack as it was at its last flush.
 

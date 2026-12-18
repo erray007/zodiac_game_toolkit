@@ -52,7 +52,8 @@ std::expected<std::uint64_t,FileError> append(std::span<const std::byte> bytes) 
 if(!append_)return WriteTarget::append(bytes);
 const auto end=file_.append(bytes);
 if(!end)return std::unexpected(detail::file_error(end.error()));
-size_=std::max(size_,*end);
+// The real end after this write, also when another writer truncated the file below what this one saw.
+size_=*end;
 return *end;
 }
 std::uint64_t size() const override{return size_;}
@@ -775,6 +776,15 @@ if(!platform::replace_file(host_path(stored),host_path(target),error)){
 invalidate(parent);
 return std::unexpected(MoveError{detail::file_error(error),false});
 }
+#ifndef _WIN32
+// A folder that ignores case on a POSIX system (ext4 casefold, a mounted case-insensitive volume): the two spellings name one
+// entry, so POSIX defines the rename as a success that changes nothing, and the old spelling still answers. The names are then
+// read again from the disk instead of being given the new spelling, so the cache never shows a name the folder does not hold.
+if(platform::stat_path(host_path(stored))){
+invalidate(parent);
+return true;
+}
+#endif
 note_change(parent,leaf_of(stored),platform::NodeKind::file,false,before);
 note_change(parent,wanted,platform::NodeKind::file,true,folder_time(parent));
 return true;
