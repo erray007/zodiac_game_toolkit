@@ -4,17 +4,19 @@
 //   "\r\n" or nothing (an editor or a copy may change those); anything else is
 //   `error: .zodiac/pack.key is damaged (expected 64 hex digits); restore it from your backup`, and the file is never replaced:
 //   a new key would orphan every patch of the shipped game.
-// - Every load that finds the key also removes .zodiac/pack.key.tmp (a crash's leftover: a second name of the key, or a key that
-//   never got its name) and makes sure .zodiac/.gitignore has a "*" line, so git ignores everything in .zodiac/.
+// - Every load that finds the key also removes every temporary key name in .zodiac/ (pack.key.<16 hex digits>.tmp, and the
+//   pack.key.tmp of earlier kits: a crash's leftover, a second name of the key or a key that never got its name) and makes sure
+//   .zodiac/.gitignore has a "*" line, so git ignores everything in .zodiac/.
 // - Only when the file does not exist is a key made (crypto::random_bytes):
 //   1. .zodiac/ is created, and .zodiac/.gitignore gets its "*" line when it has none (the file is created when missing);
-//   2. a leftover .zodiac/pack.key.tmp (a key no build used, since pack.key is missing) is removed, and the key is written to it,
-//      created new with platform::FileAccess::create_secret (POSIX mode 0600; on Windows a protected DACL for the owner, SYSTEM
-//      and Administrators only, nothing inherited) and flushed to the device;
+//   2. the key is written to a temporary name of this build's own, .zodiac/pack.key.<16 random hex digits>.tmp (so two builds
+//      making the key at once never remove each other's), created new with platform::FileAccess::create_secret (POSIX mode
+//      0600; on Windows a protected DACL for the owner, SYSTEM and Administrators only, nothing inherited) and flushed to the
+//      device; other temporary names stay, since pack.key is missing (another build may be writing one);
 //   3. it gets its name atomically and without ever replacing a key: a hard link .zodiac/pack.key (which shares the file and its
 //      DACL), or on a file system without hard links platform::rename_no_replace; when another build made the key in between,
 //      that key is read and used, and this one goes;
-//   4. the temporary name goes and the folder is flushed (POSIX), and standard output gets
+//   4. every temporary name goes (this build's and any leftover) and the folder is flushed (POSIX), and standard output gets
 //      `created .zodiac/pack.key; back it up, later builds and patches need it` (before the build's summary line).
 //   A failure removes the temporary file and gives `error: cannot write "<file>": <reason>` (".zodiac/pack.key" or
 //   ".zodiac/.gitignore"; "the entropy source failed" when there are no random bytes).

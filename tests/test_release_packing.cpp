@@ -189,8 +189,20 @@ CHECK(read_all(folder/"pack.key")==damaged);
 // With no key, a leftover temporary file is a key no build used: it goes, and a new key is made.
 fs::remove(folder/"pack.key");
 write_all(folder/"pack.key.tmp","stale");
+write_all(folder/"pack.key.0123456789abcdef.tmp","stale");
+// Not a temporary key name: never touched.
+write_all(folder/"pack.key.notes.tmp","mine");
 auto fresh=zodiac::cli::load_or_create_pack_key(temp.path);
 REQUIRE(fresh);
 CHECK(*fresh!=*made);
 CHECK_FALSE(fs::exists(folder/"pack.key.tmp"));
+CHECK_FALSE(fs::exists(folder/"pack.key.0123456789abcdef.tmp"));
+CHECK(fs::exists(folder/"pack.key.notes.tmp"));
+// Each build writes its key under a name of its own; with the key there, a leftover of that form goes at the next load.
+write_all(folder/"pack.key.fedcba9876543210.tmp","left by a crash");
+REQUIRE(zodiac::cli::load_or_create_pack_key(temp.path));
+CHECK_FALSE(fs::exists(folder/"pack.key.fedcba9876543210.tmp"));
+std::size_t temporary=0;
+for(const auto& entry:fs::directory_iterator(folder))if(entry.path().extension()==".tmp")++temporary;
+CHECK(temporary==1);
 }

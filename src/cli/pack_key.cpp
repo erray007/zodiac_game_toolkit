@@ -1,15 +1,19 @@
 // The release pack key file (contract in cli/pack_key.hpp).
 #include <cli/pack_key.hpp>
+#include <core/path_utf8.hpp>
 #include <core/text.hpp>
 #include <platform/console.hpp>
 #include <platform/file.hpp>
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace zodiac::cli {
 namespace {
@@ -43,6 +47,31 @@ if(c>='A'&&c<='F')return c-'A'+10;
 return -1;
 }
 
+// The temporary name of one build's new key, "pack.key.<16 hex digits>.tmp": each build its own, so a build running at the same
+// moment never removes another's key between its write and its link.
+constexpr std::string_view kTempPrefix="pack.key.";
+constexpr std::string_view kTempSuffix=".tmp";
+constexpr std::size_t kTempDigits=16;
+bool is_temp_name(std::string_view name) noexcept
+{
+// The fixed name earlier kits used, then this kit's form.
+if(name=="pack.key.tmp")return true;
+if(name.size()!=kTempPrefix.size()+kTempDigits+kTempSuffix.size()||!name.starts_with(kTempPrefix)||!name.ends_with(kTempSuffix))return false;
+const std::string_view digits=name.substr(kTempPrefix.size(),kTempDigits);
+return std::ranges::all_of(digits,[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});
+}
+// Removes every temporary key name in folder. Only once pack.key exists: each is then a crash's leftover (a second name of the key,
+// or a key that never got its name) or a build that lost the race to make the key, which reads the key once its link fails.
+void discard_temp_keys(const fs::path& folder) noexcept
+{
+try{
+std::vector<platform::DirectoryEntry> entries;
+if(platform::list_directory(folder,entries))return;
+for(const platform::DirectoryEntry& entry:entries)if(entry.kind==platform::NodeKind::file&&is_temp_name(entry.name))platform::discard_file(folder/path_from_utf8(entry.name));
+}
+catch(...){
+}
+}
 // Wipes a buffer of key text when it goes out of scope.
 template<std::size_t N>
 struct SecretText{
@@ -171,7 +200,9 @@ return fail(cannot("write",kKeyName,error));
 }
 }
 // Until this name goes the key has two (a crash here leaves it in .zodiac/, which .gitignore covers, and the next load removes it).
+// The key has its name: older leftovers go with this build's own temporary name.
 platform::discard_file(temporary);
+discard_temp_keys(folder);
 const std::error_code synced=platform::sync_directory(folder);
 // The key has its name now, so the developer hears about it even when the folder's flush failed (and the build stops).
 platform::write_stdout_line(kCreatedLine);
@@ -192,13 +223,12 @@ std::expected<crypto::Key,std::string> load_or_create_pack_key(const fs::path& r
 {
 const fs::path folder=root/".zodiac";
 const fs::path path=folder/"pack.key";
-const fs::path temporary=folder/"pack.key.tmp";
 std::error_code open_error;
 auto key=read_key(path,open_error);
 if(key){
 // A temporary name a crash left behind is a second name of this key (a crash after the link) or a key never used (one before
 // it): either way it goes, and the folder stays ignored by git (a project from before the "*" line gets it now).
-platform::discard_file(temporary);
+discard_temp_keys(folder);
 if(auto ignored=ignore_folder(folder);!ignored){
 crypto::wipe(key->data(),key->size());
 return std::unexpected(std::move(ignored.error()));
@@ -207,8 +237,18 @@ return key;
 }
 if(!key.error().empty())return key;
 if(platform::error_kind(open_error)!=platform::ErrorKind::not_found)return std::unexpected(cannot("read",kKeyName,open_error));
-// With no key, a temporary file holds a key that never got its name, so no build ever used it.
-platform::discard_file(temporary);
-return create_key(folder,path,temporary);
+// With no key, a temporary file may be another build's that is making the key right now: it stays until the key has its name.
+std::uint64_t bits=0;
+try{
+crypto::random_bytes(std::as_writable_bytes(std::span(&bits,1)));
+}
+catch(const std::runtime_error&){
+return std::unexpected(cannot("write",kKeyName,"the entropy source failed"));
+}
+constexpr char digits[]="0123456789abcdef";
+std::string name(kTempPrefix);
+for(int shift=60;shift>=0;shift-=4)name.push_back(digits[(bits>>shift)&0xFu]);
+name.append(kTempSuffix);
+return create_key(folder,path,folder/name);
 }
 }
