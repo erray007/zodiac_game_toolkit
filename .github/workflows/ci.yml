@@ -18,6 +18,10 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 90
+    # Every GitHub-hosted x86-64 runner runs AVX2: test_array fails if the detection (platform/cpu.hpp) says otherwise, rather than
+    # quietly leaving the AVX2 searches and their tests off.
+    env:
+      ZODIAC_EXPECT_AVX2: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -261,6 +265,9 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    # As in the windows job (test_array checks the AVX2 detection against it, and against __builtin_cpu_supports here).
+    env:
+      ZODIAC_EXPECT_AVX2: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -7,6 +7,7 @@
 #include <core/pack/crypto.hpp>
 #include <core/pack/poly1305.hpp>
 #include <core/pack/poly1305_avx2.hpp>
+#include <platform/cpu.hpp>
 #include <platform/entropy.hpp>
 #include <monocypher.h>
 #include <algorithm>
@@ -107,7 +108,7 @@ crypto_poly1305(tag,message,size,key);
 bool poly1305_dispatched_avx2() noexcept
 {
 #if defined(ZODIAC_CRYPTO_SIMD)
-static const bool chosen=cpu_has_avx2();
+static const bool chosen=platform::cpu_runs_avx2();
 return chosen;
 #else
 return false;
@@ -128,7 +129,7 @@ poly1305_donna(tag,message,size,key);
 const Keystream& dispatched() noexcept
 {
 #if defined(ZODIAC_CRYPTO_SIMD)
-static const Keystream& chosen=cpu_has_avx2()?avx2:sse2;
+static const Keystream& chosen=platform::cpu_runs_avx2()?avx2:sse2;
 return chosen;
 #else
 return reference;

@@ -1,6 +1,6 @@
 // The vectorized ChaCha20 of crypto.hpp's detail namespace (x86-64, ZODIAC_CRYPTO_SIMD): chacha20_sse2 runs 4 blocks at a time in
 // SSE2 (every x86-64 CPU has it), chacha20_avx2 8 blocks at a time in AVX2 (compiled for AVX2 by target attribute, run only on
-// CPUs that have it, as cpu_has_avx2 tells once). Both give exactly Monocypher's crypto_chacha20_ietf output, including its
+// CPUs that have it, as platform::cpu_runs_avx2 tells crypto.cpp's dispatch once). Both give exactly Monocypher's crypto_chacha20_ietf output, including its
 // 64-bit counter that runs on into the first nonce word (test_crypto compares them on the RFC 8439 vectors and on random buffers).
 // Layout: one vector per state word, lane j holding block j's word ("vertical"), so a quarter round is 12 lane-wise operations
 // and the rows never need shuffling; after the rounds a 4 x 4 transpose of 32-bit lanes (within each 128-bit half in AVX2, then
@@ -14,7 +14,6 @@
 #include <core/pack/clear.hpp>
 #include <core/pack/crypto.hpp>
 #include <monocypher.h>
-#include <cpuid.h>
 #include <immintrin.h>
 #include <cstring>
 
@@ -286,22 +285,5 @@ clear(buffer,sizeof buffer);
 }
 else if(size!=0)tail128(out,in,size,key,state);
 clear(&state,sizeof state);
-}
-
-// AVX2 needs the CPU's instructions and the operating system saving the YMM registers on a switch: CPUID leaf 1 ECX bit 27 (OSXSAVE)
-// and bit 28 (AVX), XCR0 bits 1 and 2 (XMM and YMM state, read by XGETBV), and leaf 7 EBX bit 5 (AVX2). The ChaCha20 and the
-// Poly1305 dispatches (crypto.cpp) both ask this once.
-bool cpu_has_avx2() noexcept
-{
-unsigned a=0,b=0,c=0,d=0;
-if(!__get_cpuid(1,&a,&b,&c,&d))return false;
-constexpr unsigned osxsave=1u<<27;
-constexpr unsigned avx=1u<<28;
-if((c&(osxsave|avx))!=(osxsave|avx))return false;
-unsigned xcr0_low=0,xcr0_high=0;
-asm volatile("xgetbv":"=a"(xcr0_low),"=d"(xcr0_high):"c"(0));
-if((xcr0_low&6u)!=6u)return false;
-if(!__get_cpuid_count(7,0,&a,&b,&c,&d))return false;
-return (b&(1u<<5))!=0;
 }
 }

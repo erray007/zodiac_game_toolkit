@@ -48,7 +48,7 @@
 //   dispatched one with them).
 // - Poly1305: poly1305_donna is poly1305.cpp's, after poly1305-donna-64; with ZODIAC_CRYPTO_SIMD, poly1305_avx2 is HACL*'s 4-way
 //   AVX2 one (poly1305_avx2.hpp; CPUs with AVX2 only). poly1305_dispatched_avx2() tells which seal and open use, chosen once with
-//   the keystream's test (cpu_has_avx2: AVX2 and the operating system saving the YMM registers), donna-64 otherwise; poly1305 is
+//   the keystream's test (platform::cpu_runs_avx2, platform/cpu.hpp: AVX2 and the operating system saving the YMM registers), donna-64 otherwise; poly1305 is
 //   that one over a whole message. poly1305_monocypher is Monocypher's crypto_poly1305, kept as test_crypto's cross-check and
 //   bench_files' reference.
 #pragma once
@@ -101,9 +101,6 @@ KeystreamFunction chacha20_reference;
 #if defined(ZODIAC_CRYPTO_SIMD)
 KeystreamFunction chacha20_sse2;
 KeystreamFunction chacha20_avx2;
-// Whether this CPU and its operating system run AVX2 (CPUID's AVX2, AVX and OSXSAVE, and XCR0's XMM and YMM state): chacha20_avx2
-// and poly1305_avx2.
-bool cpu_has_avx2() noexcept;
 #endif
 struct Keystream {
 KeystreamFunction* run;

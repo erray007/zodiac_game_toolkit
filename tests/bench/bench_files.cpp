@@ -49,6 +49,7 @@
 #include <core/pack/pack_storage.hpp>
 #include <core/vfs/folder_source.hpp>
 #include <core/vfs/vfs.hpp>
+#include <platform/cpu.hpp>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -231,7 +232,7 @@ Chunk chunk;
 std::vector<const crypto::detail::Keystream*> candidates;
 #if defined(ZODIAC_CRYPTO_SIMD)
 candidates.push_back(&crypto::detail::sse2);
-if(crypto::detail::cpu_has_avx2())candidates.push_back(&crypto::detail::avx2);
+if(zodiac::platform::cpu_runs_avx2())candidates.push_back(&crypto::detail::avx2);
 #endif
 // Every candidate must give the reference's cipher and tag.
 std::vector<std::byte> expected(kChunk);
@@ -307,7 +308,7 @@ MacFunction* run;
 };
 std::vector<Candidate> candidates{{"donna64",&crypto::detail::poly1305_donna}};
 #if defined(ZODIAC_CRYPTO_SIMD)
-if(crypto::detail::cpu_has_avx2())candidates.push_back({"avx2",&crypto::detail::poly1305_avx2});
+if(zodiac::platform::cpu_runs_avx2())candidates.push_back({"avx2",&crypto::detail::poly1305_avx2});
 #endif
 std::uint8_t expected[16];
 reference_mac(expected,message,kChunk,key);

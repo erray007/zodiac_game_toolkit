@@ -1,7 +1,7 @@
 /* Zodiac's three entry points into HACL*'s 4-way AVX2 Poly1305 (contract in poly1305_avx2.hpp). This file includes HACL*'s
    src/Hacl_MAC_Poly1305_Simd256.c unchanged (hacl-packages at the commit cmake/Dependencies.cmake pins), so its poly1305_update,
    which the library keeps static, is reached here without copying a line of it. It is compiled for AVX2 (src/core/CMakeLists.txt)
-   and called only when cpu_has_avx2() says the CPU and the operating system run AVX2. */
+   and called only when platform::cpu_runs_avx2() says the CPU and the operating system run AVX2. */
 #define HACL_CAN_COMPILE_VEC256 1
 #include "Hacl_MAC_Poly1305_Simd256.c"
 

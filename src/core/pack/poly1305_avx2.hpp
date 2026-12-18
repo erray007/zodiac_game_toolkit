@@ -1,6 +1,6 @@
 // Internal to src/core/pack (crypto.cpp; test_crypto checks it): Poly1305 (RFC 8439 2.5) on HACL*'s 4-way AVX2 implementation
 // (hacl-packages, MIT; formally verified for functional correctness, memory safety and secret independence; THIRD_PARTY_LICENSES),
-// through poly1305_avx2.c. x86-64 with ZODIAC_CRYPTO_SIMD only, and only on a CPU for which cpu_has_avx2() is true.
+// through poly1305_avx2.c. x86-64 with ZODIAC_CRYPTO_SIMD only, and only on a CPU for which platform::cpu_runs_avx2() is true.
 // Contract (as Poly1305 of poly1305.hpp, so crypto.cpp's AEAD tag takes either):
 // - Poly1305Avx2 holds one computation: the constructor takes the 32-byte one-time key (HACL* clamps r and keeps r^1..r^4 for the
 //   4-way loop), blocks takes whole 16-byte blocks (bytes a multiple of 16), each with its 2^128 bit, last_partial the 1 to 15 bytes

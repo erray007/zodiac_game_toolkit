@@ -14,6 +14,7 @@
 #include <core/pack/crypto.hpp>
 #include <core/pack/poly1305.hpp>
 #include <core/pack/poly1305_avx2.hpp>
+#include <platform/cpu.hpp>
 #include <doctest/doctest.h>
 #include <algorithm>
 #include <array>
@@ -156,7 +157,7 @@ std::vector<const crypto::detail::Keystream*> keystreams()
 std::vector<const crypto::detail::Keystream*> streams{&crypto::detail::reference};
 #if defined(ZODIAC_CRYPTO_SIMD)
 streams.push_back(&crypto::detail::sse2);
-if(crypto::detail::cpu_has_avx2())streams.push_back(&crypto::detail::avx2);
+if(zodiac::platform::cpu_runs_avx2())streams.push_back(&crypto::detail::avx2);
 #endif
 return streams;
 }
@@ -216,7 +217,7 @@ std::vector<MacPath> mac_paths()
 {
 std::vector<MacPath> paths{{"donna64",&crypto::detail::poly1305_donna},{"dispatched",&crypto::detail::poly1305},{"monocypher",&crypto::detail::poly1305_monocypher}};
 #if defined(ZODIAC_CRYPTO_SIMD)
-if(crypto::detail::cpu_has_avx2())paths.push_back({"avx2",&crypto::detail::poly1305_avx2});
+if(zodiac::platform::cpu_runs_avx2())paths.push_back({"avx2",&crypto::detail::poly1305_avx2});
 #endif
 return paths;
 }
@@ -235,7 +236,7 @@ CHECK(Bytes(tag,tag+16)==(*v)["tag"]);
 }
 #if defined(ZODIAC_CRYPTO_SIMD)
 // The AEAD's Poly1305 is the AVX2 one exactly where its keystream is.
-CHECK(crypto::detail::poly1305_dispatched_avx2()==crypto::detail::cpu_has_avx2());
+CHECK(crypto::detail::poly1305_dispatched_avx2()==zodiac::platform::cpu_runs_avx2());
 #else
 CHECK_FALSE(crypto::detail::poly1305_dispatched_avx2());
 #endif
@@ -244,7 +245,7 @@ CHECK_FALSE(crypto::detail::poly1305_dispatched_avx2());
 #if defined(ZODIAC_CRYPTO_SIMD)
 TEST_CASE("the AVX2 Poly1305 gives donna-64's and Monocypher's tags at every length to 4096 and 65536, in one call or split")
 {
-if(!crypto::detail::cpu_has_avx2()){
+if(!zodiac::platform::cpu_runs_avx2()){
 MESSAGE("this CPU has no AVX2: the AVX2 Poly1305 is not run here");
 return;
 }
@@ -706,7 +707,7 @@ CHECK(std::equal(opened.begin(),opened.end(),data.begin()));
 }
 CHECK(compared==(1025+64)*3*(streams.size()));
 // The dispatched keystream is the fastest this CPU runs.
-CHECK(&crypto::detail::dispatched()==(crypto::detail::cpu_has_avx2()?&crypto::detail::avx2:&crypto::detail::sse2));
+CHECK(&crypto::detail::dispatched()==(zodiac::platform::cpu_runs_avx2()?&crypto::detail::avx2:&crypto::detail::sse2));
 }
 
 TEST_CASE("the vectorized ChaCha20 gives the RFC 8439 vectors through seal")

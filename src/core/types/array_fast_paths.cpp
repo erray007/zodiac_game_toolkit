@@ -36,6 +36,7 @@
 #include <core/types/array.hpp>
 #include <core/types/string.hpp>
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -45,8 +46,8 @@
 #include <type_traits>
 #if defined(__SSE2__)&&(defined(__x86_64__)||defined(__i386__))
 #define ZODIAC_ARRAY_FIND_SIMD 1
+#include <platform/cpu.hpp>
 #include <bit>
-#include <cpuid.h>
 #include <immintrin.h>
 #endif
 
@@ -110,7 +111,8 @@ std::conditional_t<sizeof(T)==1,std::uint8_t,std::conditional_t<sizeof(T)==2,std
 // Loads stay inside the searched elements: a range shorter than one vector is searched element by element, the first vector is loaded
 // unaligned, the steps from the next aligned address, and the last part by one unaligned vector ending at the last element (it may
 // cover elements already searched, which matched nothing). A match's byte offset is always an element's first byte, since a compare
-// sets every byte of an equal element.
+// sets every byte of an equal element. That needs the elements aligned to their size, so that the lanes of an aligned load are
+// whole elements: an array's data is a heap block (aligned to 16 on x86-64, at least 8 on x86), and find_value asserts it.
 template<class T>
 [[gnu::always_inline]] inline __m128i broadcast128(T value) noexcept
 {
@@ -162,7 +164,9 @@ const __m128i wanted=broadcast128(needle);
 if(const std::uint32_t mask=mask128(equal128<T>(from,wanted,false)))return reinterpret_cast<const T*>(from+std::countr_zero(mask));
 const std::byte* at=next_aligned<16>(from);
 // A step that holds a match stops here, and the vector loop below finds it within that step's 64 bytes: the step keeps no compare
-// alive past its or, so it needs five vector registers (more would make every call save and restore XMM6, callee-saved on Windows).
+// alive past its or, so it needs few vector registers (more would make every call save and restore XMM6, callee-saved on Windows).
+// Checked on all twelve bodies (find_sse2 and find_avx2 of the six element types) as the pinned llvm-mingw clang 23.1.5 compiles
+// them for x86_64-w64-mingw32 at -O3: none uses a register past XMM4/YMM4, so none saves XMM6. Performance only either way.
 const std::byte* const steps_end=at+((end-at)&~std::ptrdiff_t{63});
 for(;at!=steps_end;at+=64){
 const __m128i any=_mm_or_si128(_mm_or_si128(equal128<T>(at,wanted,true),equal128<T>(at+16,wanted,true)),_mm_or_si128(equal128<T>(at+32,wanted,true),equal128<T>(at+48,wanted,true)));
@@ -229,23 +233,11 @@ if(const std::uint32_t mask=mask256(equal256<T>(tail,wanted,false)))return reint
 return nullptr;
 }
 
-// AVX2 needs the CPU's instructions and the operating system saving the YMM registers on a switch: CPUID leaf 1 ECX bit 27 (OSXSAVE)
-// and bit 28 (AVX), XCR0 bits 1 and 2 (XMM and YMM state, read by XGETBV), and leaf 7 EBX bit 5 (AVX2), the test crypto.cpp's
-// dispatches make. Asked once, before main (no array exists before then).
-bool cpu_runs_avx2() noexcept
-{
-unsigned a=0,b=0,c=0,d=0;
-if(!__get_cpuid(1,&a,&b,&c,&d))return false;
-constexpr unsigned osxsave=1u<<27;
-constexpr unsigned avx=1u<<28;
-if((c&(osxsave|avx))!=(osxsave|avx))return false;
-unsigned xcr0_low=0,xcr0_high=0;
-asm volatile("xgetbv":"=a"(xcr0_low),"=d"(xcr0_high):"c"(0));
-if((xcr0_low&6u)!=6u)return false;
-if(!__get_cpuid_count(7,0,&a,&b,&c,&d))return false;
-return (b&(1u<<5))!=0;
-}
-const bool find_in_avx2=cpu_runs_avx2();
+// AVX2 where the CPU has it and the operating system saves the YMM registers: platform::cpu_runs_avx2 (platform/cpu.cpp), the test
+// pack/crypto.cpp's dispatches use too. Asked once, before main, into a constant rather than a function-local static, so a find
+// pays no guard check; a find that ran before this initializer (from another file's static constructor) would read false and
+// take the SSE2 search, which every x86-64 CPU runs.
+const bool find_in_avx2=platform::cpu_runs_avx2();
 #else
 constexpr bool find_in_avx2=false;
 #endif
@@ -255,6 +247,8 @@ int find_value(const std::byte* data,std::uint32_t start,std::uint32_t count,con
 {
 using Bits=FindBits<T>;
 static_assert(sizeof(Bits)==sizeof(T));
+// The SIMD searches compare whole lanes, which are elements only when the elements are aligned to their size (see above).
+assert(reinterpret_cast<std::uintptr_t>(data)%sizeof(T)==0);
 Bits needle;
 std::memcpy(&needle,value,sizeof needle);
 const Bits* first=reinterpret_cast<const Bits*>(data);
@@ -312,12 +306,21 @@ sort_values(first,first+count_,descending);
 });
 }
 
-namespace array_detail {
-int find_primitive(ScriptArray::Kind kind,const std::byte* data,std::uint32_t start,std::uint32_t count,const void* value,bool avx2) noexcept
+namespace {
+// find_primitive without the clamp: avx2 must be false where the CPU does not run AVX2.
+int find_of_kind(Kind kind,const std::byte* data,std::uint32_t start,std::uint32_t count,const void* value,bool avx2) noexcept
 {
 int found=-1;
 with_type(kind,[&]<class T>(std::type_identity<T>){found=find_value<T>(data,start,count,value,avx2);});
 return found;
+}
+}
+
+namespace array_detail {
+int find_primitive(ScriptArray::Kind kind,const std::byte* data,std::uint32_t start,std::uint32_t count,const void* value,bool avx2) noexcept
+{
+// Clamped, so no caller can run AVX2 code on a CPU without it.
+return find_of_kind(kind,data,start,count,value,avx2&&find_in_avx2);
 }
 bool find_runs_avx2() noexcept
 {
@@ -328,7 +331,7 @@ return find_in_avx2;
 int ScriptArray::native_find(const void* value,std::uint32_t start) const noexcept
 {
 if(kind_==Kind::string)return find_string(strings(data_),start,count_,static_cast<const String*>(value)->bytes());
-return array_detail::find_primitive(kind_,data_,start,count_,value,find_in_avx2);
+return find_of_kind(kind_,data_,start,count_,value,find_in_avx2);
 }
 
 bool ScriptArray::native_equals(const ScriptArray& other) const noexcept
