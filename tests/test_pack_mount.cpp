@@ -74,6 +74,26 @@ void operator delete[](void* memory,std::size_t) noexcept
 {
 std::free(memory);
 }
+// The nothrow forms too (new(std::nothrow) makes the script file and pack objects): a pair left to the library would allocate
+// with its own operator new and be freed by the plain delete above, which AddressSanitizer reports as a mismatch.
+void* operator new(std::size_t size,const std::nothrow_t&) noexcept
+{
+++allocations;
+if(size>largest_allocation)largest_allocation=size;
+return std::malloc(size?size:1);
+}
+void* operator new[](std::size_t size,const std::nothrow_t& tag) noexcept
+{
+return ::operator new(size,tag);
+}
+void operator delete(void* memory,const std::nothrow_t&) noexcept
+{
+std::free(memory);
+}
+void operator delete[](void* memory,const std::nothrow_t&) noexcept
+{
+std::free(memory);
+}
 
 namespace pack=zodiac::pack;
 namespace crypto=zodiac::crypto;
