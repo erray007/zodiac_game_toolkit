@@ -682,6 +682,45 @@ CHECK(second.code==10);
 CHECK(second.lines.empty());
 }
 
+TEST_CASE("compact_release_pack gives a writable release pack's wasted bytes back while it stays mounted and in use")
+{
+const TempDir folder;
+const zodiac::crypto::Key key=release_key();
+// Saves replaced again and again waste the old copies; a file object reads the pack across the compact, and writes go on after it.
+zodiac::GamePayload payload=source_payload("",
+"int main(){"
+"for(int i=0;i<20;++i)if(!write_file(\"save.txt\",\"level \"+i+\" \"+\"x\".repeat(4000)))return 3;"
+"if(release_pack_wasted_bytes()<20000)return 4;"
+"file f;if(!f.open(\"data/a.txt\",\"r\"))return 5;string head=f.read(5);"
+"if(!compact_release_pack())return 6;"
+"if(last_file_error()!=\"\")return 7;"
+"if(release_pack_wasted_bytes()!=0)return 8;"
+"if(head+f.read()!=\"from the pack\")return 9;"
+"if(read_file(\"save.txt\").substr(0,8)!=\"level 19\")return 10;"
+"if(!write_file(\"after.txt\",\"after\"))return 11;"
+"return 0;}\n");
+set_pack(payload,zodiac::PackMode::external,key,true);
+write_file(folder.dir()/"packed.zpk",release_pack({{"data/a.txt","from the pack"}},key));
+const Started compacted=start_in(folder.dir(),payload);
+INFO(join(compacted.lines));
+CHECK(compacted.code==0);
+CHECK(compacted.lines.empty());
+// The compacted pack holds what the game saw; no temporary file is left beside it.
+CHECK(fs::file_size(folder.dir()/"packed.zpk")<20000);
+CHECK_FALSE(fs::exists(folder.dir()/"packed.zpk.compact.tmp"));
+zodiac::GamePayload reading=source_payload("","int main(){return read_file(\"after.txt\")==\"after\"&&read_file(\"save.txt\").substr(0,8)==\"level 19\"?0:3;}\n");
+set_pack(reading,zodiac::PackMode::external,key,true);
+const Started again=start_in(folder.dir(),reading);
+INFO(join(again.lines));
+CHECK(again.code==0);
+// Without a writable release pack there is nothing to compact.
+zodiac::GamePayload none=source_payload("","int main(){if(compact_release_pack())return 3;if(release_pack_wasted_bytes()!=0)return 4;return last_file_error()==\"no writable release pack is mounted\"?0:5;}\n");
+set_pack(none,zodiac::PackMode::external,key);
+const Started read_only=start_in(folder.dir(),none);
+INFO(join(read_only.lines));
+CHECK(read_only.code==0);
+}
+
 namespace {
 // A patch pack at path as zodiac build --patch writes one: entries and deletion markers under key, metadata base_build and patch.
 void write_patch_pack(const fs::path& path,const std::vector<std::pair<std::string,std::string>>& entries,const std::vector<std::string>& markers,const zodiac::crypto::Key& key,std::uint64_t number,std::string_view base_build=kBuildId)
@@ -766,6 +805,8 @@ write_patch_pack(patches/"patch_3.zpk",{{"a.txt","renamed"}},{},key,4);
 write_patch_pack(patches/"patch_01.zpk",{{"a.txt","leading zero"}},{},key,1);
 write_patch_pack(patches/"patch_0.zpk",{{"a.txt","zero"}},{},key,0);
 write_file(patches/"notes.txt","not a patch");
+// A folder named like a patch is no patch: it gets the naming warning, not a failure to open it.
+fs::create_directories(patches/"patch_4.zpk");
 const Started started=start_in(folder.dir(),patched_game(folder.dir(),key,"if(read_file(\"a.txt\")!=\"release a\")return 3;if(read_file(\"b.txt\")!=\"release b\")return 4;"));
 INFO(join(started.lines));
 CHECK(started.code==0);
@@ -773,6 +814,7 @@ const std::vector<std::string> expected{
 "warning: ignoring "+quoted(patches/"notes.txt")+": patch packs are named patch_<n>.zpk",
 "warning: ignoring "+quoted(patches/"patch_0.zpk")+": patch packs are named patch_<n>.zpk",
 "warning: ignoring "+quoted(patches/"patch_01.zpk")+": patch packs are named patch_<n>.zpk",
+"warning: ignoring "+quoted(patches/"patch_4.zpk")+": patch packs are named patch_<n>.zpk",
 "error: cannot use patch "+quoted(patches/"patch_1.zpk")+": wrong key or damaged pack",
 "warning: patch "+quoted(patches/"patch_2.zpk")+" belongs to another release of the game; it is not used",
 "warning: ignoring "+quoted(patches/"patch_3.zpk")+": it was made as another patch number"};

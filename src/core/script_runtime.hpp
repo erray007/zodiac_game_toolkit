@@ -26,6 +26,7 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -42,6 +43,9 @@ struct asSMessageInfo;
 namespace zodiac {
 class Diagnostics;
 struct Project;
+namespace pack {
+class PackStorage;
+}
 class ScriptRuntime{
 public:
 ScriptRuntime(Diagnostics& diagnostics,ModuleSearchPaths search_paths);
@@ -51,6 +55,9 @@ ScriptRuntime& operator=(const ScriptRuntime&)=delete;
 Host& host() noexcept{return host_;}
 // The game's virtual file system. Its log reports to the Diagnostics; the caller mounts it (vfs::mount_project, vfs::mount_game_folders) before build or load_bytecode.
 vfs::Vfs& vfs() noexcept{return vfs_;}
+// The release stub, after pack::mount_release mounted a writable release pack: the storage compact_release_pack compacts, and its
+// name in texts (core/vfs/files.hpp, set_release_pack).
+void set_release_pack(std::shared_ptr<pack::PackStorage> storage,std::string name);
 using ModuleCheck=std::function<int(std::span<const zodiac_module_info* const> loaded)>;
 // check, when given, runs as in load_bytecode: after the modules are loaded and before any of them registers (zodiac build's static link checks).
 // compile_failed, when given, is set false at the start and true only when the exit is 1 because the scripts did not compile (a section could not be added

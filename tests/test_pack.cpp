@@ -14,9 +14,13 @@
 #include <core/pack/crypto.hpp>
 #include <core/pack/pack_format.hpp>
 #include <core/pack/pack_storage.hpp>
+#include <core/path_utf8.hpp>
 #include <core/vfs/vfs.hpp>
 #include <platform/file.hpp>
+#include <platform/process.hpp>
 #include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -1184,5 +1188,246 @@ REQUIRE(storage->flush());
 auto other=zodiac::platform::File::open(fixture.root()/"saves"/"held.zpk",zodiac::platform::FileAccess::read_write);
 REQUIRE(other);
 REQUIRE(*other->lock_exclusive());
-CHECK(text_of(fixture,"pack p; return p.open(\"saves\\\\held.zpk\", \"k\")+\",\"+p.error;")=="false,\"saves\\held.zpk\" is in use by another program");
+// Opening and reading are never refused for the lock; the first change, a writable mount and compact are, with the script's path.
+CHECK(text_of(fixture,"pack p; string s=p.open(\"saves\\\\held.zpk\", \"k\")+\",\"+p.count; s+=\"|\"+p.add(\"a.txt\", \"x\")+\",\"+p.error; s+=\"|\"+mount_pack(p, \"held/\", true)+\",\"+p.error; s+=\"|\"+p.compact()+\",\"+p.error; s+=\"|\"+mount_pack(p, \"held/\")+\",\"+p.exists(\"a.txt\"); return s;")=="true,0|false,\"saves\\held.zpk\" is in use by another program|false,\"saves\\held.zpk\" is in use by another program|false,\"saves\\held.zpk\" is in use by another program|true,false");
+// Once the other program lets go, the same open pack takes the lock at its first change.
+other->unlock();
+CHECK(text_of(fixture,"pack p; p.open(\"saves/held.zpk\", \"k\"); string s=p.add(\"a.txt\", \"x\")+\",\"+p.flush(); p.close(); p.open(\"saves/held.zpk\", \"k\"); return s+\",\"+p.read(\"a.txt\");")=="true,true,x");
+}
+
+TEST_CASE("a pack is created whole under a temporary name, so a crashed create never blocks the next one")
+{
+TempDir dir;
+const fs::path path=dir.path/"new.zpk";
+fs::path temp=path;
+temp+=".create.tmp";
+const crypto::Key key=test_key(44);
+// A crash in the middle of a create leaves the temporary file only, half written; the next create removes it and succeeds.
+put_bytes(temp,"ZPK");
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+REQUIRE(storage->flush());
+}
+CHECK_FALSE(fs::exists(temp));
+CHECK(read_ok(*reopen(path,key),"a")=="alpha");
+// A create in progress in another program holds its temporary file's lock: this one is refused rather than removing it.
+fs::path other=dir.path/"busy.zpk";
+fs::path busy=other;
+busy+=".create.tmp";
+put_bytes(busy,"");
+{
+auto held=zodiac::platform::File::open(busy,zodiac::platform::FileAccess::read_write);
+REQUIRE(held);
+REQUIRE(*held->lock_exclusive());
+const auto refused=pack::PackStorage::open(other,key,true,kFast);
+REQUIRE_FALSE(refused);
+CHECK(refused.error().in_use);
+CHECK(fs::exists(busy));
+CHECK_FALSE(fs::exists(other));
+}
+// What a crash can no longer leave at the pack's own name (an empty or header-only file, put there by something else) is no
+// pack: create does not replace it, and it opens as damage.
+const fs::path empty=dir.path/"empty.zpk";
+put_bytes(empty,"");
+CHECK(open_error(empty,key)==pack::kWrongKeyText);
+const auto not_replaced=pack::PackStorage::open(empty,key,true,kFast);
+REQUIRE_FALSE(not_replaced);
+CHECK(not_replaced.error().failure.message==pack::kWrongKeyText);
+CHECK(fs::file_size(empty)==0);
+}
+
+TEST_CASE("a compact's leftover goes once the pack is locked")
+{
+TempDir dir;
+const fs::path path=dir.path/"left.zpk";
+fs::path temp=path;
+temp+=".compact.tmp";
+const crypto::Key key=test_key(45);
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+}
+put_bytes(temp,std::string(1000,'x'));
+{
+// A reader takes no lock, so it leaves the file alone.
+const auto reader=pack::PackStorage::open(path,key,false,{},std::nullopt,pack::PackLock::at_first_change);
+REQUIRE(reader);
+CHECK(fs::exists(temp));
+// Its first change takes the lock, which proves no compact is running.
+add(**reader,"b","beta");
+CHECK_FALSE(fs::exists(temp));
+}
+put_bytes(temp,"y");
+CHECK(read_ok(*reopen(path,key),"b")=="beta");
+CHECK_FALSE(fs::exists(temp));
+}
+
+namespace {
+#ifndef _WIN32
+constexpr char kHelperVariable[]="ZODIAC_PACK_HELPER";
+#endif
+// The helper's instruction, "<mode>|<pack path>", in the environment the child inherits (wide on Windows, so any path survives).
+void set_helper(const std::string& value)
+{
+#ifdef _WIN32
+const fs::path wide=zodiac::path_from_utf8(value);
+REQUIRE(_wputenv_s(L"ZODIAC_PACK_HELPER",wide.c_str())==0);
+#else
+REQUIRE(setenv(kHelperVariable,value.c_str(),1)==0);
+#endif
+}
+std::optional<std::string> helper_instruction()
+{
+#ifdef _WIN32
+const wchar_t* value=_wgetenv(L"ZODIAC_PACK_HELPER");
+if(!value||!*value)return std::nullopt;
+return zodiac::path_to_utf8(fs::path(value));
+#else
+const char* value=std::getenv(kHelperVariable);
+if(!value||!*value)return std::nullopt;
+return std::string(value);
+#endif
+}
+// Runs this test executable again as another program, for the helper test case only.
+zodiac::platform::ProcessResult run_helper(const std::string& mode,const fs::path& path)
+{
+set_helper(mode+"|"+zodiac::path_to_utf8(path));
+const std::vector<std::string> argv{zodiac::path_to_utf8(zodiac::platform::executable_path()),"--test-case=pack helper process*"};
+auto result=zodiac::platform::run_process(argv);
+set_helper("");
+REQUIRE(result);
+INFO(result->output);
+return *result;
+}
+}
+
+// Not a test on its own: run by run_helper as a second program (it does nothing when ZODIAC_PACK_HELPER is not set).
+TEST_CASE("pack helper process: opens the pack as a reader, reads it, then claims the write lock")
+{
+const auto instruction=helper_instruction();
+if(!instruction)return;
+const std::size_t bar=instruction->find('|');
+REQUIRE(bar!=std::string::npos);
+const std::string mode=instruction->substr(0,bar);
+const fs::path path=zodiac::path_from_utf8(std::string_view(*instruction).substr(bar+1));
+const auto storage=pack::PackStorage::open(path,test_key(43),false,{},std::nullopt,pack::PackLock::at_first_change);
+REQUIRE(storage);
+REQUIRE(read_ok(**storage,"a")=="alpha");
+const auto claim=(*storage)->claim();
+if(mode=="refused"){
+REQUIRE_FALSE(claim);
+REQUIRE(claim.error().in_use);
+}
+else{
+REQUIRE(claim);
+add(**storage,"helper","written");
+REQUIRE((*storage)->flush());
+}
+MESSAGE("pack helper checked: " << mode);
+}
+
+TEST_CASE("two programs read one pack side by side, and only one of them writes it")
+{
+TempDir dir;
+const fs::path path=dir.path/"two.zpk";
+const crypto::Key key=test_key(43);
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+REQUIRE(storage->flush());
+}
+{
+// Both read; the other program then writes (its claim is free), and this one's index is stale, so it may no longer write.
+const auto reader=pack::PackStorage::open(path,key,false,{},std::nullopt,pack::PackLock::at_first_change);
+REQUIRE(reader);
+CHECK(read_ok(**reader,"a")=="alpha");
+const auto written=run_helper("writes",path);
+CHECK(written.exit_code==0);
+CHECK(written.output.find("pack helper checked: writes")!=std::string::npos);
+CHECK(read_ok(**reader,"a")=="alpha");
+const auto stale=(*reader)->claim();
+REQUIRE_FALSE(stale);
+CHECK(stale.error().in_use);
+}
+{
+// This program writes (it holds the lock); the other still opens and reads the pack, and only its claim is refused.
+const auto writer=pack::PackStorage::open(path,key,false,{},std::nullopt,pack::PackLock::at_first_change);
+REQUIRE(writer);
+CHECK(read_ok(**writer,"helper")=="written");
+REQUIRE((*writer)->claim());
+const auto refused=run_helper("refused",path);
+CHECK(refused.exit_code==0);
+CHECK(refused.output.find("pack helper checked: refused")!=std::string::npos);
+}
+}
+
+TEST_CASE("a pack read by one program and written by another: the reader is never refused, a stale writer is")
+{
+TempDir dir;
+const fs::path path=dir.path/"shared.zpk";
+const crypto::Key key=test_key(41);
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+REQUIRE(storage->flush());
+}
+// Another program's write lock (an independent open: the lock belongs to the open, as flock and LockFileEx do).
+auto other=zodiac::platform::File::open(path,zodiac::platform::FileAccess::read_write);
+REQUIRE(other);
+REQUIRE(*other->lock_exclusive());
+{
+const auto reader=pack::PackStorage::open(path,key,false,{},std::nullopt,pack::PackLock::at_first_change);
+REQUIRE(reader);
+CHECK(read_ok(**reader,"a")=="alpha");
+const auto claim=(*reader)->claim();
+REQUIRE_FALSE(claim);
+CHECK(claim.error().in_use);
+CHECK_FALSE((*reader)->add("b",std::as_bytes(std::span("beta",4)),0));
+// at_open is refused at the open, as before.
+REQUIRE((*reader)->close());
+const auto writer=pack::PackStorage::open(path,key,false);
+REQUIRE_FALSE(writer);
+CHECK(writer.error().in_use);
+}
+other->unlock();
+// A reader that opened before another program changed the pack refuses to write over the index it read.
+const auto stale=pack::PackStorage::open(path,key,false,{},std::nullopt,pack::PackLock::at_first_change);
+REQUIRE(stale);
+{
+// The other program's change: appended to the file and flushed, as a second copy of the game would.
+auto changer=zodiac::platform::File::open(path,zodiac::platform::FileAccess::read_write);
+REQUIRE(changer);
+const std::uint64_t end=changer->size();
+const std::array<std::byte,3> more{std::byte{1},std::byte{2},std::byte{3}};
+REQUIRE(changer->write_at(end,more));
+}
+const auto claim=(*stale)->claim();
+REQUIRE_FALSE(claim);
+CHECK(claim.error().in_use);
+CHECK(read_ok(**stale,"a")=="alpha");
+}
+
+TEST_CASE("a reader whose pack file another program replaced (a compact) never writes into the old file")
+{
+TempDir dir;
+const fs::path path=dir.path/"replaced.zpk";
+const crypto::Key key=test_key(46);
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+REQUIRE(storage->flush());
+}
+const auto reader=pack::PackStorage::open(path,key,false,{},std::nullopt,pack::PackLock::at_first_change);
+REQUIRE(reader);
+// The same bytes under a new identity, as another program's compact leaves it: size and tail alike, only the file differs.
+const fs::path copy=dir.path/"copy.zpk";
+put_bytes(copy,file_bytes(path));
+std::error_code error;
+REQUIRE(zodiac::platform::replace_file(copy,path,error));
+const auto claim=(*reader)->claim();
+REQUIRE_FALSE(claim);
+CHECK(claim.error().in_use);
+// Reading goes on from the file it opened.
+CHECK(read_ok(**reader,"a")=="alpha");
 }

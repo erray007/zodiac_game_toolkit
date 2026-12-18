@@ -314,7 +314,7 @@ std::unique_lock<std::shared_mutex> changes_;
 std::unique_lock<std::shared_mutex> lookups_;
 };
 
-std::expected<std::shared_ptr<PackStorage>,PackError> PackStorage::open(const std::filesystem::path& host,KeySource key,bool create,const PackOptions& options,std::optional<PackLocation> window)
+std::expected<std::shared_ptr<PackStorage>,PackError> PackStorage::open(const std::filesystem::path& host,KeySource key,bool create,const PackOptions& options,std::optional<PackLocation> window,PackLock lock_mode)
 {
 struct Wipe{
 KeySource& key;
@@ -341,6 +341,8 @@ if(!file_key)return std::unexpected(file_key.error());
 const bool same=crypto_verify32(file_key->data(),existing->file_key_.data())==0;
 crypto::wipe(file_key->data(),file_key->size());
 if(!same)return std::unexpected(wrong_key());
+// A writer that must hold the pack from the start takes the lock a storage opened for reading first has not taken yet.
+if(lock_mode==PackLock::at_open&&!existing->read_only())if(auto claimed=existing->claim();!claimed)return std::unexpected(std::move(claimed.error()));
 return existing;
 }
 // Dropped before waiting, so a last release never happens under the registry's lock (a release locks it): a closed
@@ -361,7 +363,7 @@ shared.changed.notify_all();
 };
 std::shared_ptr<PackStorage> storage;
 try{
-auto loaded=load(canonical,key,create,options,window);
+auto loaded=load(canonical,key,create,options,window,lock_mode);
 if(!loaded){
 abandon();
 return std::unexpected(std::move(loaded.error()));
@@ -426,13 +428,67 @@ std::expected<void,PackError> PackStorage::lock_file(platform::File& file) const
 {
 const auto locked=file.lock_exclusive();
 if(!locked||*locked)return {};
+return std::unexpected(in_use_error());
+}
+
+PackError PackStorage::in_use_error() const
+{
 std::string text(1,'"');
 text.append(one_line(path_to_utf8(host_))).push_back('"');
 text.append(kInUseText);
-return std::unexpected(PackError{FileAction::write,Failure{FileError::access_denied,std::move(text)},true});
+return PackError{FileAction::write,Failure{FileError::access_denied,std::move(text)},true};
 }
 
-std::expected<std::unique_ptr<PackStorage>,PackError> PackStorage::load(const std::filesystem::path& host,const KeySource& key,bool create,const PackOptions& options,std::optional<PackLocation> window)
+bool PackStorage::names_file(const platform::File& file) const
+{
+const auto held=file.identity();
+if(!held)return false;
+const auto named=platform::file_identity(host_);
+return named&&*held==*named;
+}
+
+void PackStorage::discard_compact_leftover() const noexcept
+{
+try{
+std::filesystem::path temp=host_;
+temp+=".compact.tmp";
+platform::discard_file(temp);
+}
+catch(...){
+}
+}
+
+std::expected<void,PackError> PackStorage::claim_writing()
+{
+if(lock_held_)return {};
+const auto locked=file_->lock_exclusive();
+if(locked&&!*locked)return std::unexpected(in_use_error());
+// Another program may have written the pack between this storage's read and now (it held the lock then, and let go of it
+// since): the index read at the open would then lose its changes. It is the same file, of the same size, ending in the same
+// bytes (a flush ends in a footer with a fresh random nonce, an unfinished append in fresh ciphertext), or the change is refused.
+bool unchanged=names_file(*file_)&&file_->size()==opened_size_;
+if(unchanged){
+FooterBytes tail;
+unchanged=read_exact(*file_,opened_size_-kFooterSize,tail.data(),kFooterSize)==0&&tail==opened_tail_;
+}
+if(!unchanged){
+if(locked)file_->unlock();
+return std::unexpected(in_use_error());
+}
+lock_held_=true;
+discard_compact_leftover();
+return {};
+}
+
+std::expected<void,PackError> PackStorage::claim()
+{
+const std::lock_guard writing(writer_mutex_);
+if(closed_)return std::unexpected(PackError{FileAction::write,Failure{FileError::io,{}}});
+if(read_only_)return std::unexpected(PackError{FileAction::write,Failure{FileError::access_denied,{}}});
+return claim_writing();
+}
+
+std::expected<std::unique_ptr<PackStorage>,PackError> PackStorage::load(const std::filesystem::path& host,const KeySource& key,bool create,const PackOptions& options,std::optional<PackLocation> window,PackLock lock)
 {
 std::unique_ptr<PackStorage> storage(new PackStorage());
 storage->host_=host;
@@ -449,15 +505,31 @@ storage->read_only_=true;
 if(auto read=storage->read_existing(key);!read)return std::unexpected(std::move(read.error()));
 return storage;
 }
-for(int attempt=0;;++attempt){
+// made: another program made the pack while this open created it (opened once more); replaced: the file was replaced between the
+// open and the lock (a compact of another program; opened once more).
+bool made=false;
+bool replaced=false;
+for(;;){
 auto file=platform::File::open(host,platform::FileAccess::read_write);
 if(file){
+if(lock==PackLock::at_open){
 if(auto locked=storage->lock_file(*file);!locked)return std::unexpected(std::move(locked.error()));
+if(!storage->names_file(*file)){
+// Locked, but no longer the pack's file: the lock guards a file no name leads to, and a write there would be lost.
+if(replaced)return std::unexpected(storage->in_use_error());
+replaced=true;
+continue;
+}
+storage->lock_held_=true;
+storage->discard_compact_leftover();
+}
 storage->file_=std::make_shared<platform::File>(std::move(*file));
 break;
 }
 const platform::ErrorKind kind=platform::error_kind(file.error());
-if(kind==platform::ErrorKind::access_denied){
+// A file the system will not let this program write (on a read-only file system too: EROFS, which Windows reports as
+// access denied) is opened to be read.
+if(kind==platform::ErrorKind::access_denied||file.error()==std::errc::read_only_file_system){
 auto readable=platform::File::open(host,platform::FileAccess::read);
 if(!readable)return std::unexpected(system_failure(FileAction::read,readable.error()));
 storage->file_=std::make_shared<platform::File>(std::move(*readable));
@@ -466,45 +538,74 @@ break;
 }
 if(kind!=platform::ErrorKind::not_found||!create)return std::unexpected(system_failure(FileAction::read,file.error()));
 check_options(options,key);
-auto made=platform::File::open(host,platform::FileAccess::create_new);
-if(made){
-// A pack that could not be made whole is removed, so nothing half made is ever opened.
-const auto discard=[&]{
-storage->file_.reset();
-platform::discard_file(host);
-};
-std::expected<void,PackError> created;
-try{
-// Locked before anything is written: the file is new, so only a program racing for it could hold the lock.
-if(auto locked=storage->lock_file(*made);!locked)created=std::unexpected(std::move(locked.error()));
-else{
-storage->file_=std::make_shared<platform::File>(std::move(*made));
-created=storage->create_new(options,key);
-}
-}
-catch(...){
-discard();
-throw;
-}
-if(!created){
-// A file another program holds is not ours to remove.
-if(created.error().in_use)return std::unexpected(std::move(created.error()));
-discard();
-return std::unexpected(std::move(created.error()));
-}
-// The new name reaches the device too (POSIX; nothing on Windows), else a crash could lose the whole new pack.
-if(const std::error_code synced=platform::sync_directory(host.parent_path())){
-discard();
-return std::unexpected(system_failure(FileAction::write,synced));
-}
-return storage;
-}
+const auto created=storage->create_file(options,key);
+if(!created)return std::unexpected(std::move(created.error()));
+if(*created)return storage;
 // Another process made it in between: open that one (once).
-if(platform::error_kind(made.error())!=platform::ErrorKind::exists||attempt>0)return std::unexpected(system_failure(FileAction::write,made.error()));
+if(made)return std::unexpected(storage->in_use_error());
+made=true;
 }
 storage->window_size_=storage->file_->size();
+storage->opened_size_=storage->window_size_;
 if(auto read=storage->read_existing(key);!read)return std::unexpected(std::move(read.error()));
 return storage;
+}
+
+std::expected<bool,PackError> PackStorage::create_file(const PackOptions& options,const KeySource& key)
+{
+std::filesystem::path temp=host_;
+temp+=".create.tmp";
+std::optional<platform::File> made;
+for(bool stale_removed=false;;){
+auto opened=platform::File::open(temp,platform::FileAccess::create_new);
+if(opened){
+made.emplace(std::move(*opened));
+break;
+}
+if(platform::error_kind(opened.error())!=platform::ErrorKind::exists||stale_removed)return std::unexpected(system_failure(FileAction::write,opened.error()));
+// A temporary file is there: another program creating the pack right now holds its lock; one no one holds is the leftover of a
+// create that crashed, removed here so it never blocks a create.
+auto leftover=platform::File::open(temp,platform::FileAccess::read);
+if(leftover){
+const auto locked=leftover->lock_exclusive();
+if(locked&&!*locked)return std::unexpected(in_use_error());
+leftover->close();
+}
+platform::discard_file(temp);
+stale_removed=true;
+}
+// Locked before anything is written, so a create racing this one sees it in progress; the lock moves with the rename.
+if(auto locked=lock_file(*made);!locked)return std::unexpected(std::move(locked.error()));
+lock_held_=true;
+// A pack that could not be made whole is removed, so nothing half made ever takes the pack's name.
+struct Discard{
+PackStorage& storage;
+const std::filesystem::path& temp;
+bool done=false;
+~Discard()
+{
+if(done)return;
+storage.file_.reset();
+storage.lock_held_=false;
+platform::discard_file(temp);
+}
+} discard{*this,temp};
+file_=std::make_shared<platform::File>(std::move(*made));
+if(auto created=create_new(options,key);!created)return std::unexpected(std::move(created.error()));
+// Complete and durable (create_new flushes as flush does) before it takes the name, which it takes only when nothing is there.
+std::error_code error;
+const bool renamed=platform::rename_no_replace(temp,host_,error);
+if(!renamed){
+if(platform::error_kind(error)==platform::ErrorKind::exists)return false;
+return std::unexpected(system_failure(FileAction::write,error));
+}
+discard.done=true;
+// The fallback's link worked but its unlink did not: the pack has its name, and the second name goes.
+if(error)platform::discard_file(temp);
+// The new name reaches the device too (POSIX; nothing on Windows), else a crash could lose the whole new pack. The pack is in
+// place by now, so a failure here is reported with the pack kept (it is complete; only its name may not be durable yet).
+if(const std::error_code synced=platform::sync_directory(host_.parent_path()))return std::unexpected(system_failure(FileAction::write,synced));
+return true;
 }
 
 std::expected<void,PackError> PackStorage::create_new(const PackOptions& options,const KeySource& key)
@@ -563,6 +664,8 @@ if(const std::int64_t got=read_exact(*file_,base_+size-kFooterSize,last.data(),k
 if(got<0)return std::unexpected(PackError{FileAction::read,Failure{read_failure(got),{}}});
 return std::unexpected(wrong_key());
 }
+// What a claim later compares the file with (claim_writing).
+opened_tail_=last;
 Footer footer;
 switch(inspect_footer(last,size-kFooterSize,footer)){
 case FooterState::complete:
@@ -669,11 +772,12 @@ end_=footer_offset+kFooterSize;
 return {};
 }
 
-std::expected<void,vfs::FileError> PackStorage::writable_writing() const
+std::expected<void,vfs::FileError> PackStorage::writable_writing()
 {
 // closed_ changes only under writer_mutex_, which the caller holds.
 if(closed_)return std::unexpected(FileError::io);
 if(read_only_)return std::unexpected(FileError::access_denied);
+if(!lock_held_)if(auto claimed=claim_writing();!claimed)return std::unexpected(claimed.error().failure.code);
 return {};
 }
 
@@ -1589,7 +1693,7 @@ files_=0;
 file_.swap(file);
 }
 // Readers may keep the file open a long time; the lock covers only the storage's writable life, so it goes now.
-if(file&&!read_only_)file->unlock();
+if(file&&lock_held_)file->unlock();
 }
 unregister();
 return result;

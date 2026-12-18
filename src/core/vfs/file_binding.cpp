@@ -733,6 +733,21 @@ check(engine->RegisterGlobalFunction(declaration,pointer,asCALL_THISCALL_ASGLOBA
 }
 }
 
+void set_last_file_error(std::string_view text) noexcept
+{
+try{
+last_error.assign(text);
+}
+catch(...){
+last_error.clear();
+}
+}
+
+void clear_last_file_error() noexcept
+{
+last_error.clear();
+}
+
 void register_files(asIScriptEngine* engine,vfs::Vfs& vfs)
 {
 asITypeInfo* string_array=engine->GetTypeInfoByDecl("array<string>");

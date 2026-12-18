@@ -32,6 +32,9 @@ A pack is one encrypted file that holds many files, such as a mod, a level set o
 - [Mount functions](#mount-functions)
   - [mount_pack](#mount_pack)
   - [unmount_pack](#unmount_pack)
+- [Release pack functions](#release-pack-functions)
+  - [compact_release_pack](#compact_release_pack)
+  - [release_pack_wasted_bytes](#release_pack_wasted_bytes)
 
 ## About packs
 
@@ -69,7 +72,9 @@ Through a writable mount, every file function writes into the pack: `write_file`
 
 Through a read-only mount (a release's own pack, or a patch), writing a name the pack holds fails with `"<path>" is in a read-only pack; save files in data:/ instead`.
 
-Only one program at a time may have a pack open for writing. When another program holds it, opening it fails with `"<path>" is in use by another program`. Read-only opens are never refused.
+Any number of programs, two copies of your game among them, may open and read one pack at once. Only one at a time may write it: the first change (an add, a remove, a compact or a writable mount) takes the pack for the program that makes it until it closes the pack. While another program holds it, that change fails with `"<path>" is in use by another program`, and so does a change after another program wrote the pack since this one opened it (open it again to see what the other wrote). Opening and reading are never refused.
+
+A write into a pack mount, such as `write_file` or a `file` closed after writing, is added to the pack at once but survives a crash of the game only once the pack is flushed: by [file.sync](files.md#filesync), [pack.flush](#packflush), or the pack's close (a game that ends normally closes every pack). A crash before that leaves the pack as it was at its last flush.
 
 [Back to contents](#contents)
 
@@ -589,6 +594,53 @@ mod.add("a.txt", "x");
 mount_pack(mod, "mods/");
 unmount_pack(mod);
 bool found = file_exists("mods/a.txt"); // false
+}
+```
+
+[Back to contents](#contents)
+
+## Release pack functions
+
+The release's own pack, when [[pack] writable](project-file.md#pack-writable) makes it writable, has no pack object: the game mounts it before any script runs, under a key the scripts never see. These functions reach it. See [Writable release packs](releases.md#writable-release-packs).
+
+[Back to contents](#contents)
+
+### compact_release_pack
+
+```declaration
+bool compact_release_pack()
+```
+
+Rewrites the writable release pack without its [wasted bytes](#release_pack_wasted_bytes), as [pack.compact](#packcompact) does, while it stays mounted and in use: files already open from it read on, and writes go on into the compacted pack. It never happens by itself; the game decides when. A failure changes nothing.
+
+- Returns: true when compacted; false, with [last_file_error](files.md#last_file_error) set, otherwise: `no writable release pack is mounted` (in `zodiac run`, or a release whose pack is not writable), `cannot write "<game>.zpk": <reason>` (`damaged data` when a file fails its check), `out of memory`.
+
+```angelscript
+void main()
+{
+if(!compact_release_pack())
+{
+string reason = last_file_error(); // "no writable release pack is mounted"
+}
+}
+```
+
+[Back to contents](#contents)
+
+### release_pack_wasted_bytes
+
+```declaration
+int64 release_pack_wasted_bytes()
+```
+
+The bytes of the writable release pack that hold nothing in use any more: replaced or deleted files and old indexes. [compact_release_pack](#compact_release_pack) gives them back.
+
+- Returns: the wasted bytes; 0 without a writable release pack.
+
+```angelscript
+void main()
+{
+int64 wasted = release_pack_wasted_bytes(); // 0
 }
 ```
 

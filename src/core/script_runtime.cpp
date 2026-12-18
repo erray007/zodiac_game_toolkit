@@ -166,6 +166,11 @@ host_.set_vfs(&vfs_);
 vfs_.set_log([this](zodiac_log_level level,std::string_view message){diagnostics_.report(level,message);});
 }
 
+void ScriptRuntime::set_release_pack(std::shared_ptr<pack::PackStorage> storage,std::string name)
+{
+zodiac::set_release_pack(engine_,std::move(storage),std::move(name));
+}
+
 ScriptRuntime::~ScriptRuntime()
 {
 // Release every script-held object before shutdown_module runs (plugin.h lifetime rules): the context, then the script module

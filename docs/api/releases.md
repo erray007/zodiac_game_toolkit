@@ -84,6 +84,21 @@ A release starts in its own folder, which becomes `/`, with the player's data fo
 
 With [[pack] writable](project-file.md#pack-writable), the release mounts its external pack writable at `/`: every write to a name outside `data:/` goes into the pack. Only one copy of the game can hold the pack: a second start fails with `error: "<game>.zpk" is in use by another program`. When the system will not let the game write the pack (a read-only folder), it is mounted read-only instead. A name that a patch holds cannot be written any more (`"<path>" is in a read-only pack; save files in data:/ instead`), since the patch lies in front of the pack. For saves and settings, `data:/` is the better place.
 
+The pack is flushed only when the game exits. A file written into it survives a crash of the game only once the pack is flushed: by [file.sync](files.md#filesync) on that file, or a [write_file](files.md#write_file) with `sync = true`. A game that crashes loses whatever it wrote into the pack since then, while `data:/` keeps every save that `write_file` finished.
+
+Every save into the pack adds the whole file again, and the old copy stays in the pack as wasted space, so the pack grows with every save and never shrinks by itself. [compact_release_pack](packs.md#compact_release_pack) rewrites it without that space, while the game runs: files open from the pack read on, and writes go on into the compacted pack. The game decides when, for instance at start-up or after a save, when [release_pack_wasted_bytes](packs.md#release_pack_wasted_bytes) is large. Compacting copies the whole pack, so it takes a moment for a large one.
+
+```angelscript
+void main()
+{
+// 16 MiB of old copies is worth a compact; without a writable release pack (zodiac run) there is nothing to do.
+if(release_pack_wasted_bytes() > 16 * 1024 * 1024 && !compact_release_pack())
+{
+string reason = last_file_error();
+}
+}
+```
+
 [Back to contents](#contents)
 
 ## Patches

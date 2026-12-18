@@ -8,18 +8,28 @@
 //
 // Opening (open):
 // - A new pack (create, and nothing at host; never with a window) gets a random salt, PackOptions' settings (std::invalid_argument
-//   outside the header's limits) and at once its header, an empty index and a footer, made durable as flush does, and its
-//   folder is flushed (POSIX) so the new name is durable too. A failure removes the file it made.
-// - An existing pack is opened for reading and writing, or for reading only when the system refuses writing (access denied:
-//   read_only() is then true). With window the pack lies at window->offset for window->size bytes of the file (a pack inside an
-//   executable): it is read only, every offset in it is relative to window->offset, and nothing outside the window is read.
-// - A pack opened for writing takes the file's exclusive lock (platform::File::lock_exclusive) for its writable life: from the
-//   open to close (or the last release), released then with File::unlock even while readers keep the file open, and moved to
-//   the new file by compact (the old one is unlocked). When another program (another process's storage) holds it, the open
-//   fails with PackError::in_use (text `"<host path>" is in use by another program`; the script names its own path). A file
-//   system that cannot lock is used unlocked. Read-only opens take no lock and are never refused for one. On Linux NFS, flock is
-//   emulated with POSIX record locks, which belong to the process, so two opens in one process may not conflict there (the
-//   registry already keeps one storage per file per process); other processes still do.
+//   outside the header's limits) and its header, an empty index and a footer, made durable as flush does, in "<file>.create.tmp"
+//   (created new and locked first), which then takes the pack's name only when nothing is there (platform::rename_no_replace;
+//   another program's pack made meanwhile is opened instead, once), and its folder is flushed (POSIX) so the new name is durable
+//   too. A crash during a create therefore leaves no pack at host, only the temporary file, which the next create removes when no
+//   one holds its lock (a create in progress elsewhere holds it: in_use). A failure before the rename removes the temporary file.
+// - An existing pack is opened for reading and writing, or for reading only when the system refuses writing (access denied, or
+//   a read-only file system: read_only() is then true). With window the pack lies at window->offset for window->size bytes of
+//   the file (a pack inside an executable): it is read only, every offset in it is relative to window->offset, and nothing
+//   outside the window is read.
+// - A writable storage holds the file's exclusive lock (platform::File::lock_exclusive) for its writable life: from the open
+//   (PackLock::at_open, and every new pack) or its first change (PackLock::at_first_change: claim, which every change makes) to
+//   close (or the last release), released then with File::unlock even while readers keep the file open, and moved to the new
+//   file by compact (the old one is unlocked). When another program (another process's storage) holds it, the open, or the
+//   claim, fails with PackError::in_use (text `"<host path>" is in use by another program`; the script names its own path; a
+//   change that claims for itself fails with access_denied). A storage that read the pack unlocked refuses its claim the same
+//   way when the file changed since (another identity, size or last kFooterSize bytes: another program wrote it meanwhile), so
+//   it never writes over an index it has not read. A lock taken at the open is checked against the file host names (another
+//   program's compact may replace the file between the open and the lock): a replaced file is opened once more, else in_use.
+//   Taking the lock also removes a "<file>.compact.tmp" a crashed compact left. A file system that cannot lock is used
+//   unlocked. Read-only opens, and at_first_change opens until their first change, take no lock and are never refused for one.
+//   On Linux NFS, flock is emulated with POSIX record locks, which belong to the process, so two opens in one process may not
+//   conflict there (the registry already keeps one storage per file per process); other processes still do.
 // - The header is decoded first: a newer version is PackError text kNewerFormatText, anything else wrong kWrongKeyText, before
 //   any key is derived. A key derivation that throws (settings out of range, std::bad_alloc) is kWrongKeyText too.
 // - The footer is the window's last kFooterSize bytes when they are complete (inspect_footer). A footer whose whole magic is
@@ -34,7 +44,8 @@
 // - After a recovery, the first write truncates the file to the end of the recovered footer and flushes that to the device.
 // - A process-wide registry, keyed by the canonical host path (std::filesystem::weakly_canonical) and the window (none, or its
 //   offset and size), returns the storage already open there: the key is checked by deriving the file key from key and that
-//   storage's header and comparing it in constant time (kWrongKeyText on a mismatch), and create and options are ignored. The
+//   storage's header and comparing it in constant time (kWrongKeyText on a mismatch), create and options are ignored, and an
+//   at_open request claims the lock of a storage that lacks it. The
 //   registry's lock is not held while a storage loads (or a key is derived): a slot being loaded is waited for, as is a storage
 //   being closed or freed, so two storages of one process never write one file. A storage leaves the registry when it closes.
 // - Failures: PackError's action and failure give the text through vfs::failure_text: failure.message is set for the pack's
@@ -168,6 +179,10 @@ struct PackLocation{
 std::uint64_t offset;
 std::uint64_t size;
 };
+// When a writable storage takes the file's exclusive lock: at the open (a writer that must hold the pack from the start: the
+// release's writable pack, zodiac build), or at its first change (a script's pack.open: two copies of a game read one pack
+// side by side, and only a writer is refused). A new pack is locked at its creation either way.
+enum class PackLock{at_open,at_first_change};
 using KeySource=std::variant<std::string,crypto::Key>;
 struct PackError{
 vfs::FileAction action=vfs::FileAction::read;
@@ -178,7 +193,12 @@ bool in_use=false;
 class PackStorage{
 public:
 using Log=std::function<void(std::string_view line)>;
-static std::expected<std::shared_ptr<PackStorage>,PackError> open(const std::filesystem::path& host,KeySource key,bool create,const PackOptions& options={},std::optional<PackLocation> window={});
+static std::expected<std::shared_ptr<PackStorage>,PackError> open(const std::filesystem::path& host,KeySource key,bool create,const PackOptions& options={},std::optional<PackLocation> window={},PackLock lock=PackLock::at_open);
+// Takes the write lock now, for a storage opened with PackLock::at_first_change (nothing when it holds it already): what the
+// first change would do, with its text, so a caller can name the failure. Every change claims by itself too (failing with
+// access_denied when it cannot). in_use (`"<host path>" is in use by another program`) when another program holds the lock or
+// changed the file since this storage read it; io when closed, access_denied when read only.
+std::expected<void,PackError> claim();
 ~PackStorage();
 PackStorage(const PackStorage&)=delete;
 PackStorage& operator=(const PackStorage&)=delete;
@@ -249,15 +269,26 @@ using FolderNodes=std::vector<Folders::node_type>;
 using Markers=std::set<std::string,std::less<>>;
 using MarkerNode=Markers::node_type;
 PackStorage()=default;
-static std::expected<std::unique_ptr<PackStorage>,PackError> load(const std::filesystem::path& host,const KeySource& key,bool create,const PackOptions& options,std::optional<PackLocation> window);
+static std::expected<std::unique_ptr<PackStorage>,PackError> load(const std::filesystem::path& host,const KeySource& key,bool create,const PackOptions& options,std::optional<PackLocation> window,PackLock lock);
 static std::shared_ptr<PackStorage> share(std::unique_ptr<PackStorage> storage);
+PackError in_use_error() const;
 std::expected<void,PackError> lock_file(platform::File& file) const;
+// Whether file is still the file host_ names (links followed): a compact of another program may replace it between an open and
+// its lock. An identity that cannot be read counts as replaced.
+bool names_file(const platform::File& file) const;
+// Makes a new pack at host_ through "<file>.create.tmp", renamed into place only once complete (see open). True with the storage
+// made; false when another program made the pack meanwhile (the caller opens that one).
+std::expected<bool,PackError> create_file(const PackOptions& options,const KeySource& key);
+// With the lock just taken: removes a "<file>.compact.tmp" a crash left (the lock proves no compact of the file is running).
+void discard_compact_leftover() const noexcept;
+// claim with writer_mutex_ held.
+std::expected<void,PackError> claim_writing();
 std::expected<void,PackError> create_new(const PackOptions& options,const KeySource& key);
 std::expected<void,PackError> read_existing(const KeySource& key);
 std::expected<void,PackError> try_footer(std::uint64_t footer_offset,const Footer& footer);
 void take_keys(crypto::Key& file_key) noexcept;
-// The *_writing functions need writer_mutex_.
-std::expected<void,vfs::FileError> writable_writing() const;
+// The *_writing functions need writer_mutex_. writable_writing claims the lock (claim_writing) when the storage lacks it.
+std::expected<void,vfs::FileError> writable_writing();
 std::expected<void,vfs::FileError> prepare_append_writing();
 std::uint64_t new_id_writing();
 // Seals size bytes as an entry's chunks at end_ under a new id: fill(offset, room) returns the plaintext of the size(room) bytes
@@ -311,6 +342,11 @@ std::uint64_t index_length_=0;
 bool dirty_=false;
 // The file holds bytes past end_ (a recovered crash, a failed write): the next append truncates it first.
 bool truncate_pending_=false;
+// The storage holds the file's exclusive lock (or the system cannot lock). Set at load, or by the first claim.
+bool lock_held_=false;
+// The file's size and last kFooterSize bytes when it was read, so a claim after the open finds another program's changes.
+std::uint64_t opened_size_=0;
+FooterBytes opened_tail_{};
 // set_log's, behind a mutex of its own (an open never waits for a write in progress).
 std::mutex log_mutex_;
 std::string log_name_;

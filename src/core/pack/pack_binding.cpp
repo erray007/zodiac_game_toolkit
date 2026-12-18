@@ -115,6 +115,9 @@ return true;
 }
 // The entry name for a change of the pack, or nullopt with error set: not open, an invalid name, or a pack it cannot write.
 std::optional<std::string> change_name(std::string_view name);
+// Takes the pack's write lock before this object's first change (PackStorage::claim), or false with error set:
+// `"<path>" is in use by another program` when another program holds it or changed the pack since it was opened.
+bool claimed();
 vfs::Vfs* vfs_;
 asITypeInfo* string_array_;
 std::shared_ptr<pack::PackStorage> storage_;
@@ -123,6 +126,8 @@ std::string error_;
 int references_=1;
 // The mount the pack file was found through is writable, and so is the file.
 bool writable_=false;
+// The storage holds the write lock (claimed): later changes need not ask again.
+bool claimed_=false;
 };
 
 bool ScriptPack::open(std::string_view path,std::string_view key,bool create)
@@ -139,13 +144,15 @@ found=vfs_->host_file(path,true);
 if(!found)return fail(vfs::failure_text(action,path,found.error()));
 // A pack inside a pack (a source without host files): Task 10 keeps *.zpk assets plain, so dev and release agree.
 if(!*found)return fail(quoted(path).append(" is inside a pack; a pack file must be a plain file"));
-auto storage=pack::PackStorage::open((*found)->path,pack::KeySource(std::in_place_type<std::string>,key),create);
+// The write lock is taken by the first change (claim), so copies of a game that only read a pack open it side by side.
+auto storage=pack::PackStorage::open((*found)->path,pack::KeySource(std::in_place_type<std::string>,key),create,{},std::nullopt,pack::PackLock::at_first_change);
 if(missing)vfs_->forget(path);
 if(!storage){
 if(storage.error().in_use)return fail(quoted(path).append(pack::kInUseText));
 return fail(vfs::failure_text(storage.error().action,path,storage.error().failure));
 }
 storage_=std::move(*storage);
+claimed_=false;
 path_.assign(path);
 writable_=(*found)->writable&&!storage_->read_only();
 storage_->set_log(path_,[log=vfs_->log()](std::string_view line){
@@ -183,7 +190,19 @@ if(!writable_){
 write_failed(FileError::access_denied);
 return std::nullopt;
 }
+if(!claimed())return std::nullopt;
 return entry;
+}
+
+bool ScriptPack::claimed()
+{
+if(claimed_)return true;
+if(auto claim=storage_->claim();!claim){
+if(claim.error().in_use)return fail(quoted(std::string_view(path_)).append(pack::kInUseText));
+return fail(vfs::failure_text(claim.error().action,path_,claim.error().failure));
+}
+claimed_=true;
+return true;
 }
 
 bool ScriptPack::exists(std::string_view name) const
@@ -313,6 +332,7 @@ bool ScriptPack::compact()
 {
 if(!storage_)return fail(kNotOpen);
 if(!writable_)return write_failed(FileError::access_denied);
+if(!claimed())return false;
 const auto compacted=storage_->compact();
 // The folder saw a temporary file come and go, and the pack file replaced.
 vfs_->forget(path_);
@@ -341,6 +361,8 @@ if(!storage_)return fail(kNotOpen);
 if(auto point=vfs::parse_path(at,false);!point)return fail(std::move(point.error()));
 // A pack this object cannot change takes no writes through a mount either: the same failure as its own changes.
 if(writable&&!writable_)return write_failed(FileError::access_denied);
+// A writable mount takes the write lock now, so a pack another program holds is refused here with its text, not by a later write.
+if(writable&&!claimed())return false;
 auto source=pack::make_pack_source(storage_,writable);
 const auto mounted=vfs_->try_mount(at,std::move(source),writable,this);
 if(!mounted){
@@ -465,9 +487,46 @@ auto* pack=new(std::nothrow) ScriptPack(vfs_,string_array_);
 if(!pack)[[unlikely]]raise_script_exception(kOutOfMemory);
 return pack;
 }
+// Before any script runs (set_release_pack); read-only afterwards, so the functions below read it from any thread.
+void set_release(std::shared_ptr<pack::PackStorage> storage,std::string name) noexcept
+{
+release_=std::move(storage);
+release_name_=std::move(name);
+}
+bool compact_release_pack() noexcept
+{
+try{
+if(!release_){
+set_last_file_error(kNoReleasePack);
+return false;
+}
+const auto compacted=release_->compact();
+// The game folder saw a temporary file come and go and the pack file replaced (the folder source under the pack forgets it).
+vfs_.forget(release_name_);
+if(!compacted){
+set_last_file_error(vfs::write_failure_text(release_name_,Failure{compacted.error(),{}}));
+return false;
+}
+clear_last_file_error();
+return true;
+}
+catch(...){
+set_last_file_error(kOutOfMemory);
+return false;
+}
+}
+std::int64_t release_pack_wasted_bytes() const noexcept
+{
+if(!release_)return 0;
+const std::uint64_t wasted=release_->wasted_bytes();
+return wasted>static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())?std::numeric_limits<std::int64_t>::max():static_cast<std::int64_t>(wasted);
+}
 private:
+static constexpr char kNoReleasePack[]="no writable release pack is mounted";
 vfs::Vfs& vfs_;
 asITypeInfo* string_array_;
+std::shared_ptr<pack::PackStorage> release_;
+std::string release_name_;
 };
 
 void cleanup_library(asIScriptEngine* engine)
@@ -517,5 +576,14 @@ method(engine,"bool flush()",asFUNCTION(guarded<&pack_flush>::call));
 method(engine,"int64 get_wasted_bytes() const property",asFUNCTION(guarded<&pack_wasted_bytes>::call));
 check(engine->RegisterGlobalFunction("bool mount_pack(pack@ p, const string &in at = \"/\", bool writable = false)",asFUNCTION(guarded<&mount_pack>::call),asCALL_CDECL),"mount_pack");
 check(engine->RegisterGlobalFunction("void unmount_pack(pack@ p)",asFUNCTION(unmount_pack),asCALL_CDECL),"unmount_pack");
+check(engine->RegisterGlobalFunction("bool compact_release_pack()",asMETHOD(PackLibrary,compact_release_pack),asCALL_THISCALL_ASGLOBAL,library),"compact_release_pack");
+check(engine->RegisterGlobalFunction("int64 release_pack_wasted_bytes()",asMETHOD(PackLibrary,release_pack_wasted_bytes),asCALL_THISCALL_ASGLOBAL,library),"release_pack_wasted_bytes");
+}
+
+void set_release_pack(asIScriptEngine* engine,std::shared_ptr<pack::PackStorage> storage,std::string name)
+{
+auto* library=static_cast<PackLibrary*>(engine->GetUserData(packs_slot));
+if(!library)throw std::logic_error("set_release_pack needs register_pack first");
+library->set_release(std::move(storage),std::move(name));
 }
 }

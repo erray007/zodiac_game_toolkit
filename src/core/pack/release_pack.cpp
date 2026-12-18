@@ -126,7 +126,12 @@ return;
 for(const fs::directory_iterator end;entry!=end;entry.increment(error)){
 fs::path path=entry->path();
 std::string name=path_to_utf8(path.filename());
-if(const auto number=patch_number(name))out.push_back(PatchFile{*number,order,std::move(path)});
+// A folder (anything but a file, links followed) is no patch whatever its name: it gets the naming warning. An entry whose kind
+// cannot be read is tried as a patch, whose open then reports why.
+std::error_code kind_error;
+const bool file=entry->is_regular_file(kind_error)||kind_error;
+const auto number=file?patch_number(name):std::nullopt;
+if(number)out.push_back(PatchFile{*number,order,std::move(path)});
 else others.emplace_back(std::move(name),std::move(path));
 }
 if(error)diagnostics.report(ZODIAC_LOG_ERROR,"error: cannot use patch "+in_quotes(path_to_utf8(patches))+": "+std::string(vfs::reason_text(vfs::detail::file_error(error))));
@@ -286,6 +291,9 @@ return a.path.native()<b.path.native();
 for(const PatchFile& patch:patches)mount_patch(vfs,key,build_id,patch,diagnostics);
 }
 
+// LATER (the protection plan): GamePayload::pack_key stays in memory unwiped for the game's life (run_game's payload), and
+// serialize_payload's and payload_of's intermediate copies are not wiped either. Harmless while the key ships in clear in the
+// executable; the protection plan wipes or hides the payload's key bytes once this has read them.
 crypto::Key release_pack_key(const GamePayload& payload) noexcept
 {
 crypto::Key key{};
@@ -293,7 +301,7 @@ std::memcpy(key.data(),payload.pack_key.data(),std::min(key.size(),payload.pack_
 return key;
 }
 
-int mount_release(vfs::Vfs& vfs,const GamePayload& payload,std::uint32_t payload_crc,const fs::path& executable,Diagnostics& diagnostics)
+int mount_release(vfs::Vfs& vfs,const GamePayload& payload,std::uint32_t payload_crc,const fs::path& executable,Diagnostics& diagnostics,std::shared_ptr<PackStorage>* writable_pack)
 {
 const fs::path folder=executable.parent_path();
 const fs::path data_dir=vfs::mount_game_folders(vfs,folder,payload.game_name,payload.host_paths,false);
@@ -343,6 +351,7 @@ return refuse("error: cannot mount the game data: out of memory");
 }
 // After mount_game_folders, so the pack is in front of the folder at "/"; permanent (no owner) for the game's life.
 if(!vfs.mount("/",std::move(source),writable,nullptr))return refuse("error: cannot mount the game data: out of memory");
+if(writable&&writable_pack)*writable_pack=*storage;
 // In front of the build pack: the patches made for this build (each checked on its own; a bad one never stops the game).
 mount_patches(vfs,key,payload.build_id,folder,data_dir,diagnostics);
 return 0;

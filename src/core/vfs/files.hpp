@@ -78,9 +78,11 @@
 //   be a plain file`. create makes the pack when nothing is there (in the newest writable mount covering path); without it a
 //   missing file fails with `cannot read "<path>": file not found`. A wrong key or a damaged pack fails with `wrong key or
 //   damaged pack`, a pack of a newer format with `unsupported pack (newer format)`, a system failure with `cannot read|write
-//   "<path>": <reason>`, a pack another program has open for writing with `"<path>" is in use by another program`. An open
-//   pack is closed first. A pack found through a read-only mount, or a file the system will not
-//   let it write, is read only: its changes fail with `cannot write "<path>": access denied`.
+//   "<path>": <reason>`. An open pack is closed first. A pack found through a read-only mount, or a file the system will not
+//   let it write, is read only: its changes fail with `cannot write "<path>": access denied`. The open takes no lock
+//   (PackLock::at_first_change), so any number of programs open and read one pack; the object's first change (add, add_file,
+//   remove, compact, a writable mount_pack) claims the pack's write lock (PackStorage::claim) and fails with `"<path>" is in use
+//   by another program` when another program holds it or wrote the pack since this one read it.
 // - void close() (also on release and before a new open): flushes (a failure sets error), removes the mounts this object made
 //   and drops this object's hold on the storage; other pack objects, their mounts and files opened through any mount keep it
 //   open until the last one goes.
@@ -111,8 +113,18 @@
 //   syncing after every line costs O(n^2) bytes: sync once, or close the file, when the data must be safe. delete_file of a
 //   name an older mount (the game folder, an older pack) also has leaves a deletion marker in the pack, so file_exists is
 //   false afterwards; a later write of the name replaces the marker.
+// - bool compact_release_pack(): compacts the writable release pack ([pack] writable, which mount_release mounts at "/" and
+//   hands over with set_release_pack), as pack.compact does, while it stays mounted and in use (PackStorage::compact: files
+//   already open read the old file on, writes through the mount go on into the new one). true when compacted; false with
+//   last_file_error set: `no writable release pack is mounted` (zodiac run, a release without a writable pack, or one mounted
+//   read-only), `cannot write "<game>.zpk": <reason>` (damaged data when a file fails its check), `out of memory`. It is never
+//   compacted on its own: the script decides when, for instance when int64 release_pack_wasted_bytes() (0 without such a pack)
+//   is large.
 // The pack object is not internally synchronized (one thread at a time); the storage under it is.
 #pragma once
+#include <memory>
+#include <string>
+#include <string_view>
 
 class asIScriptEngine;
 
@@ -120,6 +132,17 @@ namespace zodiac {
 namespace vfs {
 class Vfs;
 }
+namespace pack {
+class PackStorage;
+}
 void register_files(asIScriptEngine* engine,vfs::Vfs& vfs);
 void register_pack(asIScriptEngine* engine,vfs::Vfs& vfs);
+// After register_pack, before any script runs: the writable release pack (mounted by pack::mount_release) that
+// compact_release_pack compacts, and its name in texts ("<game>.zpk", a VFS path of the root mount). std::logic_error without
+// register_pack.
+void set_release_pack(asIScriptEngine* engine,std::shared_ptr<pack::PackStorage> storage,std::string name);
+// The calling thread's last_file_error, for helpers registered outside file_binding.cpp: set to text (cleared when even that
+// cannot be had), or cleared.
+void set_last_file_error(std::string_view text) noexcept;
+void clear_last_file_error() noexcept;
 }

@@ -28,7 +28,8 @@
 //   whole file, so it takes no lock and any number of copies of the game may run at once; a writable one takes the pack's lock
 //   for the game's life. Then mount_patches(vfs, the key, payload.build_id, the executable's folder, the data folder
 //   mount_game_folders mounted at data:/ (none when it is not mounted), diagnostics). The storage's closing flush reports a
-//   failure to diagnostics. Returns 0, or 2 after one of:
+//   failure to diagnostics. When the pack is mounted writable and writable_pack is given, *writable_pack gets its storage (the
+//   stub hands it to compact_release_pack, core/vfs/files.hpp). Returns 0, or 2 after one of:
 //   - `error: the game data is damaged (pack: wrong key or damaged pack)`: no valid trailer, a trailer of another build, or a pack
 //     the key does not open (or that fails its checks); `(pack: unsupported pack (newer format))` for a pack of a newer format;
 //   - `error: the game data is damaged (pack "<game>.zpk" is missing)`;
@@ -97,7 +98,7 @@ std::string trailer_bytes(std::uint64_t offset,std::uint64_t size,std::uint32_t 
 std::uint64_t image_end(const platform::File& file);
 std::expected<PackLocation,std::string> find_embedded_pack(const platform::File& file,std::uint32_t payload_crc);
 crypto::Key release_pack_key(const GamePayload& payload) noexcept;
-int mount_release(vfs::Vfs& vfs,const GamePayload& payload,std::uint32_t payload_crc,const std::filesystem::path& executable,Diagnostics& diagnostics);
+int mount_release(vfs::Vfs& vfs,const GamePayload& payload,std::uint32_t payload_crc,const std::filesystem::path& executable,Diagnostics& diagnostics,std::shared_ptr<PackStorage>* writable_pack=nullptr);
 void mount_patches(vfs::Vfs& vfs,const crypto::Key& key,std::string_view build_id,const std::filesystem::path& exe_dir,const std::filesystem::path& data_dir,Diagnostics& diagnostics);
 // "patch_<n>.zpk" for n, the name of a patch pack (zodiac build --patch writes it, mount_patches reads it); the number such a
 // name gives, nullopt for any other name.

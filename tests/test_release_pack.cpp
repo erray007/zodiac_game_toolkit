@@ -594,3 +594,39 @@ out<<"no such line\n";
 CHECK(patch_of().error()=="error: .zodiac/release.manifest is damaged; restore it from your backup or delete it");
 CHECK_FALSE(fs::exists(output/"patches"/"patch_6.zpk"));
 }
+
+TEST_CASE("write_patch carries a packed asset renamed to another case of its name, spelled the new way")
+{
+const TempDir temp;
+zodiac::Project project;
+project.root=temp.path/"game";
+project.name="game";
+project.build.assets={"assets/**"};
+const fs::path assets=project.root/"assets";
+fs::create_directories(assets);
+write_all(assets/"Door.ogg","door");
+const crypto::Key key=test_key(32);
+const fs::path output=project.root/"release";
+{
+const auto expanded=zodiac::expand_assets(project);
+REQUIRE(expanded);
+const auto split=zodiac::cli::split_assets(project,*expanded);
+fs::create_directories(project.root/".zodiac");
+REQUIRE(zodiac::cli::write_release_pack(project,key,split,temp.path/"game.zpk","0123456789abcdef0123456789abcdef"));
+REQUIRE(zodiac::cli::commit_release_manifest(project));
+}
+// The same bytes; only the spelling changed (a rename on disk, as on a file system that ignores case).
+fs::rename(assets/"Door.ogg",assets/"door.ogg");
+const auto patch=zodiac::cli::write_patch(project,key,output);
+INFO(patch.error_or(""));
+REQUIRE(patch);
+CHECK(patch->written);
+CHECK(patch->changed==1);
+CHECK(patch->deleted==0);
+auto storage=pack::PackStorage::open(output/"patches"/"patch_1.zpk",pack::KeySource(key),false);
+REQUIRE(storage);
+CHECK((*storage)->list()==std::vector<std::string>{"assets/door.ogg"});
+CHECK((*storage)->stored_name("ASSETS/DOOR.OGG")==std::optional<std::string>("assets/door.ogg"));
+CHECK(entry_bytes(**storage,"assets/door.ogg")=="door");
+REQUIRE((*storage)->close());
+}
