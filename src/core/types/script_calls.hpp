@@ -13,7 +13,9 @@
 //   - a function that cannot be prepared raises "the script function cannot be called"; no context at all "out of memory".
 //   An exception in a nested call is caught by the caller only, and its frame is cleaned up once: Zodiac's AngelScript patch
 //   (cmake/patches/angelscript-nested-exception.patch) makes FindExceptionTryCatch stop at the nested call's marker; before
-//   it, a try block in the caller made AngelScript clean the nested call's frame up twice (heap corruption).
+//   it, a try block in the caller made AngelScript clean the nested call's frame up twice (heap corruption). So
+//   asIScriptContext::WillExceptionBeCaught reports false for an exception in a nested call that only the outer caller will
+//   catch (Zodiac never asks it; an exception callback or a debugger built on it must expect that).
 // - install_context_pool(engine) gives the engine a context pool through SetContextCallbacks, so RequestContext (ScriptCalls
 //   without a nestable active context, AngelScript's own calls of script constructors, destructors and opAssign, dictionary
 //   sort from C++) reuses a context instead of creating and destroying one per call. Per engine (engine user data), at most
@@ -23,6 +25,9 @@
 //   reference CreateContext adds, and takes it again around each release), so ShutDownAndRelease destroys the engine, whose user
 //   data cleanup then releases the idle contexts. ShutDownAndRelease clears the callbacks first: a pooled context still in use
 //   then must not be given back afterwards (nothing does: shutdown runs with no script call active).
+//   Pairing rule: a context from RequestContext goes back through ReturnContext, never Release: with the pool's reference trick,
+//   a Release of one releases the engine one time too many and destroys it early. Every caller pairs them (ScriptCalls, and
+//   AngelScript's own as_module.cpp, as_scriptobject.cpp and as_scriptengine.cpp); the plugin ABI hands out no engine.
 // - context_pool_created(engine) counts the contexts the pool has made (for tests); 0 without a pool.
 #pragma once
 #include <angelscript.h>

@@ -8,6 +8,9 @@ block and made Execute clean the nested call's frame up at once with CleanStack(
 catch; PopState's Unprepare then cleaned the same frame up again, destroying its live objects (heap strings, handles) twice.
 FindExceptionTryCatch now stops at a nested call's marker, as CleanStack does: the nested call ends with the exception and
 is cleaned up once, and its native caller passes the exception on to the outer call, whose try block catches it.
+A side effect: WillExceptionBeCaught (which reads m_exceptionWillBeCaught, set by FindExceptionTryCatch) now reports false for
+an exception in a nested call that only the outer caller's try block will catch, since it is seen as uncaught at the time it is
+raised. Zodiac never calls it; a debugger or exception callback built on it must expect this.
 AngelScript's SVN trunk and the 2.40.0 work in progress (2026/12/07) have no fix for this.
 
 diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp

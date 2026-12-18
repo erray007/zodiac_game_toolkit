@@ -649,8 +649,8 @@ void dictionary::sort_keys(bool nested = false)
 
 Puts the keys in order by their text. Keys that are in order already stay as they are, at the cost of one pass over them.
 
-- Parameters: `nested`, true to sort every dictionary reachable through the values too: those held by handle or by value, and those inside `array<dictionary@>` and `array<dictionary>` values, each one once, so a dictionary that holds itself is fine.
-- Errors: `out of memory`.
+- Parameters: `nested`, true to sort every dictionary reachable through the values too: those held by handle or by value, and those inside `array<dictionary@>` and `array<dictionary>` values, each one once, so a dictionary that holds itself is fine. A dictionary reached only through a `const` handle (`const dictionary@`, a `const` handle to an array, `array<const dictionary@>`) is left as it is.
+- Errors: `out of memory`. With `nested`, the dictionaries sorted before memory ran out stay sorted.
 
 ```angelscript
 void main()

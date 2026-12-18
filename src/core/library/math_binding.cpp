@@ -2,7 +2,8 @@
 // that can fail raise their script exception themselves, so none needs the guarded<> wrapper.
 // floor, ceil, trunc and round are computed inline (truncation through int64 below 2^52, where every double with a
 // fraction lies), so they cost no call into the C library on targets without SSE4.1 rounding; sqrt is one instruction; the
-// others are the C library's own functions, registered by address.
+// others are the C library's own functions, registered by address (no wrapper of Zodiac's; with the UCRT DLL a call still goes
+// through the import's thunk).
 #include <core/library/library.hpp>
 #include <core/library/round.hpp>
 #include <core/types/script_guard.hpp>
@@ -101,7 +102,8 @@ return std::sqrt(x);
 return std::sqrt(x);
 #endif
 }
-// The C library's own double functions, registered by address so a call goes straight to them.
+// The C library's own double functions, registered by address, so no wrapper of Zodiac's lies between the script and them (with
+// the UCRT DLL on Windows, the call still passes the import's thunk).
 using unary=double(*)(double);
 using binary=double(*)(double,double);
 

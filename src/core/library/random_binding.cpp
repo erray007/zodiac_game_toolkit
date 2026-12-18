@@ -34,7 +34,9 @@ return thread_generator().coin();
 }
 
 // The script's random_generator: a reference type (so random_choice can take it &inout) with value semantics. The
-// generator is the first member, and the count only ever changes on the script's thread.
+// generator is the first member. The count is atomic (asAtomicInc, as Dictionary and ScriptArray count): a generator belongs to
+// one thread, but threads that only read one shared dictionary holding a handle to it add and drop references concurrently.
+// It changes on handle copies only, never on a draw.
 struct ScriptGenerator {
 Xoshiro256 generator;
 int references=1;
@@ -68,11 +70,11 @@ return object;
 }
 void generator_add_ref(ScriptGenerator& object) noexcept
 {
-++object.references;
+asAtomicInc(object.references);
 }
 void generator_release(ScriptGenerator& object) noexcept
 {
-if(--object.references==0)delete &object;
+if(asAtomicDec(object.references)==0)delete &object;
 }
 ScriptGenerator& generator_assign(ScriptGenerator& object,const ScriptGenerator& other) noexcept
 {

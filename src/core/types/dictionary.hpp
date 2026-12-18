@@ -29,7 +29,9 @@
 // - Sorting (keys compare by their bytes as unsigned values, which is string's opCmp and array<string>'s sort() order):
 //   void sort_keys(bool nested = false) puts the keys in that order and does nothing, allocating nothing, when they are in it
 //   already; with nested, every dictionary reachable through the values, and through the elements of array<dictionary@> and
-//   array<dictionary> values, is sorted too, each dictionary and array visited once, so cycles end. void sort(dictionary_less@
+//   array<dictionary> values, is sorted too, each dictionary and array visited once, so cycles end; never through a const handle
+//   (a value stored as const dictionary@, a const handle to an array, an array<const dictionary@>), whose object a script
+//   promised not to change through it. void sort(dictionary_less@
 //   less) is a stable bottom-up merge sort by bool less(a_key, a, b_key, b) (funcdef dictionary_less): every loop is bounded by
 //   indices only, so no answer of less (inconsistent, random, stateful) can read or write out of range, and two runs already in
 //   order are joined after one call, so a sorted dictionary costs length()-1 calls. less runs through ScriptCalls
@@ -236,7 +238,8 @@ int index_of(const String& key) const noexcept;
 // The key at index, or nullptr when index is outside [0, length()-1].
 const String* key_at(int index) const noexcept;
 // The neighbours, rename, sorting, type_of and clone of the contract. key_after, key_before, rename and set_sorted throw
-// std::bad_alloc (and then change nothing); sort_keys throws std::bad_alloc only when it has to sort (then nothing changed);
+// std::bad_alloc (and then change nothing); sort_keys throws std::bad_alloc only when it has to sort: without nested nothing
+// changed then, with nested the dictionaries sorted before the failure stay sorted and the others are as they were;
 // sort and clone raise their failures as script exceptions (clone then returns nullptr, otherwise a dictionary with one
 // reference for the caller).
 bool key_after(const String& key,String& next) const;

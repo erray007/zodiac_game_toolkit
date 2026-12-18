@@ -12,6 +12,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <locale.h>
 #include <stdlib.h>
@@ -36,12 +37,15 @@ if(read.ec==std::errc::result_out_of_range)return HUGE_VAL;
 return value;
 #else
 (void)last;
+// Without the "C" locale (the C library could not make it: memory ran out at the first call), strtod in the current locale reads
+// the same number, since the text has no decimal point (only digits, 'e' and a sign), the one thing a locale changes; the
+// AngelScript literal patch guards its handle the same way.
 #if defined(_WIN32)
 static const _locale_t c_locale=_create_locale(LC_ALL,"C");
-return _strtod_l(first,nullptr,c_locale);
+return c_locale?_strtod_l(first,nullptr,c_locale):std::strtod(first,nullptr);
 #else
 static const locale_t c_locale=newlocale(LC_ALL_MASK,"C",static_cast<locale_t>(0));
-return strtod_l(first,nullptr,c_locale);
+return c_locale?strtod_l(first,nullptr,c_locale):std::strtod(first,nullptr);
 #endif
 #endif
 }

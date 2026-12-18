@@ -126,6 +126,22 @@ CHECK(run_rounds(fixture,"fail=true;"+rounds("dictionary d={{text(\"b\"),1},{tex
 ==caught(thrown));
 }
 
+// The patch stops the search for a catching try block at the nested call's marker frame, after the frames above it: a try block
+// inside the callback (here around a helper that throws holding heap strings and a tracked object) still catches, the sort
+// finishes in order, and the caller's own try block never fires.
+TEST_CASE("a try block inside a nested callback still catches its own exception, and the caller's does not fire")
+{
+ScriptFixture fixture;
+const std::string inner_try="string caught_inside=\"\";bool ordered(const string&in x,const string&in y){string mine=x+y;Tracked t;"
+"try{throw_if_failing();}catch{caught_inside=exception_info();}return x<y;}\n";
+CHECK(run_rounds(fixture,"fail=true;"+rounds("caught_inside=\"\";array<string> a={text(\"d\"),text(\"a\"),text(\"c\"),text(\"b\")};a.sort(ordered);"
+"if(caught_inside!=thrown)r+=\"not caught inside \";if(a[0]!=text(\"a\")||a[3]!=text(\"d\"))r+=\"unsorted \";"),inner_try)
+==[]{std::string all;for(int round=0;round<20;++round)all+="not thrown;";return all+"|live=0";}());
+CHECK(run_rounds(fixture,"fail=true;"+rounds("caught_inside=\"\";dictionary d={{text(\"b\"),1},{text(\"a\"),2},{text(\"c\"),3}};"
+"d.sort(function(ak,a,bk,b){return ordered(ak,bk);});if(caught_inside!=thrown)r+=\"not caught inside \";if(d.key_at(0)!=text(\"a\"))r+=\"unsorted \";"),inner_try)
+==[]{std::string all;for(int round=0;round<20;++round)all+="not thrown;";return all+"|live=0";}());
+}
+
 namespace {
 // The array and comparison of a second engine, sorted by a native function of the first: ScriptCalls then runs the comparison
 // on a pooled context of the second engine, since the active context belongs to the first.

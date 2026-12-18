@@ -1877,7 +1877,9 @@ void Dictionary::sort_keys(bool nested)
 sort_own_keys();
 if(!nested)return;
 // Every dictionary reachable through the values, and every array of dictionaries, each once (this one is marked first, so a cycle
-// back to it ends). Sorting runs no script code, so nothing changes while the walk goes on.
+// back to it ends). Sorting runs no script code, so nothing changes while the walk goes on. A const handle (a value stored as
+// const dictionary@ or as a const handle to an array, or an array of const dictionary@) promises its object is not changed
+// through it, so the walk does not go through one.
 AddressMap seen;
 seen.add(this);
 std::vector<Dictionary*> pending;
@@ -1886,14 +1888,14 @@ const auto reach=[&](const Dictionary& from){
 for(std::uint32_t index=from.first_;index!=no_entry;index=from.entry(index).next){
 const DictionaryValue& value=from.entry(index).value;
 void* object=value.object();
-if(!object)continue;
+if(!object||(value.type_id()&asTYPEID_HANDLETOCONST))continue;
 const asITypeInfo* type=value.object_type();
 if(type==cache.dictionary_type){
 if(seen.add(object))pending.push_back(static_cast<Dictionary*>(object));
 continue;
 }
 ArrayTag tag;
-if(!is_array_type(type)||!array_tag_of(cache,type->GetSubTypeId(),tag))continue;
+if(!is_array_type(type)||(type->GetSubTypeId()&asTYPEID_HANDLETOCONST)||!array_tag_of(cache,type->GetSubTypeId(),tag))continue;
 if(tag!=ArrayTag::dictionary_handle&&tag!=ArrayTag::dictionary_object)continue;
 if(!seen.add(object))continue;
 const auto* items=static_cast<const ScriptArray*>(object);

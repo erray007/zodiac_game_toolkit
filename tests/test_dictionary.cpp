@@ -1127,6 +1127,13 @@ CHECK(value_of(fixture,build+
 CHECK(value_of(fixture,build+
 "root.sort_keys();return show(root)+\"|\"+show(child)+\"|\"+show(list[0])+\"|\"+show(vals[0]);")
 =="a,byvalue,child,list,vals,z|y,b,parent,self|q,c,holder|n,m");
+// nested never goes through a const handle: a const dictionary@ value, an array<const dictionary@>, a const handle to an array.
+CHECK(value_of(fixture,
+"dictionary root={{\"z\",1},{\"a\",2}};dictionary@ inner=dictionary();inner.set(\"y\",1);inner.set(\"x\",2);const dictionary@ ci=inner;root.set(\"ci\",@ci);\n"
+"dictionary@ listed=dictionary();listed.set(\"q\",1);listed.set(\"p\",2);array<const dictionary@> cl={listed};root.set(\"cl\",@cl);\n"
+"dictionary@ held=dictionary();held.set(\"w\",1);held.set(\"v\",2);array<dictionary@> hl={held};const array<dictionary@>@ chl=hl;root.set(\"chl\",@chl);\n"
+"root.sort_keys(true);return show(root)+\"|\"+show(inner)+\"|\"+show(listed)+\"|\"+show(held);")
+=="a,chl,ci,cl,z|y,x|q,p|w,v");
 }
 
 TEST_CASE("sort_keys and a sort that keeps the order change nothing, not even the generation, when the keys are sorted")
