@@ -102,7 +102,7 @@ jobs:
               git fetch -q origin "$ref" || true
               git worktree add "src-$label" "$ref"
               powershell -NoProfile -Command "New-Item -ItemType Junction -Path 'src-$label/.tools' -Target (Resolve-Path .tools) | Out-Null"
-              (cd "src-$label" && ../.tools/cmake/bin/cmake --preset windows-release -B "../build/$label" "-DFETCHCONTENT_BASE_DIR=$PWD/../build/$label/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" > /dev/null)
+              (cd "src-$label" && ../.tools/cmake/bin/cmake --preset windows-release -B "../build/$label" "-DFETCHCONTENT_BASE_DIR=$PWD/../build/$label/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src" > /dev/null)
               .tools/cmake/bin/cmake --build "build/$label" --target bench_types
               cp "build/$label/tests/bench/bench_types.exe" "build/$label/tests/bench/bench_types.exe.map" "builds/$label/"
             else

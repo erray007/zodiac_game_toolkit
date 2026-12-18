@@ -190,8 +190,9 @@ class CheckBenchTests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn("line 1", err)
 
-    def run_files(self, texts, expected, baselines=None):
-        """Runs check_bench on several results files (and baseline files); each text gets MACHINE appended."""
+    def run_files(self, texts, expected, baselines=None, extra=()):
+        """Runs check_bench on several results files (and baseline files); each text gets MACHINE appended; extra are further
+        arguments (after the tests' own --limits, so a --limits there wins)."""
         paths = []
         for index, text in enumerate(texts):
             path = Path(self._tmp.name) / f"run{index}.json"
@@ -212,6 +213,7 @@ class CheckBenchTests(unittest.TestCase):
             limits = Path(self._tmp.name) / "test-limits.json"
             limits.write_text(json.dumps({"default": 1.04, "geomean": 1.01, "ops": {}}), encoding="utf-8")
             argv += ["--limits", str(limits)]
+        argv += list(extra)
         out = io.StringIO()
         err = io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -378,6 +380,25 @@ class CheckBenchTests(unittest.TestCase):
         code, _, err = self.run_files(slow, ["a"], same)
         self.assertEqual(code, 1)
         self.assertNotIn("REPORT-ONLY", err)
+        # The same mode with another window (a changed --window-ms default) is no like-for-like measurement either.
+        wider = [line("a", 0.5, new_ns=10.0).replace('"window_ms": 1.0', '"window_ms": 4.0') + "\n"] * 3
+        code, out, err = self.run_files(slow, ["a"], wider)
+        self.assertEqual(code, 0, err)
+        self.assertIn("REGRESSION GATE REPORT-ONLY: main's bench calibrated to windows of ['4.0'] ms, head to ['1.0'] ms", out)
+
+    def test_a_limit_for_an_operation_the_bench_does_not_list_is_warned_about(self):
+        limits = Path(self._tmp.name) / "limits.json"
+        limits.write_text(json.dumps({"default": 1.1, "geomean": 1.02, "ops": {"a": {"limit": 1.2, "minimum": 1.15}, "renamed": {"limit": 1.3}}}), encoding="utf-8")
+        heads = [line("a", 0.5, new_ns=10.0) + "\n"] * 3
+        code, out, err = self.run_files(heads, ["a"], heads, extra=["--limits", str(limits)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("warning: the regression limits (limits.json) name operation(s) the bench does not list: renamed", out)
+        self.assertIn("renamed", err)
+        # Every limit names a listed operation: no warning.
+        limits.write_text(json.dumps({"default": 1.1, "geomean": 1.02, "ops": {"a": {"limit": 1.2}}}), encoding="utf-8")
+        code, out, _ = self.run_files(heads, ["a"], heads, extra=["--limits", str(limits)])
+        self.assertEqual(code, 0)
+        self.assertNotIn("does not list", out)
 
     def test_a_zero_baseline_names_the_op(self):
         heads = [line("a", 0.5) + "\n" + line("b", 0.5) + "\n"] * 3

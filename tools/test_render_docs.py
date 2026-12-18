@@ -41,6 +41,15 @@ class RenderTest(unittest.TestCase):
         self.assertIn('<a href="https://e.com/a.md">[pack] key</a>', page)
         self.assertNotIn("<script", page)
 
+    def test_a_longer_closing_fence_ends_the_block_as_the_checker_ends_it(self):
+        # CommonMark: a run of at least as many backticks closes the block; the checker accepts it, so the renderer must too.
+        page = render_docs.render_page("t.md", "# T\n\n```angelscript\nint a = 1;\n``\n````\n\nafter\n")
+        self.assertIn('<pre><code class="language-angelscript">int a = 1;\n``\n</code></pre>', page)
+        self.assertIn("<p>after</p>", page)
+        # A run that is followed by text does not close it.
+        page = render_docs.render_page("t.md", "# T\n\n```angelscript\n```x\n```\n")
+        self.assertIn('<pre><code class="language-angelscript">```x\n</code></pre>', page)
+
     def test_index_title(self):
         self.assertIn("<title>Zodiac reference</title>", render_docs.render_page("index.md", "# Zodiac reference\n"))
 

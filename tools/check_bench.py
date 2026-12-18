@@ -266,11 +266,30 @@ def calibration_mode(text: str):
     return modes.pop() if len(modes) == 1 else "mixed"
 
 
+def calibration_window(text: str):
+    """The "window_ms" field of a results text's operation lines (the time window each side is calibrated to), None when they have
+    none (count calibration, or a bench that predates the field), or "mixed" when its lines disagree."""
+    windows = set()
+    for raw in text.splitlines():
+        if not raw.strip():
+            continue
+        try:
+            record = json.loads(raw, parse_constant=_reject_constant)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and "op" in record:
+            windows.add(record.get("window_ms"))
+    if windows == {None} or not windows:
+        return None
+    return windows.pop() if len(windows) == 1 else "mixed"
+
+
 DEFAULT_LIMITS = Path(__file__).resolve().parent / "bench_regression_limits.json"
 
 
 def read_limits(path: Path) -> dict:
-    """{"default": d, "geomean": g, "ops": {op: limit}} from the limits file; raises BenchFormatError."""
+    """{"default": d, "geomean": g, "ops": {op: limit}} from the limits file; raises BenchFormatError. Only each op's "limit" is
+    read: its other fields ("minimum" and the samples behind it) document how the limit was chosen."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_constant)
     except (OSError, UnicodeDecodeError, ValueError) as error:
@@ -436,15 +455,36 @@ def _check(argv) -> int:
         except BenchFormatError as error:
             print(f"check_bench: {error}", file=sys.stderr)
             return 2
+        # A limit for an operation the bench no longer lists (renamed or removed) binds nothing: its new name falls back to the
+        # default limit. A warning, not a failure, so a rename shows in the log.
+        listed = {op for op, *_ in runs[0]}
+        stale = sorted(op for op in limits["ops"] if op not in listed)
+        if stale:
+            warning = f"the regression limits ({args.limits.name}) name operation(s) the bench does not list: {', '.join(stale)}"
+            print(f"check_bench: warning: {warning}", flush=True)
+            print(f"check_bench: warning: {warning}", file=sys.stderr)
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(f"::warning title=Stale regression limits::{warning}", flush=True)
         # Both sides must be calibrated alike, or head/main measures the calibration: a bench before Task 5b fix round 4 timed both sides
         # over one shared window, which reads a fast operation paired with a slow add-on several times slower than per-side windows.
         head_mode = calibration_mode(texts[args.results[0]])
         base_modes = {calibration_mode(texts[path]) for path in args.baseline}
-        report_only = base_modes != {head_mode} or head_mode is None
+        # The window too: a change of bench_types' default --window-ms (or of what "time" means with it) measures the two sides
+        # unlike, with the same mode on both.
+        head_windows = {calibration_window(texts[path]) for path in args.results}
+        base_windows = {calibration_window(texts[path]) for path in args.baseline}
+        modes_differ = base_modes != {head_mode} or head_mode is None
+        windows_differ = not modes_differ and (head_windows != base_windows or len(head_windows) != 1 or "mixed" in head_windows)
+        report_only = modes_differ or windows_differ
         print("", flush=True)
         print(f"Against main (Zodiac's ns, head's best over main's median per op, best over best in the geometric mean; per-op limits from {args.limits.name}, default {limits['default']}, geometric mean {limits['geomean']}):", flush=True)
         if report_only:
-            reason = "main's bench records no calibration (it predates per-side calibration)" if base_modes == {None} else f"main's bench calibrated {sorted(str(m) for m in base_modes)}, head {head_mode}"
+            if windows_differ:
+                reason = f"main's bench calibrated to windows of {sorted(str(w) for w in base_windows)} ms, head to {sorted(str(w) for w in head_windows)} ms"
+            elif base_modes == {None}:
+                reason = "main's bench records no calibration (it predates per-side calibration)"
+            else:
+                reason = f"main's bench calibrated {sorted(str(m) for m in base_modes)}, head {head_mode}"
             warning = f"REGRESSION GATE REPORT-ONLY: {reason}; the two sides are not measured alike, so head/main is not gated"
             print(f"check_bench: {warning}", flush=True)
             print(f"check_bench: {warning}", file=sys.stderr)

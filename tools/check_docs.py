@@ -113,7 +113,8 @@ class Page:
                 self.headings.append((len(heading.group(1)), text_of, anchor, number))
             elif "<" in stripped:
                 self.problems.append((number, 'GitHub reads "<" outside a code span as HTML; put the text in a code span'))
-            elif "*" in LINK.sub("", stripped):
+            # A link's text is prose too (only its target is left out): a "*" there would be emphasis on GitHub.
+            elif "*" in LINK.sub(lambda link: link.group(1), stripped):
                 self.problems.append((number, 'GitHub reads "*" outside a code span as emphasis; put the text in a code span'))
             for link in LINK.finditer(stripped):
                 if link.group(0).startswith("!"):

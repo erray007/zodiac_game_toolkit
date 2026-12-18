@@ -98,7 +98,7 @@ jobs:
           New-Item -ItemType Junction -Path again-src/.tools -Target (Resolve-Path .tools) | Out-Null
           $deps = "$PWD/.deps/windows-release"
           Push-Location again-src
-          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/again "-DFETCHCONTENT_BASE_DIR=$PWD/../build/again/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DZODIAC_BENCH_PAD=$env:MAIN_BENCH_PAD" "-DZODIAC_BENCH_CORE_PAD=$env:MAIN_CORE_PAD"
+          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/again "-DFETCHCONTENT_BASE_DIR=$PWD/../build/again/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src" "-DZODIAC_BENCH_PAD=$env:MAIN_BENCH_PAD" "-DZODIAC_BENCH_CORE_PAD=$env:MAIN_CORE_PAD"
           if ($LASTEXITCODE -ne 0) { throw "configure failed" }
           Pop-Location
           .tools/cmake/bin/cmake --build build/again --target bench_types

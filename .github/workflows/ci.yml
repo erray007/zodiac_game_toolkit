@@ -7,9 +7,17 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch cancels the run in progress; main and tags always finish (main's runs fill the bench cache, a
+# tag's run publishes the release).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+# Every job has a timeout of about twice its time with cold caches (the default is 6 hours; an apt mirror once hung for 1 h 40 min).
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -58,7 +66,7 @@ jobs:
           & build/windows-debug/tests/test_script_literals.exe "--test-case=the literal scanner reports how it reads literals"
           if ($LASTEXITCODE -ne 0) { throw "test_script_literals failed with exit code $LASTEXITCODE" }
           $deps = "$PWD/.deps/windows-debug"
-          .tools/cmake/bin/cmake --preset windows-debug -B build/literal-fallback -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src"
+          .tools/cmake/bin/cmake --preset windows-debug -B build/literal-fallback -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
           if ($LASTEXITCODE -ne 0) { throw "configure failed with exit code $LASTEXITCODE" }
           .tools/cmake/bin/cmake --build build/literal-fallback --target test_script_literals
           if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
@@ -170,7 +178,7 @@ jobs:
           New-Item -ItemType Junction -Path main-src/.tools -Target (Resolve-Path .tools) | Out-Null
           $deps = "$PWD/.deps/windows-release"
           Push-Location main-src
-          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/main "-DFETCHCONTENT_BASE_DIR=$PWD/../build/main/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src"
+          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/main "-DFETCHCONTENT_BASE_DIR=$PWD/../build/main/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
           if ($LASTEXITCODE -ne 0) { throw "configure failed" }
           Pop-Location
           .tools/cmake/bin/cmake --build build/main --target bench_types
@@ -252,6 +260,7 @@ jobs:
 
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -304,18 +313,19 @@ jobs:
           build/linux-debug/tests/test_script_literals "--test-case=the literal scanner reports how it reads literals"
           sudo locale-gen de_DE.UTF-8
           deps="$PWD/.deps/linux-debug"
-          .tools/cmake/bin/cmake --preset linux-debug -B build/literal-fallback -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src"
+          .tools/cmake/bin/cmake --preset linux-debug -B build/literal-fallback -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
           .tools/cmake/bin/cmake --build build/literal-fallback --target test_script_literals
           build/literal-fallback/tests/test_script_literals
-      # The pack nonce rule end to end (test_pack's stress test of every (file key, nonce) pair sealed) needs the seal log of a
-      # ZODIAC_TEST_HOOKS tree: test_pack alone, built in one that reuses the sources the first step fetched and patched. The
-      # test prints a line, so a renamed test that matches nothing cannot pass. Pack writing is the same code on both systems,
-      # so this runs here only.
+      # The hook-only tests, in a ZODIAC_TEST_HOOKS tree that reuses the sources the first step fetched and patched: test_pack's
+      # stress test of every (file key, nonce) pair sealed (the pack nonce rule end to end, from the seal log), test_pack_mount's
+      # one-moment lookup tests and test_elevation's hook paths; zodiac_core_release is built for the check that the hooks are
+      # there. Each test prints a line, so a renamed test that matches nothing cannot pass. Pack writing is the same code on both
+      # systems, so this runs here only.
       - name: Test the pack nonce rule and the elevation paths with the test hooks
         run: |
           set -o pipefail
           deps="$PWD/.deps/linux-debug"
-          .tools/cmake/bin/cmake --preset linux-debug -B build/hooks -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src"
+          .tools/cmake/bin/cmake --preset linux-debug -B build/hooks -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
           .tools/cmake/bin/cmake --build build/hooks --target test_pack test_pack_mount test_elevation zodiac_core_release
           build/hooks/tests/test_pack "--test-case=no file key and nonce pair is ever sealed twice" | tee pack-hooks.txt
           grep -q "pack seal log checked" pack-hooks.txt || { echo "::error::the pack nonce test did not run"; exit 1; }
@@ -328,24 +338,29 @@ jobs:
           # restart_as_admin's guard, started, declined and failed paths, which an elevated runner never takes (test_hook_elevation).
           build/hooks/tests/test_elevation "--test-case=*through the elevation hook*" -s | tee elevation-hooks.txt
           grep -q "elevation hook paths checked" elevation-hooks.txt || { echo "::error::the elevation hook tests did not run"; exit 1; }
-      # Task 16: the script callback tests under AddressSanitizer and LeakSanitizer (a tree of their own reusing the patched sources), so a
-      # frame cleaned up twice (cmake/patches/angelscript-nested-exception.patch), a context the pool leaks or a freed object read again
-      # fails here even where it would not crash: test_nested_exceptions (every nested-call path), and test_array and test_dictionary,
-      # whose callbacks run nested. Zodiac's block caches step aside under the sanitizer (core/types/heap.hpp).
-      - name: Test script callbacks under AddressSanitizer
+          # The hooks are in this tree's cores and test, so test_no_test_hooks is seen to find them.
+          nm=$(sed -n 's/^CMAKE_NM:[A-Z]*=//p' build/hooks/CMakeCache.txt)
+          .tools/cmake/bin/cmake "-DNM=$nm" -DHOOKS=ON -DPRIVATE_HEAP=OFF "-DARCHIVES=build/hooks/src/core/libzodiac_core.a|build/hooks/src/core/libzodiac_core_release.a" -DBINARIES=build/hooks/tests/test_elevation -P tests/check_no_test_hooks.cmake
+      # Under AddressSanitizer and LeakSanitizer (a tree of its own reusing the patched sources), so a double free, a leak or a freed
+      # object read again fails here even where it would not crash:
+      # - Task 16, the script callbacks: test_nested_exceptions (every nested-call path; a frame cleaned up twice before
+      #   cmake/patches/angelscript-nested-exception.patch, a context the pool leaks), and test_array and test_dictionary, whose
+      #   callbacks run nested.
+      # - The packs, the VFS and elevation, the branch's most concurrent code: test_pack, test_pack_mount, test_vfs, test_files and
+      #   test_elevation (the hook-only cases skip themselves in this tree, which has no hooks).
+      # Zodiac's block caches step aside under the sanitizer (core/types/heap.hpp).
+      - name: Test script callbacks, packs and the VFS under AddressSanitizer
         env:
           ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:detect_stack_use_after_return=0
         run: |
           deps="$PWD/.deps/linux-debug"
           lld=$(command -v ld.lld-18)
-          .tools/cmake/bin/cmake --preset linux-debug -B build/asan "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src"
-          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_array test_dictionary
-          build/asan/tests/test_nested_exceptions
-          build/asan/tests/test_array
-          build/asan/tests/test_dictionary
-          # The hooks are in this tree's cores and test, so test_no_test_hooks is seen to find them.
-          nm=$(sed -n 's/^CMAKE_NM:[A-Z]*=//p' build/hooks/CMakeCache.txt)
-          .tools/cmake/bin/cmake "-DNM=$nm" -DHOOKS=ON -DPRIVATE_HEAP=OFF "-DARCHIVES=build/hooks/src/core/libzodiac_core.a|build/hooks/src/core/libzodiac_core_release.a" -DBINARIES=build/hooks/tests/test_elevation -P tests/check_no_test_hooks.cmake
+          .tools/cmake/bin/cmake --preset linux-debug -B build/asan "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation
+          for test in test_nested_exceptions test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation; do
+            echo "== $test"
+            build/asan/tests/$test || { echo "::error::$test failed under AddressSanitizer"; exit 1; }
+          done
       # The benchmark of spec 8.4 on an optimized build, as in the windows job, with only its speed gate report-only: GitHub's
       # Linux runners vary from job to job, and one noisy runner failed operations no commit had touched, so the windows job
       # is the speed gate. Everything else still fails the job: bench_types exiting nonzero (a snippet that does not build or
@@ -446,6 +461,7 @@ jobs:
   kit-windows:
     needs: windows
     runs-on: windows-latest
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -549,6 +565,7 @@ jobs:
   kit-clean-machine:
     needs: kit-windows
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
@@ -762,6 +779,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [kit-clean-machine, linux]
     runs-on: windows-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     defaults:

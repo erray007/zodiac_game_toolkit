@@ -69,6 +69,10 @@ class DocsTest(unittest.TestCase):
             (5, 'GitHub reads "*" outside a code span as emphasis; put the text in a code span'),
         ])
 
+    def test_a_star_in_a_link_s_text_is_emphasis_too_but_not_in_its_target(self):
+        parsed = check_docs.Page("p.md", "# T\n[a *b* c](x.md)\n[`*ok*`](x.md) and [ok](https://e.com/a*b)\n")
+        self.assertEqual(parsed.problems, [(2, 'GitHub reads "*" outside a code span as emphasis; put the text in a code span')])
+
     def test_repeated_slugs_get_suffixes_in_page_order(self):
         parsed = check_docs.Page("p.md", "# T\n## a.b\n## ab\n## a-1\n## ab\n")
         self.assertEqual([anchor for _, _, anchor, _ in parsed.headings], ["t", "ab", "ab-1", "a-1", "ab-2"])

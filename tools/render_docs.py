@@ -108,8 +108,14 @@ def render_page(name: str, text: str) -> str:
         if fence:
             language = fence.group(2).split()[0]
             end = at + 1
-            while not (check_docs.FENCE.match(lines[end]) and lines[end].strip() == fence.group(1)):
+            # The block ends as check_docs.Page ends it: a run of at least as many backticks with nothing after it (CommonMark).
+            while end < len(lines):
+                closing = check_docs.FENCE.match(lines[end])
+                if closing and closing.group(1).startswith(fence.group(1)) and not closing.group(2).strip():
+                    break
                 end += 1
+            if end == len(lines):
+                raise RenderError(f"{name}:{number}: a fenced block is not closed")
             code = "\n".join(lines[at + 1:end]) + "\n"
             body.append(f'<pre><code class="language-{html.escape(language)}">{html.escape(code, quote=False)}</code></pre>\n')
             at = end + 1

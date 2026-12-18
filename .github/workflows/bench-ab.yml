@@ -91,7 +91,7 @@ jobs:
           New-Item -ItemType Junction -Path base-src/.tools -Target (Resolve-Path .tools) | Out-Null
           $deps = "$PWD/.deps/windows-release"
           Push-Location base-src
-          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/base "-DFETCHCONTENT_BASE_DIR=$PWD/../build/base/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src"
+          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/base "-DFETCHCONTENT_BASE_DIR=$PWD/../build/base/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
           if ($LASTEXITCODE -ne 0) { throw "configure failed" }
           Pop-Location
           .tools/cmake/bin/cmake --build build/base --target bench_types
@@ -168,7 +168,7 @@ jobs:
           ln -s "$PWD/.tools" base-src/.tools
           deps="$PWD/.deps/linux-release"
           root="$PWD"
-          (cd base-src && "$root/.tools/cmake/bin/cmake" --preset linux-release -B "$root/build/base" "-DFETCHCONTENT_BASE_DIR=$root/build/base/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src")
+          (cd base-src && "$root/.tools/cmake/bin/cmake" --preset linux-release -B "$root/build/base" "-DFETCHCONTENT_BASE_DIR=$root/build/base/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src")
           .tools/cmake/bin/cmake --build build/base --target bench_types
       - name: Show the CPU
         run: lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core|Socket)|MHz|cache'

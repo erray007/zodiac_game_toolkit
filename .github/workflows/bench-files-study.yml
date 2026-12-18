@@ -145,7 +145,7 @@ jobs:
           preset=linux-release
           if [ "$RUNNER_OS" = Windows ]; then preset=windows-release; fi
           deps="$root/.deps/$preset"
-          (cd base-src && "$root/.tools/cmake/bin/cmake" --preset "$preset" -B "$root/build/base" "-DFETCHCONTENT_BASE_DIR=$root/build/base/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src")
+          (cd base-src && "$root/.tools/cmake/bin/cmake" --preset "$preset" -B "$root/build/base" "-DFETCHCONTENT_BASE_DIR=$root/build/base/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src")
           .tools/cmake/bin/cmake --build build/base --target bench_files
           exe=build/base/tests/bench/bench_files
           if [ "$RUNNER_OS" = Windows ]; then exe="$exe.exe"; fi
