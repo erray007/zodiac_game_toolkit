@@ -1,5 +1,6 @@
 // The platform file layer under the VFS (platform/file.hpp): replace_file over an existing and an open target, long Windows paths
-// (\\?\), positional reads from several threads on one File, and the per-user data folder's fallbacks.
+// (\\?\), positional reads from several threads on one File, File::remove_name's identity check, and the per-user data folder's
+// fallbacks.
 #include <core/path_utf8.hpp>
 #include <core/vfs/folder_source.hpp>
 #include <platform/file.hpp>
@@ -136,6 +137,43 @@ CHECK(read_disk(to)=="new key");
 CHECK_FALSE(fs::exists(from));
 CHECK_FALSE(zodiac::platform::rename_no_replace(from,to,error));
 CHECK(zodiac::platform::error_kind(error)==zodiac::platform::ErrorKind::not_found);
+}
+
+TEST_CASE("remove_name removes a name only while it leads to the File's own file")
+{
+const TempDir temp;
+const fs::path name=temp.dir()/"pack.zpk.create.tmp";
+auto first=File::open(name,FileAccess::create_new);
+REQUIRE(first);
+REQUIRE(*first->lock_exclusive());
+// Its own name goes at once, while it is still open and locked; the file stays readable through the File.
+REQUIRE(first->write_at(0,std::as_bytes(std::span("first",5))));
+const auto removed=first->remove_name(name);
+REQUIRE(removed);
+CHECK(*removed);
+CHECK_FALSE(fs::exists(name));
+CHECK(read_all(*first)=="first");
+// The name now leads nowhere: false, and nothing is touched.
+const auto absent=first->remove_name(name);
+REQUIRE(absent);
+CHECK_FALSE(*absent);
+// Another file under the same name (another create's) is left as it is.
+auto second=File::open(name,FileAccess::create_new);
+REQUIRE(second);
+REQUIRE(second->write_at(0,std::as_bytes(std::span("second",6))));
+const auto other=first->remove_name(name);
+REQUIRE(other);
+CHECK_FALSE(*other);
+CHECK(read_disk(name)=="second");
+// A folder is never the File's file: it is left as it is.
+const auto folder=second->remove_name(temp.dir());
+REQUIRE(folder);
+CHECK_FALSE(*folder);
+CHECK(fs::is_directory(temp.dir()));
+const auto own=second->remove_name(name);
+REQUIRE(own);
+CHECK(*own);
+CHECK_FALSE(fs::exists(name));
 }
 
 TEST_CASE("create_secret makes a new file only its owner, SYSTEM and Administrators can open")
@@ -307,7 +345,9 @@ const ScopedEnv set(name,temp.dir());
 CHECK(zodiac::platform::user_data_folder()==temp.dir().lexically_normal());
 }
 #ifdef _WIN32
-// The roaming application data folder, from the shell, without the variable.
+// The roaming application data folder, from the shell, without the variable: the folder the system's own %APPDATA% names.
+std::wstring system_value;
+if(const wchar_t* value=_wgetenv(L"APPDATA"))system_value=value;
 for(const std::optional<fs::path>& value:{std::optional<fs::path>(),std::optional<fs::path>(fs::path(L"relative\\folder"))}){
 const ScopedEnv unset(name,value);
 const fs::path folder=zodiac::platform::user_data_folder();
@@ -315,6 +355,7 @@ REQUIRE_FALSE(folder.empty());
 CHECK(folder.is_absolute());
 std::error_code ec;
 CHECK(fs::is_directory(folder,ec));
+if(!system_value.empty()&&fs::path(system_value).is_absolute())CHECK(fs::equivalent(folder,fs::path(system_value),ec));
 }
 #else
 const ScopedEnv home("HOME",temp.dir());

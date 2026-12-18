@@ -1047,12 +1047,14 @@ if(*seed){
 // is allocated for the copy (a pack's file holds at most pack::kMaxPackWriteBytes).
 if((*seed)->size()>source.max_file_size())return failed(FileError::disk_full);
 // "a" opens its copy for appending too (a host file: O_APPEND, or the write-at-end offset), so its later writes go to the real
-// end, after whatever another writer appends to the new copy meanwhile. The copy itself is written from offset 0 of the new,
-// empty file, where an append and a positional write put the bytes alike.
-auto made=source.open_write(target.sub,mode==WriteMode::append?WriteMode::append:WriteMode::truncate);
+// end, after whatever another writer appends to the new copy meanwhile. The copy itself is appended too, so no positional write
+// ever reaches an append-mode target: into the new, empty file that puts the bytes where write_at would, and should another
+// writer make the file between the stat above and this open, its bytes are kept and the copy follows them on every system alike.
+const bool appending=mode==WriteMode::append;
+auto made=source.open_write(target.sub,appending?WriteMode::append:WriteMode::truncate);
 if(!made)return fail(made.error());
 writer=std::move(*made);
-if(auto copied=fill(**seed,*writer);!copied){
+if(auto copied=fill(**seed,*writer,appending);!copied){
 // The file was made here for this copy (the mount lacked it): a part of it is not left behind. A pack stores nothing
 // before commit, so there it is only the target that goes.
 writer.reset();
@@ -1168,7 +1170,7 @@ return std::shared_ptr<Reader>();
 }
 }
 
-std::expected<void,MoveError> Vfs::fill(Reader& in,WriteTarget& out)
+std::expected<void,MoveError> Vfs::fill(Reader& in,WriteTarget& out,bool append)
 {
 const std::uint64_t size=in.size();
 std::byte* const buffer=size?copy_buffer():nullptr;
@@ -1177,7 +1179,11 @@ const auto wanted=static_cast<std::size_t>(std::min<std::uint64_t>(copy_chunk,si
 const std::int64_t got=in.read_at(done,{buffer,wanted});
 if(got<0)return std::unexpected(MoveError{read_error(got),false});
 if(got==0)break;
-if(auto put=out.write_at(done,{buffer,static_cast<std::size_t>(got)});!put)return std::unexpected(MoveError{put.error(),true});
+const std::span<const std::byte> piece{buffer,static_cast<std::size_t>(got)};
+if(append){
+if(auto put=out.append(piece);!put)return std::unexpected(MoveError{put.error(),true});
+}
+else if(auto put=out.write_at(done,piece);!put)return std::unexpected(MoveError{put.error(),true});
 done+=static_cast<std::size_t>(got);
 }
 return {};

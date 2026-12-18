@@ -96,6 +96,53 @@ std::ifstream in(file,std::ios::binary);
 REQUIRE(in.good());
 return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
 }
+// A fresh, empty folder under the system temp folder, removed with what it holds on destruction.
+struct TempFolder{
+fs::path path;
+TempFolder():path(fs::temp_directory_path()/zodiac::path_from_utf8("zodiac files data "+std::to_string(reinterpret_cast<std::uintptr_t>(this))))
+{
+fs::remove_all(path);
+fs::create_directories(path);
+}
+~TempFolder()
+{
+std::error_code ignored;
+fs::remove_all(path,ignored);
+}
+TempFolder(const TempFolder&)=delete;
+TempFolder& operator=(const TempFolder&)=delete;
+};
+// Sets (or, with nullopt, removes) an environment variable for its scope, restoring the old value.
+class ScopedVariable{
+public:
+ScopedVariable(const char* name,const std::optional<fs::path>& value):name_(name)
+{
+#ifdef _WIN32
+// The wide value: the narrow one is in the ANSI code page, which cannot hold every folder name.
+const std::wstring wide(name_.begin(),name_.end());
+if(const wchar_t* old=_wgetenv(wide.c_str()))old_=fs::path(old);
+#else
+if(const char* old=std::getenv(name))old_=fs::path(old);
+#endif
+set(value);
+}
+~ScopedVariable(){set(old_);}
+ScopedVariable(const ScopedVariable&)=delete;
+ScopedVariable& operator=(const ScopedVariable&)=delete;
+private:
+void set(const std::optional<fs::path>& value)
+{
+#ifdef _WIN32
+const std::wstring wide(name_.begin(),name_.end());
+_wputenv_s(wide.c_str(),value?value->c_str():L"");
+#else
+if(value)setenv(name_.c_str(),value->c_str(),1);
+else unsetenv(name_.c_str());
+#endif
+}
+std::string name_;
+std::optional<fs::path> old_;
+};
 // size bytes that differ at every offset of a 64 KiB block and from block to block.
 std::string pattern(std::size_t size)
 {
@@ -404,36 +451,41 @@ CHECK(text_of(fixture,"return join(list_directories(\"\"), \"|\");")=="x");
 
 TEST_CASE("app_data_folder is the per-user data folder as a host path ending in /, which file helpers open with host paths on")
 {
+// The per-user folder is pointed at a temporary one, so the real profile is never written. Every variable is set before the
+// engine exists and restored after it is gone, so setenv never runs while a thread of it could read the environment.
+const TempFolder data;
+#ifdef _WIN32
+const ScopedVariable folder_variable("APPDATA",data.path);
+#else
+const ScopedVariable folder_variable("XDG_DATA_HOME",data.path);
+#endif
+{
 ScriptFixture fixture;
 fixture.vfs.set_host_paths(true);
 const fs::path folder=zodiac::platform::user_data_folder();
-REQUIRE_FALSE(folder.empty());
+REQUIRE(folder==data.path.lexically_normal());
 std::string expected=utf8(folder);
 #ifndef _WIN32
 expected.insert(0,"host:");
 #endif
 if(expected.back()!='/')expected.push_back('/');
 CHECK(text_of(fixture,"return app_data_folder()+\"|\"+last_file_error();")==expected+"|");
-// A file below it, named by the script's own concatenation, is the host file (the folder made first, as a fresh runner may lack it).
-fs::create_directories(folder);
-const fs::path probe=folder/zodiac::path_from_utf8("zodiac app data probe "+std::to_string(reinterpret_cast<std::uintptr_t>(&fixture))+".txt");
+// A file below it, named by the script's own concatenation, is the host file.
+const fs::path probe=folder/zodiac::path_from_utf8("zodiac app data probe \xC5\x9F.txt");
 const std::string name=utf8(probe.filename());
 REQUIRE(holds(fixture,"return write_file(app_data_folder()+\""+name+"\", \"probe\");"));
 CHECK(contents(probe)=="probe");
 CHECK(holds(fixture,"return delete_file(app_data_folder()+\""+name+"\");"));
 CHECK_FALSE(fs::exists(probe));
+}
 #ifndef _WIN32
 // No folder at all (neither variable usable): "" and the reason.
-const char* data=std::getenv("XDG_DATA_HOME");
-const std::optional<std::string> saved_data=data?std::optional<std::string>(data):std::nullopt;
-const char* home=std::getenv("HOME");
-const std::optional<std::string> saved_home=home?std::optional<std::string>(home):std::nullopt;
-unsetenv("XDG_DATA_HOME");
-unsetenv("HOME");
-const std::string none=text_of(fixture,"return \"[\"+app_data_folder()+\"]\"+last_file_error();");
-if(saved_data)setenv("XDG_DATA_HOME",saved_data->c_str(),1);
-if(saved_home)setenv("HOME",saved_home->c_str(),1);
-CHECK(none=="[]no per-user application data folder was found");
+{
+const ScopedVariable no_data("XDG_DATA_HOME",std::nullopt);
+const ScopedVariable no_home("HOME",std::nullopt);
+ScriptFixture fixture;
+CHECK(text_of(fixture,"return \"[\"+app_data_folder()+\"]\"+last_file_error();")=="[]no per-user application data folder was found");
+}
 #endif
 }
 

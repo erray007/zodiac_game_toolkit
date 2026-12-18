@@ -196,6 +196,21 @@ result=::flock(static_cast<int>(handle_),LOCK_UN);
 }while(result!=0&&errno==EINTR);
 }
 
+std::expected<bool,std::error_code> File::remove_name(const fs::path& path)
+{
+struct stat held;
+if(::fstat(static_cast<int>(handle_),&held)!=0)return std::unexpected(errno_code(errno));
+struct stat named;
+if(::lstat(path.c_str(),&named)!=0){
+if(errno==ENOENT||errno==ENOTDIR)return false;
+return std::unexpected(errno_code(errno));
+}
+if(named.st_dev!=held.st_dev||named.st_ino!=held.st_ino)return false;
+if(::unlink(path.c_str())==0)return true;
+if(errno==ENOENT)return false;
+return std::unexpected(errno_code(errno));
+}
+
 bool File::sync() noexcept
 {
 return ::fsync(static_cast<int>(handle_))==0;

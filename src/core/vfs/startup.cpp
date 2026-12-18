@@ -59,7 +59,7 @@ vfs.set_dev_mode(dev_mode);
 vfs.mount("/",std::make_shared<FolderSource>(root,false),true,nullptr);
 const std::filesystem::path data=platform::user_data_folder();
 std::string reason;
-if(data.empty())reason="no per-user data folder was found";
+if(data.empty())reason="no per-user application data folder was found";
 else if(!data_folder.empty()){
 if(!data_folder_path(data_folder))reason="the data folder \""+one_line(data_folder)+"\" cannot be used as a folder path";
 }

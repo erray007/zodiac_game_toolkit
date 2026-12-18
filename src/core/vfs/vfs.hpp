@@ -400,7 +400,9 @@ std::expected<std::shared_ptr<Reader>,Failure> older_reader(const Table& table,s
 // hide them); an older mount that fails to answer counts as providing it, so a marker is left rather than a file shown again.
 static bool older_provides(const Table& table,const VfsPath& p,const Mount* newer);
 // Writes every byte of in into out from offset 0 on, in 256 KiB pieces; MoveError::to false for a failed read, true for a write.
-static std::expected<void,MoveError> fill(Reader& in,WriteTarget& out);
+// append writes each piece with WriteTarget::append instead of write_at (for a target opened in append mode, whose positional
+// writes would differ by system: Linux's pwrite appends on an O_APPEND descriptor, Windows writes at the offset).
+static std::expected<void,MoveError> fill(Reader& in,WriteTarget& out,bool append=false);
 // from's side, found as open_read finds it (as remove does when removing: a read-only mount then fails with read_only_pack), and
 // to's side, found as open_write finds it. Both view p.
 std::expected<End,Failure> reading_end(const Table& table,std::string_view path,const VfsPath& p,bool removing) const;

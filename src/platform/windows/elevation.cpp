@@ -1,6 +1,6 @@
 // zodiac::platform::is_elevated, restart_elevated and the restart guard on Windows (contract in platform/elevation.hpp).
 // Every function used here is in advapi32, shell32 and kernel32, which every game imports already (the captured release link line,
-// SHGetFolderPathW, RtlGenRandom); user32 is only looked up when the process has loaded it.
+// SHGetKnownFolderIDList, RtlGenRandom); user32 is only looked up when the process has loaded it.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <platform/elevation.hpp>

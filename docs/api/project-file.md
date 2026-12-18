@@ -108,7 +108,7 @@ The game's name and its main script.
 
 - Type: string.
 - Default: the name of the project folder.
-- The game's name: the release is `<name>.exe`, its external pack `<name>.zpk`, and the player's data folder `data:/` is named after it. Use a name that can be a file name.
+- The game's name: the release is `<name>.exe`, its external pack `<name>.zpk`, and, unless [[game] data_folder](#game-data_folder) is set, the player's data folder `data:/` is named after it. Use a name that can be a file name.
 - Without [[game] data_folder](#game-data_folder), `data:/` is the folder of this name directly in the player's application data folder, so a name another program already uses there (`Code`, `Python`) would make the game read, write and delete that program's files: set `data_folder` to a folder of your own.
 - Errors: `zodiac.toml: error: [game] name must be a string`; at build time, `error: the game name "<name>" cannot be used as a file name; change [game] name in zodiac.toml`.
 

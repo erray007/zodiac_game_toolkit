@@ -887,7 +887,7 @@ string shared_pack = folder + "Erray Games/scores.zpk";
 string last_file_error()
 ```
 
-The text of the last failure of a file helper on this thread (see [Failures and their texts](#failures-and-their-texts)). Every helper that returns a bool, and the lists, set it on failure and clear it on success; `file_exists` and `directory_exists` never touch it.
+The text of the last failure of a file helper on this thread (see [Failures and their texts](#failures-and-their-texts)). Every helper that returns a bool, the lists and [`app_data_folder`](#app_data_folder) set it on failure and clear it on success; `file_exists` and `directory_exists` never touch it.
 
 - Returns: the text, or `""`.
 

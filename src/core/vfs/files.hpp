@@ -70,8 +70,8 @@
 //   "host:" prefix on POSIX (where a leading '/' alone names the game folder's root), so app_data_folder() + "Studio/x.zpk" opens
 //   there while [files] host_paths is on. "" with last_file_error `no per-user application data folder was found` when there is
 //   none; cleared otherwise.
-// - string last_file_error(): the calling thread's last helper failure (thread_local). The helpers that return bool, and the lists,
-//   set it on failure and clear it on success.
+// - string last_file_error(): the calling thread's last helper failure (thread_local). The helpers that return bool, the lists and
+//   app_data_folder set it on failure and clear it on success.
 // Each throws std::runtime_error naming the declaration when the engine refuses one.
 //
 // register_pack(engine, vfs) (src/core/pack/pack_binding.cpp; spec 8.3 of the library-and-packs design) comes after

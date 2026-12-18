@@ -13,6 +13,10 @@
 //   another program's pack made meanwhile is opened instead, once), and its folder is flushed (POSIX) so the new name is durable
 //   too. A crash during a create therefore leaves no pack at host, only the temporary file, which the next create removes when no
 //   one holds its lock (a create in progress elsewhere holds it: in_use). A failure before the rename removes the temporary file.
+//   Creates racing each other remove or rename the temporary name only while holding the lock of the file it names and having
+//   checked that it names that file, and a create goes on only once its own file is locked and still named: so (where the file
+//   system can lock) the pack's name only ever goes to a whole pack, and a create never succeeds with a file no name leads to; a
+//   create that loses such a race fails with in_use. An identity that cannot be read fails the open with the system's error.
 // - An existing pack is opened for reading and writing, or for reading only when the system refuses writing (access denied, or
 //   a read-only file system: read_only() is then true). With window the pack lies at window->offset for window->size bytes of
 //   the file (a pack inside an executable): it is read only, every offset in it is relative to window->offset, and nothing
@@ -274,10 +278,11 @@ static std::shared_ptr<PackStorage> share(std::unique_ptr<PackStorage> storage);
 PackError in_use_error() const;
 std::expected<void,PackError> lock_file(platform::File& file) const;
 // Whether file is still the file host_ names (links followed): a compact of another program may replace it between an open and
-// its lock. An identity that cannot be read counts as replaced.
-bool names_file(const platform::File& file) const;
-// Whether path names file (links followed); an identity that cannot be read counts as another file.
-static bool file_at(const platform::File& file,const std::filesystem::path& path);
+// its lock. See file_at.
+std::expected<bool,std::error_code> names_file(const platform::File& file) const;
+// Whether path names file (links followed): false when it names another file or nothing; the system's error when an identity
+// cannot be read (the caller reports that as the failure it is, never as "in use").
+static std::expected<bool,std::error_code> file_at(const platform::File& file,const std::filesystem::path& path);
 // Makes a new pack at host_ through "<file>.create.tmp", renamed into place only once complete (see open). True with the storage
 // made; false when another program made the pack meanwhile (the caller opens that one).
 std::expected<bool,PackError> create_file(const PackOptions& options,const KeySource& key);

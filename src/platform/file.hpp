@@ -13,7 +13,8 @@
 //   SetFileInformationByHandle(FileRenameInfoEx, REPLACE_IF_EXISTS|POSIX_SEMANTICS) on Windows, MoveFileExW(REPLACE_EXISTING|
 //   WRITE_THROUGH) where the file system lacks it). A link at from is moved itself, never what it leads to (the handle is opened
 //   with FILE_FLAG_OPEN_REPARSE_POINT on Windows, as POSIX rename does).
-// - user_data_folder: where per-user game data lives: %APPDATA%, else the roaming application data folder, on Windows;
+// - user_data_folder: where per-user game data lives: %APPDATA% when it is absolute (so it can be pointed elsewhere, as tests and
+//   portable setups do), else the shell's roaming application data folder (FOLDERID_RoamingAppData, at any length), on Windows;
 //   $XDG_DATA_HOME when it is absolute, else $HOME/.local/share when $HOME is absolute, elsewhere. Empty when there is none.
 //   Nothing is created.
 // Every function is thread-safe; a File object is used by one thread at a time except for read_at and size.
@@ -87,6 +88,14 @@ std::expected<FileIdentity,std::error_code> identity() const noexcept;
 std::expected<bool,std::error_code> lock_exclusive() noexcept;
 // Releases a lock lock_exclusive took (nothing when there is none), while the File stays open: flock(LOCK_UN), UnlockFileEx.
 void unlock() noexcept;
+// Removes the name path when it names this File's file, and only then: true when removed; false when path names nothing or
+// something else, which is left as it is; the system's error otherwise. path itself is compared, never a link's target. Windows
+// opens path with DELETE access, compares that handle's identity with this one's and deletes through that very handle
+// (FileDispositionInfoEx with POSIX semantics, so the name goes at once; FileDispositionInfo where the file system lacks those,
+// and the name then goes when the file's last handle closes), so the name compared is the name removed. POSIX compares lstat(path)
+// with fstat, then unlinks path: nothing can give path to another file in between only while whoever removes or renames path does
+// so holding the lock of the file it names, and the caller holds this one's (pack_storage.cpp's create keeps to that).
+std::expected<bool,std::error_code> remove_name(const std::filesystem::path& path);
 // Flushes the file's data and metadata to the device.
 bool sync() noexcept;
 // Flushes the file's written data (and what reading it back needs) to the device: fdatasync (fsync on macOS, whose fdatasync

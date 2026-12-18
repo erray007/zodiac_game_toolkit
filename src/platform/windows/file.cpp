@@ -585,6 +585,40 @@ void testing::clear_copy_reset_failure() noexcept
 fail_reset.store(false,std::memory_order_relaxed);
 }
 
+namespace {
+// FILE_DISPOSITION_INFO_EX and its flags as Windows 10 (1709 and later) defines them, whatever the headers' target version.
+struct DispositionInfoEx{
+DWORD flags;
+};
+constexpr DWORD disposition_delete=0x1;
+constexpr DWORD disposition_posix_semantics=0x2;
+constexpr DWORD disposition_ignore_readonly=0x10;
+constexpr auto file_disposition_info_ex=static_cast<FILE_INFO_BY_HANDLE_CLASS>(21);
+}
+
+std::expected<bool,std::error_code> File::remove_name(const fs::path& path)
+{
+const NativePath name(path);
+// The name itself (a link is not followed; a folder opens too, and then differs by identity), with the right to delete it.
+const OwnedHandle named{CreateFileW(name.c_str(),DELETE|FILE_READ_ATTRIBUTES|SYNCHRONIZE,share_all,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr)};
+if(named.handle==INVALID_HANDLE_VALUE){
+const std::error_code error=last_error();
+if(error.value()==ENOENT||error.value()==ENOTDIR)return false;
+return std::unexpected(error);
+}
+const auto held=identity_of(handle_of(handle_));
+if(!held)return std::unexpected(held.error());
+const auto there=identity_of(named.handle);
+if(!there)return std::unexpected(there.error());
+if(*there!=*held)return false;
+DispositionInfoEx posix{disposition_delete|disposition_posix_semantics|disposition_ignore_readonly};
+if(SetFileInformationByHandle(named.handle,file_disposition_info_ex,&posix,sizeof posix))return true;
+// File systems and Windows versions without POSIX deletes (FAT, before 1709).
+FILE_DISPOSITION_INFO marked{TRUE};
+if(SetFileInformationByHandle(named.handle,FileDispositionInfo,&marked,sizeof marked))return true;
+return std::unexpected(last_error());
+}
+
 std::error_code discard_file(const fs::path& path)
 {
 const NativePath name(path);
@@ -678,8 +712,20 @@ value.resize(got);
 fs::path folder(std::move(value));
 if(folder.is_absolute())return folder.lexically_normal();
 }
-wchar_t folder[MAX_PATH];
-if(SUCCEEDED(SHGetFolderPathW(nullptr,CSIDL_APPDATA,nullptr,SHGFP_TYPE_CURRENT,folder)))return fs::path(folder).lexically_normal();
-return {};
+// The shell's roaming application data folder (FOLDERID_RoamingAppData, {3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}, spelled here so
+// no uuid library is linked), at any length. It goes through the folder's item ID list, which shell32 frees itself (ILFree):
+// SHGetKnownFolderPath's text would need CoTaskMemFree, and so ole32 in every game.
+static constexpr KNOWNFOLDERID roaming_app_data{0x3EB685DB,0x65F9,0x4CF6,{0xA0,0x3A,0xE3,0xEF,0x65,0x72,0x9F,0x3D}};
+PIDLIST_ABSOLUTE list=nullptr;
+if(FAILED(SHGetKnownFolderIDList(roaming_app_data,KF_FLAG_DEFAULT,nullptr,&list))||!list)return {};
+// The longest path Win32 takes (32 767 characters and the terminator).
+std::wstring folder(32768,L'\0');
+const BOOL found=SHGetPathFromIDListEx(list,folder.data(),static_cast<DWORD>(folder.size()),GPFIDL_DEFAULT);
+ILFree(list);
+if(!found)return {};
+folder.resize(std::wcslen(folder.c_str()));
+fs::path path(std::move(folder));
+if(!path.is_absolute())return {};
+return path.lexically_normal();
 }
 }

@@ -34,6 +34,9 @@ constexpr std::uint64_t kMinPackSize=kHeaderSize+kMinIndexLength+kFooterSize;
 // What the recovery scan reads at a time.
 constexpr std::size_t kScanBlock=65536;
 constexpr std::uint64_t kNoChunk=std::numeric_limits<std::uint64_t>::max();
+// How often a create finds the temporary name taken before it gives up as in use (PackStorage::create_file): a leftover takes
+// one round, a name another create removed or renamed meanwhile one more.
+constexpr int kCreateRounds=4;
 
 PackError wrong_key()
 {
@@ -439,17 +442,21 @@ text.append(kInUseText);
 return PackError{FileAction::write,Failure{FileError::access_denied,std::move(text)},true};
 }
 
-bool PackStorage::names_file(const platform::File& file) const
+std::expected<bool,std::error_code> PackStorage::names_file(const platform::File& file) const
 {
 return file_at(file,host_);
 }
 
-bool PackStorage::file_at(const platform::File& file,const std::filesystem::path& path)
+std::expected<bool,std::error_code> PackStorage::file_at(const platform::File& file,const std::filesystem::path& path)
 {
 const auto held=file.identity();
-if(!held)return false;
+if(!held)return std::unexpected(held.error());
 const auto named=platform::file_identity(path);
-return named&&*held==*named;
+if(named)return *held==*named;
+// A name that leads nowhere leads to another file than this one.
+const platform::ErrorKind kind=platform::error_kind(named.error());
+if(kind==platform::ErrorKind::not_found||kind==platform::ErrorKind::not_a_directory)return false;
+return std::unexpected(named.error());
 }
 
 void PackStorage::discard_compact_leftover() const noexcept
@@ -471,7 +478,12 @@ if(locked&&!*locked)return std::unexpected(in_use_error());
 // Another program may have written the pack between this storage's read and now (it held the lock then, and let go of it
 // since): the index read at the open would then lose its changes. It is the same file, of the same size, ending in the same
 // bytes (a flush ends in a footer with a fresh random nonce, an unfinished append in fresh ciphertext), or the change is refused.
-bool unchanged=names_file(*file_)&&file_->size()==opened_size_;
+const auto named=names_file(*file_);
+if(!named){
+if(locked)file_->unlock();
+return std::unexpected(system_failure(FileAction::write,named.error()));
+}
+bool unchanged=*named&&file_->size()==opened_size_;
 if(unchanged){
 FooterBytes tail;
 unchanged=read_exact(*file_,opened_size_-kFooterSize,tail.data(),kFooterSize)==0&&tail==opened_tail_;
@@ -519,7 +531,9 @@ auto file=platform::File::open(host,platform::FileAccess::read_write);
 if(file){
 if(lock==PackLock::at_open){
 if(auto locked=storage->lock_file(*file);!locked)return std::unexpected(std::move(locked.error()));
-if(!storage->names_file(*file)){
+const auto named=storage->names_file(*file);
+if(!named)return std::unexpected(system_failure(FileAction::read,named.error()));
+if(!*named){
 // Locked, but no longer the pack's file: the lock guards a file no name leads to, and a write there would be lost.
 if(replaced)return std::unexpected(storage->in_use_error());
 replaced=true;
@@ -560,33 +574,51 @@ std::expected<bool,PackError> PackStorage::create_file(const PackOptions& option
 {
 std::filesystem::path temp=host_;
 temp+=".create.tmp";
+// The rule every create keeps, which makes the steps below safe against each other: the temporary name is removed or renamed only
+// by a create holding the lock of the file it names, and only after checking that it names that file (File::remove_name compares
+// it; the create's own file is checked once locked, below). A create that locks a file therefore either finds the name still
+// leading to it, and then no other create can take the name away until the lock goes, or finds it leading elsewhere and touches
+// nothing. Where the file system cannot lock, files are used unlocked (lock_file) and none of this holds.
 std::optional<platform::File> made;
-for(bool stale_removed=false;;){
+for(int round=0;;++round){
 auto opened=platform::File::open(temp,platform::FileAccess::create_new);
 if(opened){
 made.emplace(std::move(*opened));
 break;
 }
-if(platform::error_kind(opened.error())!=platform::ErrorKind::exists||stale_removed)return std::unexpected(system_failure(FileAction::write,opened.error()));
+if(platform::error_kind(opened.error())!=platform::ErrorKind::exists)return std::unexpected(system_failure(FileAction::write,opened.error()));
+// A name that is there again round after round belongs to creates running now (a leftover is removed once): in use.
+if(round==kCreateRounds)return std::unexpected(in_use_error());
 // A temporary file is there: another program creating the pack right now holds its lock; one no one holds is the leftover of a
 // create that crashed, removed here so it never blocks a create.
 auto leftover=platform::File::open(temp,platform::FileAccess::read);
-if(leftover){
+if(!leftover){
+// Gone meanwhile (removed by another create, or renamed into place): the next round looks again.
+if(platform::error_kind(leftover.error())==platform::ErrorKind::not_found)continue;
+return std::unexpected(system_failure(FileAction::write,leftover.error()));
+}
 const auto locked=leftover->lock_exclusive();
 if(locked&&!*locked)return std::unexpected(in_use_error());
-leftover->close();
-}
-platform::discard_file(temp);
-stale_removed=true;
+// Removed while its lock is still held, and only while the name still leads to it: a create that made this file and locks it
+// later finds its name gone (in use, below), and a name that by now leads to another create's file is left to the next round.
+if(const auto removed=leftover->remove_name(temp);!removed)return std::unexpected(system_failure(FileAction::write,removed.error()));
 }
 // Locked before anything is written, so a create racing this one sees it in progress; the lock moves with the rename.
 if(auto locked=lock_file(*made);!locked)return std::unexpected(std::move(locked.error()));
-// Between the create and the lock, another create may have taken this file for a crash's leftover (it was not locked yet),
-// removed its name and made a temporary file of its own under it. This one is then no name's file: writing it would be lost, and
-// the name, which is the other create's, is not ours to rename or remove. That create is in progress: in use.
-if(!file_at(*made,temp))return std::unexpected(in_use_error());
+// Between the create and the lock, another create may have taken this file for a crash's leftover (it was not locked yet) and
+// removed its name, and may have made a temporary file of its own under it since. This one is then no name's file: writing it
+// would be lost, and the name, if any, is the other create's, not ours to rename or remove. That create is in progress: in use.
+// Once this check passes, the name leads to this file until this create renames or removes it, since no other create can take
+// the lock to remove it.
+const auto ours=file_at(*made,temp);
+if(!ours)return std::unexpected(system_failure(FileAction::write,ours.error()));
+if(!*ours)return std::unexpected(in_use_error());
+// Allocated before the guard is armed, so the guard always has the locked file (a throw here leaves an unlocked leftover, which
+// the next create removes).
+file_=std::make_shared<platform::File>(std::move(*made));
 lock_held_=true;
-// A pack that could not be made whole is removed, so nothing half made ever takes the pack's name.
+// A pack that could not be made whole is removed, so nothing half made ever takes the pack's name. Its name goes before its lock
+// does, so no other create can take this file for a leftover with the name still on it.
 struct Discard{
 PackStorage& storage;
 const std::filesystem::path& temp;
@@ -594,29 +626,46 @@ bool done=false;
 ~Discard()
 {
 if(done)return;
+try{
+static_cast<void>(storage.file_->remove_name(temp));
+}
+catch(...){
+}
 storage.file_.reset();
 storage.lock_held_=false;
-platform::discard_file(temp);
 }
 } discard{*this,temp};
-file_=std::make_shared<platform::File>(std::move(*made));
 if(auto created=create_new(options,key);!created)return std::unexpected(std::move(created.error()));
-// Complete and durable (create_new flushes as flush does) before it takes the name, which it takes only when nothing is there.
+// Complete and durable (create_new flushes as flush does) before it takes the pack's name, which it takes only when nothing is
+// there. The file renamed is this create's own, locked and written above: by the check after the lock, no other create can have
+// put a file of its own under the temporary name meanwhile.
 std::error_code error;
 const bool renamed=platform::rename_no_replace(temp,host_,error);
 if(!renamed){
-if(platform::error_kind(error)==platform::ErrorKind::exists)return false;
+const platform::ErrorKind kind=platform::error_kind(error);
+if(kind==platform::ErrorKind::exists)return false;
+// The temporary name gone: only a racing create removes it, and only where the file system cannot lock.
+if(kind==platform::ErrorKind::not_found)return std::unexpected(in_use_error());
 return std::unexpected(system_failure(FileAction::write,error));
 }
 discard.done=true;
-// The fallback's link worked but its unlink did not: the pack has its name, and the second name goes.
-if(error)platform::discard_file(temp);
-// The pack's name leads to the file this storage locked and wrote (the check above keeps another create's file from being the
-// one renamed); should it not, the storage would write a file no name leads to, so it lets go of it and refuses, touching no name.
-if(!names_file(*file_)){
+// The fallback's link worked but its unlink did not: the pack has its name, and the second name goes (still under the lock).
+if(error){
+try{
+static_cast<void>(file_->remove_name(temp));
+}
+catch(...){
+}
+}
+// The pack's name leads to the file this storage locked and wrote: the rename above moved this create's own file. Should it not
+// (a file system that cannot lock, or another program renaming over the pack's name meanwhile), the storage would write a file no
+// name leads to, so it lets go of it and refuses, touching no name.
+const auto named=names_file(*file_);
+if(!named||!*named){
 file_->unlock();
 file_.reset();
 lock_held_=false;
+if(!named)return std::unexpected(system_failure(FileAction::write,named.error()));
 return std::unexpected(in_use_error());
 }
 // The new name reaches the device too (POSIX; nothing on Windows), else a crash could lose the whole new pack. The pack is in
