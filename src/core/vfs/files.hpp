@@ -65,6 +65,11 @@
 // - bool create_directory(path, bool recursive = true), bool delete_directory(path, bool recursive = false).
 // - array<string>@ list_files(path, const string &in pattern = "*"), array<string>@ list_directories(path): the names (Vfs::list:
 //   '*' and '?' matched case-insensitively by fold_name, sorted by fold, then bytes); empty, with last_file_error set, on failure.
+// - string app_data_folder(): the per-user application data folder (platform::user_data_folder: %APPDATA% on Windows,
+//   $XDG_DATA_HOME or ~/.local/share elsewhere; data:/ lives in it) as a host path with '/' separators and a trailing '/', with the
+//   "host:" prefix on POSIX (where a leading '/' alone names the game folder's root), so app_data_folder() + "Studio/x.zpk" opens
+//   there while [files] host_paths is on. "" with last_file_error `no per-user application data folder was found` when there is
+//   none; cleared otherwise.
 // - string last_file_error(): the calling thread's last helper failure (thread_local). The helpers that return bool, and the lists,
 //   set it on failure and clear it on success.
 // Each throws std::runtime_error naming the declaration when the engine refuses one.

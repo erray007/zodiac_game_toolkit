@@ -41,6 +41,7 @@ Reading and writing the game's files: the virtual file system and its paths, the
   - [delete_directory](#delete_directory)
   - [list_files](#list_files)
   - [list_directories](#list_directories)
+  - [app_data_folder](#app_data_folder)
   - [last_file_error](#last_file_error)
 
 ## The virtual file system
@@ -50,7 +51,7 @@ Scripts never open files of the computer directly. They open paths of the game's
 - `/`, the root, is the game's own folder: the project folder in `zodiac run`, the folder of the executable in a release. A path without a mount, such as `sounds/door.ogg`, is a path of the root.
 - `data:/` is the player's own data folder for this game, for saves and settings. See [The data folder](#the-data-folder).
 - A release's packed assets, the patches, and the packs a script mounts with [mount_pack](packs.md#mount_pack) sit in front of the folders. A name is looked up in the newest mount first, so a pack mounted at `/` hides a file of the same name in the game folder. See [Packs](packs.md).
-- With [`[files] host_paths`](project-file.md#files-host_paths) on, a script may also open any file of the computer by its full path. See [Host paths](#host-paths).
+- With [`[files] host_paths`](project-file.md#files-host_paths) on, as by default, a script may also open any file of the computer by its full path. See [Host paths](#host-paths).
 
 The same script opens the same bytes in `zodiac run` and in the release: in `zodiac run` the assets are files of the project folder, in a release they come from its pack, under the same names.
 
@@ -75,14 +76,14 @@ In error texts, `<path>` is the path as the script gave it, with control charact
 
 ## The data folder
 
-`data:/` is the folder where a game keeps the player's own files: saves, settings, downloaded patches. It is:
+`data:/` is the folder where a game keeps the player's own files: saves, settings, downloaded patches. It lies in the player's application data folder, which [app_data_folder](#app_data_folder) gives:
 
-- on Windows, `%APPDATA%\<game name>`, such as `C:\Users\Ada\AppData\Roaming\mygame`;
-- elsewhere, `$XDG_DATA_HOME/<game name>`, or `~/.local/share/<game name>` when `XDG_DATA_HOME` is not set to a full path.
+- on Windows, `%APPDATA%`, such as `C:\Users\Ada\AppData\Roaming`;
+- elsewhere, `$XDG_DATA_HOME`, or `~/.local/share` when `XDG_DATA_HOME` is not set to a full path.
 
-The game name is `[game] name` of `zodiac.toml`, or the project folder's name; give the game a distinctive one (see [[game] name](project-file.md#game-name)), since another program's folder of the same name would be the game's `data:/`. The folder is made by the first write into `data:/` (a file or a folder), never at start-up, so a game that saves nothing leaves nothing behind. Until then `data:/` reads as an empty folder. Writing there never needs administrator rights.
+Inside it, `data:/` is the folder [[game] data_folder](project-file.md#game-data_folder) names, such as `Erray Games/Space Rescue`, or, without that key, the folder named after the game (`[game] name` of `zodiac.toml`, or the project folder's name). Set `data_folder` so that no other program's folder of the same name becomes the game's `data:/`. The folder, with the folders above it, is made by the first write into `data:/` (a file or a folder), never at start-up, so a game that saves nothing leaves nothing behind. Until then `data:/` reads as an empty folder. Writing there never needs administrator rights.
 
-When no such folder exists, or the game name cannot be a folder name, `data:/` is not available, and the game reports `warning: data:/ is not available: <reason>` at start-up.
+When there is no application data folder, or the folder name cannot be used, `data:/` is not available, and the game reports `warning: data:/ is not available: <reason>` at start-up.
 
 ```angelscript
 void main()
@@ -98,14 +99,19 @@ string settings = read_file("data:/settings.txt");
 
 A host path is a full path of the computer: one starting with a drive letter (`C:/games/x.ogg`, `c:\x`), a network share (`//server/share/x`), or `host:` (any case, as in `host:/etc/hosts`, the way to write Linux paths).
 
-Host paths are off by default, so a game cannot touch files outside its folders by accident: a host path then fails with `"<path>" is a host path; set [files] host_paths = true to use it`. Set [`[files] host_paths = true`](project-file.md#files-host_paths) to allow them. A relative host path is resolved against the game folder. Host paths are not looked up case-insensitively: they open exactly the file the system names, and a release's packs never hold them.
+Host paths are on by default ([`[files] host_paths`](project-file.md#files-host_paths)), so a game can keep files beside its data folder, in a folder of its studio, or open what the player names. A game that must never touch anything outside its own folders sets `[files] host_paths = false`: a host path then fails with `"<path>" is a host path; set [files] host_paths = true to use it`. A relative host path is resolved against the game folder. Host paths are not looked up case-insensitively: they open exactly the file the system names, and a release's packs never hold them.
+
+[app_data_folder](#app_data_folder) gives the player's application data folder as a host path, so `app_data_folder() + "Erray Games/scores.zpk"` names a file there.
 
 ```angelscript
 void main()
 {
-// With [files] host_paths off, as by default:
-bool found = file_exists("C:/Windows/win.ini"); // false
-string reason = last_file_error(); // "", file_exists never sets it
+string folder = app_data_folder();
+if(folder != "")
+{
+bool there = directory_exists(folder);
+string shared_pack = folder + "Erray Games/scores.zpk";
+}
 }
 ```
 
@@ -152,7 +158,7 @@ string reason = last_file_error(); // "cannot delete \"missing.txt\": file not f
 
 ## Things to know about files
 
-- Saves are safe: [write_file](#write_file) and [copy_file](#copy_file) write a temporary file and rename it over the old one, so a failed save never leaves half a file. By default the new file survives a crash of the game, but not necessarily a crash of the whole system or a power cut. In a writable pack mount (see [Packs](packs.md#writable-and-read-only-packs)), a save survives a crash of the game only after [file.sync](#filesync), `sync = true`, `pack.flush` or a close of the pack; a writable release pack is flushed only when the game exits (see [Writable release packs](releases.md#writable-release-packs)). Pass `sync = true` to flush it to the disk first, at the cost of a slower save. With `sync = true`, a false result may come after the new file has already replaced the old one (the flush after the rename failed): false then means the new bytes may not have reached the disk, not that the old bytes are still there. [file.sync](#filesync) flushes a file you write with the `file` object.
+- Saves are safe: [write_file](#write_file) and [copy_file](#copy_file) write a temporary file and rename it over the old one, so a failed save never leaves half a file. By default the new file survives a crash of the game, but not necessarily a crash of the whole system or a power cut. In a writable pack mount (see [Packs](packs.md#writable-and-read-only-packs)), a save survives a crash of the game only after [file.sync](#filesync), `sync = true`, `pack.flush` or a close of the pack; a writable release pack is flushed by itself only when the game exits, sooner only when the game syncs or compacts it (see [Writable release packs](releases.md#writable-release-packs)). Pass `sync = true` to flush it to the disk first, at the cost of a slower save. With `sync = true`, a false result may come after the new file has already replaced the old one (the flush after the rename failed): false then means the new bytes may not have reached the disk, not that the old bytes are still there. [file.sync](#filesync) flushes a file you write with the `file` object.
 - Replacing a file makes a new file: it is no longer a hard link of any other name the old one had (those keep the old bytes). A symbolic link to an existing file is followed, and that file is replaced; a link whose target is gone is replaced by the file itself.
 - A crash can leave a temporary file behind. It is removed later, once its name is more than a day old by the clock of the machine that finds it. On a folder shared between machines whose clocks differ by more than a day, one machine may remove another's live temporary file; that save then fails and keeps the old file, so no data is lost.
 - Another program's changes to a folder may appear up to 2 seconds late in lookups and listings. On a FAT drive, they may not appear until the game's next write in that folder.
@@ -687,7 +693,7 @@ copy_file("data:/save.txt", "data:/save.bak");
 bool move_file(const string&in from, const string&in to, bool sync = false)
 ```
 
-Moves or renames a file, replacing any file at `to`. Within one folder source it is a rename; between sources (a pack and a folder, two drives) it copies the file and then deletes the original. Moving a file onto itself succeeds and changes nothing, except that a `to` whose file name differs only in case renames the file on disk to that spelling (the folders above it keep theirs): this is how a name that `zodiac run` warns about is fixed from a script.
+Moves or renames a file, replacing any file at `to`. Within one folder source it is a rename; between sources (a pack and a folder, two drives) it copies the file and then deletes the original. Moving a file onto itself succeeds and changes nothing, except that a `to` whose file name differs only in case renames the file on disk to that spelling (the folders above it keep theirs): this is how a name that `zodiac run` warns about is fixed from a script. On Linux, in a folder that itself ignores case (an ext4 folder with case folding, a FAT drive), the system keeps the old spelling, and the file keeps its name.
 
 - Parameters:
   - `from`: the file to move.
@@ -844,6 +850,32 @@ void main()
 create_directory("data:/profiles/ada");
 create_directory("data:/profiles/grace");
 array<string>@ profiles = list_directories("data:/profiles"); // "ada", "grace"
+}
+```
+
+[Back to contents](#contents)
+
+### app_data_folder
+
+```declaration
+string app_data_folder()
+```
+
+The player's application data folder, the one [`data:/`](#the-data-folder) lies in, as a [host path](#host-paths): `%APPDATA%` on Windows (`C:/Users/Ada/AppData/Roaming/`), `$XDG_DATA_HOME` or `~/.local/share` elsewhere (`host:/home/ada/.local/share/`, with the `host:` prefix that Linux paths need). It always ends in `/`, so a file name can follow directly. Use it, with host paths on as by default, for files several games of one studio share, or to reach another game's folder.
+
+- Returns: the folder; `""`, with [last_file_error](#last_file_error) set to `no per-user application data folder was found`, when the system has none.
+
+```angelscript
+void main()
+{
+string folder = app_data_folder();
+if(folder == "")
+{
+string reason = last_file_error();
+return;
+}
+// A pack all games of a studio share: create_directory(folder + "Erray Games") makes its folder first.
+string shared_pack = folder + "Erray Games/scores.zpk";
 }
 ```
 

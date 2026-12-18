@@ -11,12 +11,14 @@
 #include <core/types/string.hpp>
 #include <core/vfs/vfs.hpp>
 #include <platform/clock.hpp>
+#include <platform/file.hpp>
 #include <angelscript.h>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <new>
@@ -38,6 +40,7 @@ using vfs::WriteMode;
 constexpr char kNotOpen[]="file is not open";
 constexpr char kNotWritable[]="file is not open for writing";
 constexpr char kOutOfMemory[]="out of memory";
+constexpr char kNoAppData[]="no per-user application data folder was found";
 constexpr asPWORD files_slot=0x5A46494C;
 // The read buffer of a file object: a power of two, so refills start at aligned offsets (four of a pack's 16 KiB chunks, a disk's pages).
 constexpr std::size_t kBufferSize=65536;
@@ -427,7 +430,8 @@ const std::uint64_t at=*end-data.size();
 if(at==size_)mirror(at,data);
 else buffer_size_=0;
 position_=*end;
-size_=std::max(size_,*end);
+// The file's end just after this write, which another writer may also have moved down (a truncate) since: the size follows it.
+size_=*end;
 }
 else position_=size_;
 error_.clear();
@@ -642,6 +646,35 @@ ScriptArray* list_directories(const String& path) noexcept
 {
 return list(path.bytes(),vfs::ListKind::directories,"*");
 }
+// The per-user application data folder (platform::user_data_folder, the folder data:/ lives in) as a host path a script can use
+// with host paths on: '/' separators and a trailing '/', and on POSIX the "host:" prefix, without which a leading '/' would name
+// the game folder's root. "" with last_file_error set when there is none.
+String app_data_folder() noexcept
+{
+try{
+const std::filesystem::path folder=platform::user_data_folder();
+if(folder.empty()){
+last_error=kNoAppData;
+return String();
+}
+const std::u8string generic=folder.generic_u8string();
+std::string text;
+#ifndef _WIN32
+text.reserve(generic.size()+6);
+text.append("host:");
+#else
+text.reserve(generic.size()+1);
+#endif
+text.append(reinterpret_cast<const char*>(generic.data()),generic.size());
+if(text.back()!='/')text.push_back('/');
+last_error.clear();
+return String(text);
+}
+catch(...){
+raise_current_exception();
+}
+return String();
+}
 private:
 bool is_kind(const String& path,EntryKind kind) noexcept
 {
@@ -791,6 +824,7 @@ helper(engine,library,"bool create_directory(const string &in path, bool recursi
 helper(engine,library,"bool delete_directory(const string &in path, bool recursive = false)",asMETHOD(FileLibrary,delete_directory));
 helper(engine,library,"array<string>@ list_files(const string &in path, const string &in pattern = \"*\")",asMETHOD(FileLibrary,list_files));
 helper(engine,library,"array<string>@ list_directories(const string &in path)",asMETHOD(FileLibrary,list_directories));
+helper(engine,library,"string app_data_folder()",asMETHOD(FileLibrary,app_data_folder));
 check(engine->RegisterGlobalFunction("string last_file_error()",asFUNCTION(guarded<&last_file_error>::call),asCALL_CDECL),"string last_file_error()");
 }
 }

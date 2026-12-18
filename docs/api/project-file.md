@@ -10,6 +10,7 @@
 - [[game] section](#game-section)
   - [[game] name](#game-name)
   - [[game] main](#game-main)
+  - [[game] data_folder](#game-data_folder)
 - [[modules] section](#modules-section)
   - [[modules] static](#modules-static)
   - [[modules] dynamic](#modules-dynamic)
@@ -50,6 +51,7 @@ A key or section the kit does not know does nothing, but `zodiac run` and `zodia
 [game]
 name = "Space Rescue"
 main = "main.zs"
+data_folder = "Erray Games/Space Rescue"
 
 [modules]
 static = ["example"]
@@ -107,7 +109,7 @@ The game's name and its main script.
 - Type: string.
 - Default: the name of the project folder.
 - The game's name: the release is `<name>.exe`, its external pack `<name>.zpk`, and the player's data folder `data:/` is named after it. Use a name that can be a file name.
-- Choose a distinctive name, such as `Space Rescue` rather than `Code` or `Python`: `data:/` is the folder of that name directly in the player's application data folder, so a name another program already uses there would make the game read, write and delete that program's files.
+- Without [[game] data_folder](#game-data_folder), `data:/` is the folder of this name directly in the player's application data folder, so a name another program already uses there (`Code`, `Python`) would make the game read, write and delete that program's files: set `data_folder` to a folder of your own.
 - Errors: `zodiac.toml: error: [game] name must be a string`; at build time, `error: the game name "<name>" cannot be used as a file name; change [game] name in zodiac.toml`.
 
 ```toml
@@ -127,6 +129,22 @@ name = "Space Rescue"
 ```toml
 [game]
 main = "scripts/main.zs"
+```
+
+[Back to contents](#contents)
+
+### [game] data_folder
+
+- Type: string, a relative folder path; it may name subfolders, with `/` or `\` between them.
+- Default: none; `data:/` is then the folder named after the game, `[game] name`.
+- The player's data folder: `data:/` is exactly this folder inside the player's application data folder (`%APPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` elsewhere; see [The data folder](files.md#the-data-folder)). A folder of your studio's, such as `Erray Games/Space Rescue`, keeps the game's saves apart from every other program's and next to your other games. `zodiac run` and the release use the same folder. The executable and pack names stay `[game] name`'s.
+- Every name in it must be a valid file name on every system, as for [paths](files.md#paths): no empty name (so no leading, trailing or doubled `/`), no `.` or `..`, no `:` (so no drive letter, `host:` or `data:`).
+- Errors: `zodiac.toml: error: [game] data_folder must be a string`; `zodiac.toml: error: [game] data_folder "<text>" must be a relative folder path whose every name can be a file name`.
+
+```toml
+[game]
+name = "Space Rescue"
+data_folder = "Erray Games/Space Rescue"
 ```
 
 [Back to contents](#contents)
@@ -300,13 +318,13 @@ What scripts may open.
 ### [files] host_paths
 
 - Type: boolean.
-- Default: false.
-- True lets scripts open any file of the computer by its full path, such as `C:/Users/Ada/Music/song.ogg` or `host:/home/ada/song.ogg`; see [Host paths](files.md#host-paths). Leave it off unless the game must read the player's own files.
+- Default: true.
+- True lets scripts open any file of the computer by its full path, such as `C:/Users/Ada/Music/song.ogg`, `host:/home/ada/song.ogg`, or a file in the player's application data folder by [app_data_folder](files.md#app_data_folder); see [Host paths](files.md#host-paths). False keeps the game inside its own folders (the game folder, `data:/` and its packs): a host path then fails with `"<path>" is a host path; set [files] host_paths = true to use it`.
 - Errors: `zodiac.toml: error: [files] host_paths must be a boolean`.
 
 ```toml
 [files]
-host_paths = true
+host_paths = false
 ```
 
 [Back to contents](#contents)

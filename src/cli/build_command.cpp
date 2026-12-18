@@ -255,6 +255,7 @@ GamePayload payload_of(const Project& project,const ScriptRuntime& runtime,std::
 GamePayload payload;
 payload.kit_version=ZODIAC_VERSION;
 payload.game_name=project.name;
+payload.data_folder=project.data_folder;
 // Exactly the names ScriptRuntime::load_modules passes to the registry, in that order.
 payload.requested=project.static_modules;
 for(const std::string& name:project.dynamic_modules)if(!contains(payload.requested,name))payload.requested.push_back(name);

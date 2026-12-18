@@ -25,6 +25,7 @@ std::string_view key;
 inline constexpr ProjectKey project_file_keys[]={
 {"game","name"},
 {"game","main"},
+{"game","data_folder"},
 {"modules","static"},
 {"modules","dynamic"},
 {"core","exclude"},
@@ -59,8 +60,8 @@ bool strip_debug_info=false;
 std::vector<std::string> sign_command;
 };
 struct FilesConfig{
-// [files] host_paths: scripts may open absolute host paths (core/vfs/path.hpp). Off unless the project enables it.
-bool host_paths=false;
+// [files] host_paths: scripts may open absolute host paths (core/vfs/path.hpp). On unless the project turns it off.
+bool host_paths=true;
 };
 // [pack] (spec 8.4 of the library-and-packs design): how a release build stores the declared assets.
 struct PackConfig{
@@ -85,6 +86,11 @@ std::filesystem::path root;
 std::filesystem::path file;
 // [game] name, or the name of the root folder when absent.
 std::string name;
+// [game] data_folder: where data:/ lives below the per-user application data folder, '/'-joined (a '\' in the file counts as
+// '/'), every segment a valid_name (core/vfs/path.hpp), so no "." or ".." and no drive, root, "host:" or "data:"; empty when
+// absent, and data:/ is then <app data>/<name>. Invalid: `zodiac.toml: error: [game] data_folder must be a string`, or
+// `zodiac.toml: error: [game] data_folder "<text>" must be a relative folder path whose every name can be a file name`.
+std::string data_folder;
 // Absolute, normalized, inside root, and an existing regular file.
 std::filesystem::path main_script;
 // Names matching [a-z0-9_]+, without duplicates, in file order. "core" is dropped.

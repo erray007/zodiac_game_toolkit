@@ -21,7 +21,7 @@
 //   in the payload of every packed executable in clear: the pack's encryption only keeps casual readers out (obfuscation),
 //   since anyone who has the shipped executable can extract the key and read or change every pack and patch of the game.
 // - mount_release(vfs, payload, payload_crc, executable, diagnostics): mount_game_folders(vfs, the executable's folder, the game
-//   name, payload.host_paths, release mode), then, unless pack_mode is none, opens the build pack (embedded: through the trailer,
+//   name, payload.data_folder, payload.host_paths, release mode), then, unless pack_mode is none, opens the build pack (embedded: through the trailer,
 //   read only; external: "<game>.zpk" in the executable's folder) and mounts it at "/" in front of the folder, writable when
 //   pack_writable (an external pack the system will not let the game write is mounted read only instead, so writes to its names
 //   fail with the read-only pack text rather than at commit). A read-only external pack is opened through a window over the

@@ -6,8 +6,9 @@
 // "ZDPAYLD1" | u32 format_version | str kit_version | str game_name | u32 n, n x str requested
 // | u32 n, n x (str name, str version, u32 link) | u32 n, n x str core_exclude
 // | u32 console, str file (UTF-8, '/' separators), u32 dialog | u32 pack_mode | u32 pack_writable | u32 host_paths | str pack_key
-// | str build_id | u32 n, n x (str section, u32 is_main, str bytecode) | u32 crc
-// (build_id came with the release packing while the format was unreleased, so it is still version 2.)
+// | str build_id | str data_folder | u32 n, n x (str section, u32 is_main, str bytecode) | u32 crc
+// (build_id came with the release packing, and data_folder with [game] data_folder, while the format was unreleased, so it is still
+// version 2.)
 // where str is a u32 byte length followed by the bytes, and crc is the CRC-32 (IEEE 802.3, as in zlib) of every byte before it.
 // Version 1 (without the four pack and file fields) is no longer read: a game is always built and run by the same kit.
 // Threads: both functions are pure and may be called from any thread.
@@ -53,12 +54,15 @@ DiagnosticsConfig diagnostics;           // file stored relative to the root
 PackMode pack_mode=PackMode::none;
 // The release mounts its pack writable ([pack] writable).
 bool pack_writable=false;
-// [files] host_paths.
-bool host_paths=false;
+// [files] host_paths (on by default, as in the project file).
+bool host_paths=true;
 // The pack's key: empty, or exactly kPayloadPackKeySize bytes.
 std::string pack_key;
 // The build the pack was written by: empty (no pack), or kPayloadBuildIdSize lowercase hex digits, the pack's "build=" metadata.
 std::string build_id;
+// [game] data_folder as data_folder_path gives it ('/'-joined), or empty: data:/ is then <app data>/<game_name>. parse_payload
+// refuses one data_folder_path refuses ("(invalid data folder)").
+std::string data_folder;
 std::vector<PayloadScript> scripts;
 bool operator==(const GamePayload&) const=default;
 };

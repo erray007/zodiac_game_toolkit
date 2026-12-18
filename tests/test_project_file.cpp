@@ -283,7 +283,8 @@ project.main_script();
 project.toml(minimal);
 const auto defaults=zodiac::load_project(project.dir());
 REQUIRE(defaults.has_value());
-CHECK_FALSE(defaults->files.host_paths);
+// On unless the project turns it off.
+CHECK(defaults->files.host_paths);
 project.toml("[game]\nmain = \"main.zs\"\n[files]\nhost_paths = true\n");
 const auto enabled=zodiac::load_project(project.dir());
 REQUIRE(enabled.has_value());
@@ -292,6 +293,38 @@ project.toml("[game]\nmain = \"main.zs\"\n[files]\nhost_paths = false\n");
 const auto disabled=zodiac::load_project(project.dir());
 REQUIRE(disabled.has_value());
 CHECK_FALSE(disabled->files.host_paths);
+}
+
+TEST_CASE("[game] data_folder names data:/'s folder, '/'-joined, and refuses what cannot be a relative folder path")
+{
+TempProject project;
+project.main_script();
+project.toml(minimal);
+const auto absent=zodiac::load_project(project.dir());
+REQUIRE(absent.has_value());
+CHECK(absent->data_folder.empty());
+project.toml("[game]\nmain = \"main.zs\"\nname = \"Space Rescue\"\ndata_folder = \"Erray Games\\\\Space Rescue\"\n");
+const auto nested=zodiac::load_project(project.dir());
+INFO(nested.error_or(""));
+REQUIRE(nested.has_value());
+CHECK(nested->data_folder=="Erray Games/Space Rescue");
+CHECK(nested->name=="Space Rescue");
+project.toml("[game]\nmain = \"main.zs\"\ndata_folder = \"\xC4\xB0zmir Oyun\"\n");
+const auto turkish=zodiac::load_project(project.dir());
+REQUIRE(turkish.has_value());
+CHECK(turkish->data_folder=="\xC4\xB0zmir Oyun");
+project.toml("[game]\nmain = \"main.zs\"\ndata_folder = 3\n");
+CHECK(error_of(project)=="zodiac.toml: error: [game] data_folder must be a string");
+for(const std::string folder:{"","/abs","\\\\server/share","C:/x","host:/x","data:/x","a/../b","./a","a/.","a//b","a/","con","a/LPT1.txt","name.","a/b ","a?b","a<b"}){
+CAPTURE(folder);
+std::string escaped;
+for(const char c:folder){
+if(c=='\\'||c=='"')escaped.push_back('\\');
+escaped.push_back(c);
+}
+project.toml("[game]\nmain = \"main.zs\"\ndata_folder = \""+escaped+"\"\n");
+CHECK(error_of(project)=="zodiac.toml: error: [game] data_folder \""+zodiac::one_line(folder)+"\" must be a relative folder path whose every name can be a file name");
+}
 }
 
 TEST_CASE("files section type errors")
@@ -343,7 +376,7 @@ INFO(result.error_or(""));
 REQUIRE(result.has_value());
 CHECK_FALSE(result->pack.writable);
 CHECK_FALSE(result->pack.external);
-CHECK_FALSE(result->files.host_paths);
+CHECK(result->files.host_paths);
 CHECK_FALSE(result->release.run_as_admin);
 CHECK(result->warnings==std::vector<std::string>{
 "zodiac.toml: warning: unknown key \"[build] other\"",
@@ -363,13 +396,13 @@ TempProject project;
 project.main_script();
 project.write("worker.zs","void main(){}\n");
 project.toml(
-"[game]\nname = \"g\"\nmain = \"main.zs\"\n"
+"[game]\nname = \"g\"\nmain = \"main.zs\"\ndata_folder = \"Studio/g\"\n"
 "[modules]\nstatic = []\ndynamic = []\n"
 "[core]\nexclude = [\"window\"]\n"
 "[diagnostics]\nconsole = \"never\"\ndialog = \"never\"\nfile = \"game.log\"\n"
 "[build]\nassets = [\"*.ogg\"]\nstrip_debug_info = true\n"
 "[build.sign]\ncommand = [\"sign\", \"{file}\"]\n"
-"[files]\nhost_paths = true\n"
+"[files]\nhost_paths = false\n"
 "[pack]\nenabled = true\nexternal = true\nwritable = false\nexclude = [\"a.txt\"]\n"
 "[release]\nrun_as_admin = true\n"
 "[workers]\nscripts = [\"worker.zs\"]\n");
@@ -378,9 +411,10 @@ INFO(result.error_or(""));
 REQUIRE(result.has_value());
 CHECK(result->warnings.empty());
 // The file above sets every listed key: one more key in the list, or one less, fails here.
-CHECK(std::size(zodiac::project_file_keys)==18);
+CHECK(std::size(zodiac::project_file_keys)==19);
 CHECK(result->release.run_as_admin);
-CHECK(result->files.host_paths);
+CHECK_FALSE(result->files.host_paths);
+CHECK(result->data_folder=="Studio/g");
 CHECK(result->build.strip_debug_info);
 CHECK(result->workers.size()==1);
 }

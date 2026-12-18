@@ -52,7 +52,7 @@ std::vector<std::string> skipped_folders_;
 };
 }
 
-std::filesystem::path mount_game_folders(Vfs& vfs,const std::filesystem::path& root,std::string_view game_name,bool host_paths,bool dev_mode)
+std::filesystem::path mount_game_folders(Vfs& vfs,const std::filesystem::path& root,std::string_view game_name,std::string_view data_folder,bool host_paths,bool dev_mode)
 {
 vfs.set_host_paths(host_paths);
 vfs.set_dev_mode(dev_mode);
@@ -60,19 +60,23 @@ vfs.mount("/",std::make_shared<FolderSource>(root,false),true,nullptr);
 const std::filesystem::path data=platform::user_data_folder();
 std::string reason;
 if(data.empty())reason="no per-user data folder was found";
+else if(!data_folder.empty()){
+if(!data_folder_path(data_folder))reason="the data folder \""+one_line(data_folder)+"\" cannot be used as a folder path";
+}
 else if(!valid_name(game_name))reason="the game name \""+one_line(game_name)+"\" cannot be used as a folder name";
 if(!reason.empty()){
 if(const auto& log=vfs.log())log(ZODIAC_LOG_WARNING,"warning: data:/ is not available: "+reason);
 return {};
 }
-std::filesystem::path folder=data/path_from_utf8(game_name);
+// [game] data_folder's segments are '/'-joined, which std::filesystem takes as separators on every platform.
+std::filesystem::path folder=data/path_from_utf8(data_folder.empty()?game_name:data_folder);
 if(!vfs.mount("data:/",std::make_shared<FolderSource>(folder,false,true),true,nullptr))return {};
 return folder;
 }
 
 void mount_project(Vfs& vfs,const Project& project,bool dev_mode)
 {
-mount_game_folders(vfs,project.root,project.name,project.files.host_paths,dev_mode);
+mount_game_folders(vfs,project.root,project.name,project.data_folder,project.files.host_paths,dev_mode);
 // Only a release whose pack is read only refuses writes to its names; with no asset, packing off or a writable pack nothing is checked.
 if(dev_mode&&project.pack.enabled&&!project.pack.writable&&!project.build.assets.empty())vfs.set_release_pack_check(ReleasePackCheck(project));
 }

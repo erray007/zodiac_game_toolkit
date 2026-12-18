@@ -45,6 +45,10 @@ std::expected<VfsPath,std::string> parse_path(std::string_view path,bool host_pa
 // Names beginning with temp_prefix (ASCII case-insensitively) are reserved for the Vfs's temporary files, so no script, listing or
 // lookup ever sees one.
 bool valid_name(std::string_view name) noexcept;
+// The rule of [game] data_folder (core/project_file.hpp), the folder data:/ lives in below the per-user application data folder:
+// text with '\' read as '/', returned '/'-joined, when every segment is a valid_name (none empty, so no leading, trailing or
+// doubled separator; no "." or ".."; no ':', so no drive, "host:" or "data:"); nullopt otherwise.
+std::optional<std::string> data_folder_path(std::string_view text);
 // The start of the name of every temporary file the Vfs writes next to a file it replaces (write_file, copies).
 inline constexpr std::string_view temp_prefix=".zodiac-tmp-";
 // True when name begins with temp_prefix, ASCII case-insensitively (hidden from scripts).

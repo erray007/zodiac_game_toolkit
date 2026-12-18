@@ -237,6 +237,14 @@ const toml::value<std::string>* name_value=name_node->as_string();
 if(!name_value)return fail_line("[game] name must be a string");
 project.name=name_value->get();
 }
+if(const toml::node* folder_node=(*game)->get("data_folder"))
+{
+const toml::value<std::string>* folder_value=folder_node->as_string();
+if(!folder_value)return fail_line("[game] data_folder must be a string");
+auto folder=vfs::data_folder_path(folder_value->get());
+if(!folder)return fail("zodiac.toml: error: [game] data_folder \""+one_line(folder_value->get())+"\" must be a relative folder path whose every name can be a file name");
+project.data_folder=std::move(*folder);
+}
 }
 const auto modules=section(root,"modules");
 if(!modules)return fail(std::move(modules.error()));

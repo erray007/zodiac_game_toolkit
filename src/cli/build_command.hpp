@@ -26,7 +26,7 @@
 //    literal-path warnings of check_literal_paths (cli/literal_paths.hpp) follow, for every compiled script, against every asset
 //    and the files the build ships (warnings only). The payload (kit_version ZODIAC_VERSION; requested: static then dynamic names
 //    as the runtime loads them; modules: registration order with versions; pack_mode, pack_writable ([pack] writable, with a pack)
-//    and pack_key; host_paths; build_id, made by new_build_id with a pack) is written as <name>.zodpay.obj (in <root>/.zodiac with a
+//    and pack_key; host_paths; data_folder ([game] data_folder); build_id, made by new_build_id with a pack) is written as <name>.zodpay.obj (in <root>/.zodiac with a
 //    pack, since it holds the key in clear, else in <output>) and linked by link_release to <output>/<name>.exe.tmp.
 //    Then the pack is written by write_release_pack to <output>/<name>.zpk.tmp (with .zodiac/release.manifest.tmp) and, embedded,
 //    appended to <name>.exe.tmp with its trailer by append_pack (pack/release_pack.hpp has the layout), before the signing, so the

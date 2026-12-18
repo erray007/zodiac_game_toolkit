@@ -52,14 +52,35 @@ CHECK(parsed->pack_key==input.pack_key);
 CHECK(parsed->build_id==input.build_id);
 }
 
-TEST_CASE("payload defaults describe a release without a pack or host paths")
+TEST_CASE("payload defaults describe a release without a pack, with host paths as the project file's default, and data:/ named after the game")
 {
 const zodiac::GamePayload defaults;
 CHECK(defaults.format_version==2);
 CHECK(defaults.pack_mode==zodiac::PackMode::none);
 CHECK_FALSE(defaults.pack_writable);
-CHECK_FALSE(defaults.host_paths);
+CHECK(defaults.host_paths);
 CHECK(defaults.pack_key.empty());
+CHECK(defaults.data_folder.empty());
+}
+
+TEST_CASE("payload carries [game] data_folder and refuses one the project file would refuse")
+{
+zodiac::GamePayload input;
+input.kit_version="1.0.0";
+input.game_name="Space Rescue";
+input.data_folder="Erray Games/Space Rescue";
+input.scripts.push_back({"main.zs",true,"code"});
+const auto parsed=zodiac::parse_payload(zodiac::serialize_payload(input));
+REQUIRE(parsed);
+CHECK(parsed->data_folder=="Erray Games/Space Rescue");
+CHECK(*parsed==input);
+for(const char* folder:{"../x","a//b","/a","C:/x","a\\b","a/con"}){
+CAPTURE(folder);
+input.data_folder=folder;
+const auto refused=zodiac::parse_payload(zodiac::serialize_payload(input));
+REQUIRE_FALSE(refused);
+CHECK(refused.error()=="error: the game data is damaged (invalid data folder)");
+}
 }
 
 TEST_CASE("payload round trips every pack mode and flag")

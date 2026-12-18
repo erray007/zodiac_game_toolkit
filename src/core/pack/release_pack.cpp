@@ -304,7 +304,7 @@ return key;
 int mount_release(vfs::Vfs& vfs,const GamePayload& payload,std::uint32_t payload_crc,const fs::path& executable,Diagnostics& diagnostics,std::shared_ptr<PackStorage>* writable_pack)
 {
 const fs::path folder=executable.parent_path();
-const fs::path data_dir=vfs::mount_game_folders(vfs,folder,payload.game_name,payload.host_paths,false);
+const fs::path data_dir=vfs::mount_game_folders(vfs,folder,payload.game_name,payload.data_folder,payload.host_paths,false);
 if(payload.pack_mode==PackMode::none)return 0;
 const auto refuse=[&diagnostics](const std::string& line){
 diagnostics.report(ZODIAC_LOG_ERROR,line);

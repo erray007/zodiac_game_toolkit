@@ -420,6 +420,8 @@ SUBCASE("every example compiles without a message and runs to the end")
 REQUIRE_FALSE(pages.examples.empty());
 asIScriptContext* context=engine->CreateContext();
 REQUIRE(context!=nullptr);
+// As a game runs by default ([files] host_paths on).
+runtime.vfs().set_host_paths(true);
 int index=0;
 for(const Example& example:pages.examples){
 const fs::path base=folder.path()/("example_"+std::to_string(++index));

@@ -1,5 +1,6 @@
 #include <core/payload.hpp>
 #include <core/path_utf8.hpp>
+#include <core/vfs/path.hpp>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -129,7 +130,7 @@ return ~crc;
 std::string serialize_payload(const GamePayload& payload)
 {
 const std::string file=generic_utf8(payload.diagnostics.file);
-std::size_t size=kMagic.size()+4+4+payload.kit_version.size()+4+payload.game_name.size()+strings_size(payload.requested)+4+strings_size(payload.core_exclude)+4+4+file.size()+4+4+4+4+4+payload.pack_key.size()+4+payload.build_id.size()+4+4;
+std::size_t size=kMagic.size()+4+4+payload.kit_version.size()+4+payload.game_name.size()+strings_size(payload.requested)+4+strings_size(payload.core_exclude)+4+4+file.size()+4+4+4+4+4+payload.pack_key.size()+4+payload.build_id.size()+4+payload.data_folder.size()+4+4;
 for(const PayloadModule& module:payload.modules)size+=4+module.name.size()+4+module.version.size()+4;
 for(const PayloadScript& script:payload.scripts)size+=4+script.section.size()+4+4+script.bytecode.size();
 Writer out(size);
@@ -155,6 +156,7 @@ out.u32(payload.pack_writable?1u:0u);
 out.u32(payload.host_paths?1u:0u);
 out.str(payload.pack_key);
 out.str(payload.build_id);
+out.str(payload.data_folder);
 out.count(payload.scripts.size());
 for(const PayloadScript& script:payload.scripts){
 out.str(script.section);
@@ -210,6 +212,11 @@ if(!payload.build_id.empty()&&(payload.build_id.size()!=kPayloadBuildIdSize||!st
 payload.pack_mode=static_cast<PackMode>(pack_mode);
 payload.pack_writable=pack_writable==1;
 payload.host_paths=host_paths==1;
+if(!in.str(payload.data_folder))return damaged("truncated");
+if(!payload.data_folder.empty()){
+const auto folder=vfs::data_folder_path(payload.data_folder);
+if(!folder||*folder!=payload.data_folder)return damaged("invalid data folder");
+}
 if(!in.count(count,12))return damaged("truncated");
 payload.scripts.resize(count);
 for(PayloadScript& script:payload.scripts){

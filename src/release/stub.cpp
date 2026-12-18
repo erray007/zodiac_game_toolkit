@@ -62,6 +62,7 @@ return exit_start_error;
 }
 project.root=root;
 project.name=payload.game_name;
+project.data_folder=payload.data_folder;
 project.main_script=(root/path_from_utf8(main->section)).lexically_normal();
 for(const std::string& name:payload.requested){
 const PayloadModule* module=find_module(payload,name);

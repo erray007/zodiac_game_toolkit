@@ -286,6 +286,19 @@ break;
 return !is_device_stem(name.substr(0,name.find('.')));
 }
 
+std::optional<std::string> data_folder_path(std::string_view text)
+{
+std::string path(text);
+for(char& c:path)if(c=='\\')c='/';
+for(std::size_t at=0;;){
+const std::size_t cut=path.find('/',at);
+if(!valid_name(std::string_view(path).substr(at,cut==std::string::npos?std::string::npos:cut-at)))return std::nullopt;
+if(cut==std::string::npos)break;
+at=cut+1;
+}
+return path;
+}
+
 namespace {
 // The fold of utf8, piece by piece: emit(bytes, count) for each byte run of the result, in order; stops (returning false) as
 // soon as emit does.

@@ -161,6 +161,7 @@ payload.modules.push_back({info->name,info->version,is_static?zodiac::LinkMode::
 }
 payload.core_exclude=project->core_exclude;
 payload.host_paths=project->files.host_paths;
+payload.data_folder=project->data_folder;
 payload.scripts.push_back({to_utf8(project->main_script.lexically_relative(project->root)),true,std::move(*bytecode)});
 return payload;
 }
@@ -481,6 +482,28 @@ INFO(join(started.lines));
 CHECK(started.code==0);
 CHECK(started.lines.empty());
 CHECK(read_file(user_data.dir()/"stub_game"/"s.txt")=="from the game folder!");
+}
+
+TEST_CASE("start puts data:/ in [game] data_folder, as zodiac run does, and host paths are on by default")
+{
+const TempDir folder;
+const TempDir user_data;
+const ScopedEnv data_home(data_variable,user_data.dir());
+zodiac::GamePayload payload;
+{
+const TempDir source;
+write_file(source.dir()/"zodiac.toml","[game]\nname = \"stub_game\"\nmain = \"main.zs\"\ndata_folder = \"Erray Games\\\\Stub Game\"\n");
+write_file(source.dir()/"main.zs","int main(){if(!write_file(\"data:/s.txt\", \"saved\"))return 3;string there=app_data_folder()+\"Erray Games/Stub Game/s.txt\";return read_file(there)==\"saved\"?0:4;}\n");
+payload=payload_of(source.dir());
+}
+CHECK(payload.data_folder=="Erray Games/Stub Game");
+CHECK(payload.host_paths);
+const Started started=start_in(folder.dir(),payload);
+INFO(join(started.lines));
+CHECK(started.code==0);
+CHECK(started.lines.empty());
+CHECK(read_file(user_data.dir()/"Erray Games"/"Stub Game"/"s.txt")=="saved");
+CHECK_FALSE(fs::exists(user_data.dir()/"stub_game"));
 }
 
 namespace {

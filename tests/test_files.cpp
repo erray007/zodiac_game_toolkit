@@ -4,6 +4,7 @@
 // date_time::now(), reads at the 64 KiB buffer's edges, and a sparse file of more than 4 GiB read at its end (Review Focus 3).
 #include "script_fixture.hpp"
 #include "sparse_file.hpp"
+#include <core/path_utf8.hpp>
 #include <core/vfs/vfs.hpp>
 #include <platform/clock.hpp>
 #include <core/vfs/folder_source.hpp>
@@ -399,6 +400,41 @@ CHECK(holds(fixture,"return create_directory(\"x\", false)&&create_directory(\"x
 CHECK(text_of(fixture,"write_file(\"a/b/f.txt\", \"x\"); bool removed=delete_directory(\"a\"); return removed+\",\"+last_file_error();")=="false,cannot delete \"a\": directory not empty");
 CHECK(holds(fixture,"return delete_directory(\"a\", true)&&!directory_exists(\"a\")&&delete_directory(\"x/y\")&&last_file_error()==\"\";"));
 CHECK(text_of(fixture,"return join(list_directories(\"\"), \"|\");")=="x");
+}
+
+TEST_CASE("app_data_folder is the per-user data folder as a host path ending in /, which file helpers open with host paths on")
+{
+ScriptFixture fixture;
+fixture.vfs.set_host_paths(true);
+const fs::path folder=zodiac::platform::user_data_folder();
+REQUIRE_FALSE(folder.empty());
+std::string expected=utf8(folder);
+#ifndef _WIN32
+expected.insert(0,"host:");
+#endif
+if(expected.back()!='/')expected.push_back('/');
+CHECK(text_of(fixture,"return app_data_folder()+\"|\"+last_file_error();")==expected+"|");
+// A file below it, named by the script's own concatenation, is the host file (the folder made first, as a fresh runner may lack it).
+fs::create_directories(folder);
+const fs::path probe=folder/zodiac::path_from_utf8("zodiac app data probe "+std::to_string(reinterpret_cast<std::uintptr_t>(&fixture))+".txt");
+const std::string name=utf8(probe.filename());
+REQUIRE(holds(fixture,"return write_file(app_data_folder()+\""+name+"\", \"probe\");"));
+CHECK(contents(probe)=="probe");
+CHECK(holds(fixture,"return delete_file(app_data_folder()+\""+name+"\");"));
+CHECK_FALSE(fs::exists(probe));
+#ifndef _WIN32
+// No folder at all (neither variable usable): "" and the reason.
+const char* data=std::getenv("XDG_DATA_HOME");
+const std::optional<std::string> saved_data=data?std::optional<std::string>(data):std::nullopt;
+const char* home=std::getenv("HOME");
+const std::optional<std::string> saved_home=home?std::optional<std::string>(home):std::nullopt;
+unsetenv("XDG_DATA_HOME");
+unsetenv("HOME");
+const std::string none=text_of(fixture,"return \"[\"+app_data_folder()+\"]\"+last_file_error();");
+if(saved_data)setenv("XDG_DATA_HOME",saved_data->c_str(),1);
+if(saved_home)setenv("HOME",saved_home->c_str(),1);
+CHECK(none=="[]no per-user application data folder was found");
+#endif
 }
 
 TEST_CASE("list_files and list_directories give sorted names")
