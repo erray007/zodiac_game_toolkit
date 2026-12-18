@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Checks the user reference in docs/api and its HTML rendering, and extracts its C and C++ examples for the build to compile (Task 14 of
+the library-and-packs plan).
+
+    python -I tools/check_docs.py check <docs/api> [--project-file <src/core/project_file.hpp>] [--plugin-headers <include/zodiac>]
+    python -I tools/check_docs.py check-html <html folder> [--pages <docs/api>]
+    python -I tools/check_docs.py extract <docs/api> <out_dir>
+
+check reports every problem as one line "<page>:<line>: <problem>" and exits 1 when there is one, 0 otherwise:
+- Links: every relative link (a file, a folder, "#anchor" or "file.md#anchor") of every page must name an existing file or folder, and an
+  anchor must name a heading of the page it points into. Anchors follow GitHub's rules (github-slugger): the heading's text (inline code
+  marks and link syntax dropped) in lower case, every character but letters, digits, spaces, "-" and "_" dropped, each space made "-";
+  a repeated slug gets "-1", "-2" and so on, in page order. Links with a scheme (https:, mailto:) and links inside code are not checked.
+- The Markdown subset (what tools/render_docs.py renders the way GitHub does): heading text outside code spans is ASCII without "<"
+  (GitHub reads "<x>" as HTML, and slugs non-ASCII punctuation by rules this checker does not copy); prose outside code spans holds no "<"
+  (HTML) and no "*" (emphasis); a heading's closing "#" run needs a space before it, so "## C#" keeps its "#".
+- Page shape (so NVDA's heading and link lists work): one H1, on the first line; the second heading is "## Contents", whose section links
+  to every other heading of the page; every other heading's section (up to the next heading) ends with the line
+  "[Back to contents](#contents)"; every page but index.md links to index.md, and index.md links to every page; heading texts are unique
+  within a page; no tables (a line starting with "|") and no images ("![") outside code; every fenced block names its language and is
+  closed.
+- With --project-file, the zodiac.toml page (project-file.md) has a heading "[<section>] section" for every section and "[<section>] <key>"
+  for every key of project_file.hpp's project_file_keys, the list load_project warns against (a table inside a section, such as
+  build.sign, is a section of its own).
+- With --plugin-headers, every line of the plugin page's "c declaration" blocks is in plugin.h and of its "cpp declaration" blocks in
+  plugin.hpp, compared without comments and with white space kept only between two word characters; a line ending in ";" may also stand
+  for a definition, whose body follows its text there.
+check-html checks the pages tools/render_docs.py wrote: each has lang="en" and a <title>, and every relative href names a file of the
+folder and, after "#", an id of that file. With --pages, every page of that folder has its .html.
+extract writes the body of every fenced block whose language is c or cpp to <out_dir>/<page stem>_<line>.<c|cpp> (line: the opening
+fence's; "-" in the stem made "_"), after removing the .c and .cpp files out_dir held, and prints the written paths, one per line. A block
+whose info string goes on with the word "declaration" ("```c declaration") quotes declarations, not a whole source file, and is left out.
+Exit 0, or 2 on a usage error.
+"""
+
+import argparse
+import re
+import sys
+from html.parser import HTMLParser
+from pathlib import Path
+
+FENCE = re.compile(r"^ {0,3}(`{3,})(.*)$")
+# A closing run of "#" counts only after white space, as CommonMark says: "## C#" is the heading "C#".
+HEADING = re.compile(r"^(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+# Link text may hold one level of balanced brackets, as "[[pack] writable](project-file.md#pack-writable)" does.
+LINK = re.compile(r"!?\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(([^)\s]*)\)")
+CODE_SPAN = re.compile(r"(`+)(.+?)\1")
+SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+# github-slugger's removal set, restricted to ASCII (headings must be ASCII, see check): every punctuation mark but "-" and "_".
+SLUG_DROP = re.compile(r"[\x00-\x1f!-,./:-@\[-^`{-~]")
+BACK_LINK = "[Back to contents](#contents)"
+EXAMPLE_EXTENSIONS = {"c": ".c", "cpp": ".cpp"}
+HEADERS = {"c": "plugin.h", "cpp": "plugin.hpp"}
+
+
+def slug(text: str) -> str:
+    """GitHub's anchor for a heading text, before the duplicate suffix."""
+    return SLUG_DROP.sub("", text.lower()).replace(" ", "-")
+
+
+def heading_text(raw: str) -> str:
+    """The text GitHub slugs: inline code marks removed (their content kept) and links reduced to their text."""
+    text = CODE_SPAN.sub(lambda match: match.group(2), raw)
+    return LINK.sub(lambda match: match.group(1), text)
+
+
+class Page:
+    """One parsed page: headings (level, text, slug, line), links (target, line), fenced blocks (language, line, body), the lines
+    outside code (line, text, the text with code spans removed) and the Markdown subset's problems (line, text)."""
+
+    def __init__(self, name: str, text: str):
+        self.name = name
+        self.headings = []
+        self.links = []
+        self.blocks = []
+        self.prose = []
+        self.problems = []
+        seen = {}
+        fence = None
+        for number, line in enumerate(text.splitlines(), start=1):
+            match = FENCE.match(line)
+            if fence is not None:
+                if match and match.group(1).startswith(fence[0]) and not match.group(2).strip():
+                    self.blocks.append((fence[1], fence[2], "\n".join(fence[3]) + "\n"))
+                    fence = None
+                else:
+                    fence[3].append(line)
+                continue
+            if match:
+                language = match.group(2).strip()
+                if not language:
+                    self.problems.append((number, "a fenced block must name its language"))
+                fence = (match.group(1), language, number, [])
+                continue
+            stripped = CODE_SPAN.sub("", line)
+            self.prose.append((number, line, stripped))
+            heading = HEADING.match(line)
+            if heading:
+                raw = heading.group(2) or ""
+                outside = CODE_SPAN.sub("", raw)
+                if "<" in outside or any(ord(c) > 127 for c in outside):
+                    self.problems.append((number, 'heading text outside code spans must be ASCII without "<"'))
+                text_of = heading_text(raw)
+                base = slug(text_of)
+                anchor = base
+                if anchor in seen:
+                    count = seen[base]
+                    while anchor in seen:
+                        count += 1
+                        anchor = f"{base}-{count}"
+                    seen[base] = count
+                seen[anchor] = 0
+                self.headings.append((len(heading.group(1)), text_of, anchor, number))
+            elif "<" in stripped:
+                self.problems.append((number, 'GitHub reads "<" outside a code span as HTML; put the text in a code span'))
+            # A link's text is prose too (only its target is left out): a "*" there would be emphasis on GitHub.
+            elif "*" in LINK.sub(lambda link: link.group(1), stripped):
+                self.problems.append((number, 'GitHub reads "*" outside a code span as emphasis; put the text in a code span'))
+            for link in LINK.finditer(stripped):
+                if link.group(0).startswith("!"):
+                    continue
+                self.links.append((link.group(2), number))
+        if fence is not None:
+            self.problems.append((fence[2], "the fenced block is not closed"))
+
+    def anchors(self) -> set:
+        return {anchor for _, _, anchor, _ in self.headings}
+
+
+def read_pages(folder: Path) -> dict:
+    return {path.name: Page(path.name, path.read_text(encoding="utf-8")) for path in sorted(folder.glob("*.md"))}
+
+
+def link_problems(folder: Path, pages: dict) -> list:
+    problems = []
+    for page in pages.values():
+        for target, number in page.links:
+            if not target:
+                problems.append((page.name, number, "an empty link target"))
+                continue
+            if SCHEME.match(target):
+                continue
+            path_part, _, anchor = target.partition("#")
+            if path_part:
+                resolved = (folder / path_part).resolve()
+                if not resolved.exists():
+                    problems.append((page.name, number, f'"{target}" names a file that does not exist'))
+                    continue
+                into = pages.get(resolved.name) if resolved.parent == folder.resolve() else None
+                if into is None and anchor and resolved.suffix == ".md":
+                    into = Page(resolved.name, resolved.read_text(encoding="utf-8"))
+            else:
+                into = page
+            if anchor and (into is None or anchor not in into.anchors()):
+                problems.append((page.name, number, f'"{target}" names an anchor that no heading has'))
+    return problems
+
+
+def shape_problems(pages: dict) -> list:
+    problems = []
+    for page in pages.values():
+        for number, problem in page.problems:
+            problems.append((page.name, number, problem))
+        for number, line, stripped in page.prose:
+            if line.lstrip().startswith("|"):
+                problems.append((page.name, number, "tables read badly in a screen reader; use a list"))
+            if "![" in stripped:
+                problems.append((page.name, number, "images are not allowed; describe it in text"))
+        headings = page.headings
+        if not headings or headings[0][0] != 1 or headings[0][3] != 1:
+            problems.append((page.name, 1, "the page must start with its H1 title on the first line"))
+        for level, text, _, number in headings[1:]:
+            if level == 1:
+                problems.append((page.name, number, f'"{text}" is a second H1'))
+        texts = {}
+        for _, text, _, number in headings:
+            if text in texts:
+                problems.append((page.name, number, f'the heading "{text}" repeats line {texts[text]}'))
+            else:
+                texts[text] = number
+        if len(headings) < 2 or headings[1][1] != "Contents" or headings[1][0] != 2:
+            problems.append((page.name, headings[1][3] if len(headings) > 1 else 1, 'the second heading must be "## Contents"'))
+            continue
+        lines = {number: line for number, line, _ in page.prose}
+        contents_start = headings[1][3]
+        contents_end = headings[2][3] if len(headings) > 2 else max(lines, default=contents_start) + 1
+        listed = {target[1:] for target, number in page.links if contents_start < number < contents_end and target.startswith("#")}
+        for index, (level, text, anchor, number) in enumerate(headings):
+            if index < 2:
+                continue
+            if anchor not in listed:
+                problems.append((page.name, number, f'the Contents list has no link to "{text}"'))
+            end = headings[index + 1][3] if index + 1 < len(headings) else None
+            body = [lines[n] for n in sorted(lines) if n > number and (end is None or n < end) and lines[n].strip()]
+            if not body or body[-1].strip() != BACK_LINK:
+                problems.append((page.name, number, f'the section "{text}" must end with {BACK_LINK}'))
+        if page.name != "index.md" and not any(target.partition("#")[0] == "index.md" for target, _ in page.links):
+            problems.append((page.name, 1, "the page must link to index.md"))
+    index = pages.get("index.md")
+    if index is None:
+        problems.append(("index.md", 1, "docs/api needs index.md, the table of contents"))
+    else:
+        linked = {target.partition("#")[0] for target, _ in index.links}
+        for name in pages:
+            if name != "index.md" and name not in linked:
+                problems.append(("index.md", 1, f"the table of contents has no link to {name}"))
+    return problems
+
+
+def project_file_keys(header: str) -> tuple:
+    """The sections and (section, key) pairs of project_file.hpp's project_file_keys array: its {"section","key"} entries."""
+    block = re.search(r"project_file_keys\[\]=\{(.*?)\n\};", header, re.S)
+    keys = set(re.findall(r'\{"([\w.]+)","(\w+)"\}', block.group(1))) if block else set()
+    return {section for section, _ in keys}, keys
+
+
+# What project_file_keys must find at least, so a change of project_file.hpp's layout that the pattern no longer sees fails loudly.
+KNOWN_KEYS = {("game", "main"), ("game", "name"), ("modules", "static"), ("diagnostics", "console"), ("build.sign", "command"), ("pack", "writable"), ("release", "run_as_admin")}
+
+
+def project_file_problems(pages: dict, header: str) -> list:
+    sections, keys = project_file_keys(header)
+    problems = []
+    missing = KNOWN_KEYS - keys
+    if missing:
+        problems.append(("project-file.md", 1, f"check_docs.py no longer finds {sorted(missing)} in project_file.hpp's project_file_keys; update project_file_keys"))
+    page = pages.get("project-file.md")
+    if page is None:
+        return problems + [("project-file.md", 1, "docs/api needs project-file.md, the zodiac.toml reference")]
+    texts = {text for _, text, _, _ in page.headings}
+    for section in sorted(sections):
+        if f"[{section}] section" not in texts:
+            problems.append(("project-file.md", 1, f'no heading "[{section}] section"'))
+    for section, key in sorted(keys):
+        if f"[{section}] {key}" not in texts:
+            problems.append(("project-file.md", 1, f'no heading "[{section}] {key}" for the key project_file_keys lists'))
+    return problems
+
+
+def normalized_code(text: str) -> str:
+    """C or C++ text without comments, its white space kept, as one space, only between two word characters."""
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"(?<=\W) | (?=\W)", "", text)
+
+
+def header_problems(pages: dict, headers: Path) -> list:
+    problems = []
+    page = pages.get("plugins.md")
+    if page is None:
+        return [("plugins.md", 1, "docs/api needs plugins.md, the plugin reference")]
+    texts = {language: normalized_code((headers / name).read_text(encoding="utf-8")) for language, name in HEADERS.items()}
+    quoted = 0
+    for info, number, body in page.blocks:
+        words = info.split()
+        if len(words) != 2 or words[1] != "declaration" or words[0] not in HEADERS:
+            continue
+        text = texts[words[0]]
+        for offset, line in enumerate(body.splitlines(), start=1):
+            wanted = normalized_code(line)
+            if not wanted:
+                continue
+            quoted += 1
+            if wanted in text or (wanted.endswith(";") and wanted[:-1] + "{" in text):
+                continue
+            problems.append(("plugins.md", number + offset, f'"{line.strip()}" is not in {HEADERS[words[0]]}'))
+    if not quoted:
+        problems.append(("plugins.md", 1, "plugins.md quotes no declaration of plugin.h or plugin.hpp"))
+    return problems
+
+
+def check(folder: Path, project_file: Path = None, plugin_headers: Path = None) -> list:
+    pages = read_pages(folder)
+    problems = link_problems(folder, pages) + shape_problems(pages)
+    if project_file is not None:
+        problems += project_file_problems(pages, project_file.read_text(encoding="utf-8"))
+    if plugin_headers is not None:
+        problems += header_problems(pages, plugin_headers)
+    return sorted(problems)
+
+
+class HtmlPage(HTMLParser):
+    """The ids, the hrefs (with their lines), the html element's lang and whether a <title> with text exists."""
+
+    def __init__(self, text: str):
+        super().__init__(convert_charrefs=True)
+        self.ids = set()
+        self.hrefs = []
+        self.lang = None
+        self.title = ""
+        self.in_title = False
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if "id" in values:
+            self.ids.add(values["id"])
+        if tag == "html":
+            self.lang = values.get("lang")
+        if tag == "title":
+            self.in_title = True
+        if tag == "a" and "href" in values:
+            self.hrefs.append((values["href"], self.getpos()[0]))
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+
+
+def check_html(folder: Path, pages: Path = None) -> list:
+    parsed = {path.name: HtmlPage(path.read_text(encoding="utf-8")) for path in sorted(folder.glob("*.html"))}
+    problems = []
+    if "index.html" not in parsed:
+        problems.append(("index.html", 1, "the rendered manual has no index.html"))
+    if pages is not None:
+        for page in sorted(pages.glob("*.md")):
+            if page.with_suffix(".html").name not in parsed:
+                problems.append((page.with_suffix(".html").name, 1, f"{page.name} was not rendered"))
+    for name, page in parsed.items():
+        if page.lang != "en":
+            problems.append((name, 1, 'the html element needs lang="en"'))
+        if not page.title.strip():
+            problems.append((name, 1, "the page needs a <title>"))
+        for href, number in page.hrefs:
+            if SCHEME.match(href):
+                continue
+            path_part, _, anchor = href.partition("#")
+            target = path_part or name
+            into = parsed.get(target)
+            if into is None:
+                if not (folder / target).exists():
+                    problems.append((name, number, f'"{href}" names a file that does not exist'))
+                continue
+            if anchor and anchor not in into.ids:
+                problems.append((name, number, f'"{href}" names an id that {target} lacks'))
+    return sorted(problems)
+
+
+def extract(folder: Path, out_dir: Path) -> list:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in list(out_dir.glob("*.c")) + list(out_dir.glob("*.cpp")):
+        old.unlink()
+    written = []
+    for name, page in read_pages(folder).items():
+        for info, number, body in page.blocks:
+            words = info.split()
+            extension = EXAMPLE_EXTENSIONS.get(words[0]) if words else None
+            if extension is None or "declaration" in words[1:]:
+                continue
+            target = out_dir / f"{Path(name).stem.replace('-', '_')}_{number}{extension}"
+            target.write_text(body, encoding="utf-8", newline="\n")
+            written.append(target)
+    return written
+
+
+def report(problems: list, prefix: str, folder: Path, done: str) -> int:
+    for page, number, problem in problems:
+        print(f"{prefix}{page}:{number}: {problem}")
+    if problems:
+        print(f"{len(problems)} problems in {folder.as_posix()}", file=sys.stderr)
+        return 1
+    print(done)
+    return 0
+
+
+def main(argv: list) -> int:
+    parser = argparse.ArgumentParser(description="Checks docs/api and its HTML rendering, and extracts its C and C++ examples.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    check_command = commands.add_parser("check")
+    check_command.add_argument("folder", type=Path)
+    check_command.add_argument("--project-file", type=Path)
+    check_command.add_argument("--plugin-headers", type=Path)
+    html_command = commands.add_parser("check-html")
+    html_command.add_argument("folder", type=Path)
+    html_command.add_argument("--pages", type=Path)
+    extract_command = commands.add_parser("extract")
+    extract_command.add_argument("folder", type=Path)
+    extract_command.add_argument("out_dir", type=Path)
+    arguments = parser.parse_args(argv)
+    if arguments.command == "extract":
+        for path in extract(arguments.folder, arguments.out_dir):
+            print(path.as_posix())
+        return 0
+    if arguments.command == "check-html":
+        problems = check_html(arguments.folder, arguments.pages)
+        return report(problems, f"{arguments.folder.as_posix()}/", arguments.folder, f"the rendered manual is fine: {len(list(arguments.folder.glob('*.html')))} pages")
+    problems = check(arguments.folder, arguments.project_file, arguments.plugin_headers)
+    return report(problems, "docs/api/", arguments.folder, f"docs/api is fine: {len(read_pages(arguments.folder))} pages")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

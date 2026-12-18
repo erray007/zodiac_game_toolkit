@@ -32,7 +32,8 @@
 // texts, elements stored in one block next to the length (no separate header allocation), geometric growth, native sort/find/
 // equality for primitive and string elements, callback sorts that work on a copy, and no generic calling convention.
 // Contract:
-// - register_array(engine) registers the template array<T> (asOBJ_REF|asOBJ_GC|asOBJ_TEMPLATE, the default array type, so
+// - register_array(engine) first installs the engine's context pool (install_context_pool, core/types/script_calls.hpp), then
+//   registers the template array<T> (asOBJ_REF|asOBJ_GC|asOBJ_TEMPLATE, the default array type, so
 //   T[] works) with native calling conventions, keeping the add-on's template callback, type-info cache (opCmp/opEquals
 //   found once per instance), garbage-collector behaviours (reference count, flag, enumerate and release references; an
 //   instance is only garbage collected when its elements can form cycles) and copy semantics (opAssign copies elements:
@@ -55,8 +56,9 @@
 //   "type \"<name>\" has no opEquals or opCmp method" ("... more than one ..." when overloads are ambiguous).
 // - Callback sorts (sort(less), and sort()/sort_descending() through opCmp) are stable and all-or-nothing: they sort a copy
 //   (holding a reference to every handle) and write it back only when every call finished. A call that throws or aborts
-//   leaves the array unchanged and passes the exception (same text) or the abort on to the caller; a compare that inserts
-//   elements stops the sort with "the array changed while it was sorted".
+//   leaves the array unchanged and passes the exception (same text) or the abort on to the caller; a suspended call raises
+//   "the script function did not finish" (ScriptCalls, core/types/script_calls.hpp); a compare that inserts elements stops
+//   the sort with "the array changed while it was sorted".
 // - While a callback sort, find, contains or opEquals runs, the arrays involved are busy: remove_at, remove_last,
 //   remove_range, clear, a shrinking resize and opAssign raise "the array changed while it was sorted" (during a sort) or
 //   "the array changed while it was searched" and change nothing, so script code can never free an element still being
@@ -72,6 +74,29 @@
 
 namespace zodiac {
 struct ArrayCache;
+class String;
+#if defined(ZODIAC_TEST_HOOKS)
+namespace testing {
+// Test hook (ZODIAC_TEST_HOOKS trees only): time stamp counter cycles spent in each step of making and freeing array<string>
+// arrays through create_strings (dictionary keys()), summed per thread (thread_local): each thread's arrays add to that thread's
+// sums, and a bench reads those of the thread that runs its scripts.
+struct StringArraySteps {
+std::uint64_t arrays;
+std::uint64_t array_malloc;
+std::uint64_t type_add_ref;
+std::uint64_t slots_alloc;
+std::uint64_t strings;
+std::uint64_t string_alloc;
+std::uint64_t string_copy;
+std::uint64_t string_destroy;
+std::uint64_t string_free;
+std::uint64_t slots_free;
+std::uint64_t type_release;
+std::uint64_t array_free;
+};
+StringArraySteps& string_array_steps() noexcept;
+}
+#endif
 
 class ScriptArray {
 public:
@@ -82,6 +107,25 @@ static ScriptArray* create(asITypeInfo* type) noexcept;
 static ScriptArray* create(asITypeInfo* type,int length) noexcept;
 static ScriptArray* create(asITypeInfo* type,int length,const void* value) noexcept;
 static ScriptArray* create_from_list(asITypeInfo* type,void* list) noexcept;
+// An empty array<string> (type must hold Zodiac's string) with room for exactly capacity elements, for a native producer that
+// then appends each element with append_string: no default construction and assignment per element, one block for the slots.
+// cache, when not null, is cache_for(type), which a caller that makes many such arrays keeps: finding it again costs a lookup of
+// the type's user data under the engine's lock (on Windows a semaphore wait and release, two system calls) per array.
+// nullptr after a raised failure.
+static ScriptArray* create_strings(asITypeInfo* type,int capacity,ArrayCache* cache=nullptr) noexcept;
+// The per-type data every array of type uses, made once per type; nullptr after a raised failure. It lives as long as the type.
+static ArrayCache* cache_for(asITypeInfo* type) noexcept;
+// Appends a copy of text, copy-constructed in memory from asAllocMem (as the engine allocates value types), into the room
+// create_strings made; false after a raised failure ("out of memory", or past that room).
+bool append_string(const String& text) noexcept;
+// An empty array of type with room for exactly capacity elements, for a native producer that then appends objects it already
+// has with append_adopted: no element is default constructed to be replaced (dictionary clone() builds array<dictionary>
+// this way, without throwaway dictionaries). nullptr after a raised failure.
+static ScriptArray* create_reserved(asITypeInfo* type,int capacity) noexcept;
+// Appends object (an element of an array of objects or handles, null only for handles), taking over one reference to it, into
+// the room create_reserved made. False after a raised failure ("out of memory" past that room or for other element types);
+// the reference then stays the caller's.
+bool append_adopted(void* object) noexcept;
 
 void add_ref() const noexcept;
 void release() const noexcept;
@@ -133,6 +177,8 @@ ScriptArray(const ScriptArray&)=delete;
 ScriptArray& operator=(const ScriptArray&)=delete;
 private:
 explicit ScriptArray(asITypeInfo* type) noexcept;
+// An array<string> whose cache is already known (create_strings).
+ScriptArray(asITypeInfo* type,ArrayCache* strings) noexcept;
 ~ScriptArray();
 static ScriptArray* allocate(asITypeInfo* type) noexcept;
 void notify_gc() noexcept;
@@ -164,6 +210,10 @@ mutable bool gc_flag_=false;
 Kind kind_=Kind::int32;
 // Object elements (not handles) are stored as pointers to objects the array owns.
 bool indirect_=false;
+#if defined(ZODIAC_TEST_HOOKS)
+// Made by create_strings: its release is timed into testing::string_array_steps().
+bool timed_=false;
+#endif
 std::uint32_t element_size_=0;
 std::uint32_t count_=0;
 std::uint32_t capacity_=0;
@@ -177,4 +227,15 @@ ArrayCache* cache_=nullptr;
 
 // Registers array<T> as the default array type; throws std::runtime_error naming the declaration the engine refuses.
 void register_array(asIScriptEngine* engine);
+
+namespace array_detail {
+// The search find, find from a start and contains run on bool, integer, enum and floating-point elements (array_fast_paths.cpp): the
+// index of the first of the count elements at data, from start on, equal to value (an element of kind), or -1. data is aligned to
+// the element's size (a heap block is; asserted in debug builds). On x86 with SSE2 it is SIMD: in AVX2 when avx2 is true and the CPU
+// runs AVX2 (avx2 is ignored where find_runs_avx2() is false, so passing true can never run AVX2 code on a CPU without it), in
+// SSE2 otherwise, so the tests run both wherever the CPU allows; elsewhere it is std::find and avx2 changes nothing.
+int find_primitive(ScriptArray::Kind kind,const std::byte* data,std::uint32_t start,std::uint32_t count,const void* value,bool avx2) noexcept;
+// Whether find runs the AVX2 search on this CPU (CPUID and XCR0, asked once before main).
+bool find_runs_avx2() noexcept;
+}
 }

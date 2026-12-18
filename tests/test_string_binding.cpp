@@ -109,6 +109,19 @@ CHECK(holds(fixture,"\"\".empty()&&!\"a\".empty()"));
 CHECK(holds(fixture,"\"a\\x00b\".byte_length()==3&&\"a\\x00b\".length()==3"));
 CHECK(error_of(fixture,"string s=\"abc\"[3];")=="index out of range");
 CHECK(error_of(fixture,"string s=\"abc\"[-1];")=="index out of range");
+// s[i] on text already known to be ASCII (length() scanned it) takes the one-byte leaf: its edges, heap text, and the strings it makes.
+CHECK(error_of(fixture,"string t=\"abc\";int n=t.length();string s=t[n];")=="index out of range");
+CHECK(error_of(fixture,"string t=\"abc\";int n=t.length();string s=t[-1];")=="index out of range");
+REQUIRE(fixture.run("bool main(){string t=\"a text long enough to live on the heap\";int n=t.length();string c=t[n-1];string d=t[0]+t[2];"
+"return c==\"p\"&&c.length()==1&&c.byte_length()==1&&d==\"at\"&&!t[1].empty()&&t[1]==\" \"&&(t[0]+\"!\")==\"a!\";}","bool main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnByte()!=0);
+// Text whose one byte is not ASCII ("\xFF", not valid UTF-8) takes the fallback, the same character the general path gives; ASCII text
+// that was scanned, then grows by a multibyte character, is indexed by characters again (its meta no longer says ASCII).
+REQUIRE(fixture.run("bool main(){string t=\"\\xFF\";int n=t.length();string c=t[0];"
+"string u=\"abc\";int m=u.length();u+=\"\xC5\x9F\";"
+"return n==1&&c==t.substr(0,1)&&c.byte_length()==1&&m==3&&u.length()==4&&u[3]==\"\xC5\x9F\"&&u[3].byte_length()==2&&u[0]==\"a\"&&u[2]==\"c\";}","bool main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnByte()!=0);
+CHECK(error_of(fixture,"string u=\"abc\";int m=u.length();u+=\"\xC5\x9F\";string c=u[4];")=="index out of range");
 CHECK(error_of(fixture,"uint c=\"abc\".code_at(3);")=="index out of range");
 CHECK(error_of(fixture,"uint8 b=\"\xC5\x9F\".byte_at(2);")=="index out of range");
 }
@@ -304,6 +317,29 @@ REQUIRE(fixture.run("string main(){string s=\"a\";s+=5;s+=\" \";s+=0.5f;s+=true;
 CHECK(fixture.returned_string()=="a5 0.5truea5 0.5true");
 REQUIRE(fixture.run("string main(){string s;s=7;string t;t=2.5;string u;u=false;return s+t+u;}","string main()")==asEXECUTION_FINISHED);
 CHECK(fixture.returned_string()=="72.5false");
+}
+
+TEST_CASE("string + string gives the right bytes and count at every size around the inline limit")
+{
+ScriptFixture fixture;
+// Every pair of sizes from 0 to 26 (inline and heap operands, inline and heap results): the bytes, the byte length and the character
+// count (the count of a result is carried over from the operands, so a wrong one shows here), for ASCII and for Turkish text.
+REQUIRE(fixture.run("bool main(){string low=\"abcdefghijklmnopqrstuvwxyz\";string high=\"ABCDEFGHIJKLMNOPQRSTUVWXYZ\";"
+"for(int i=0;i<=26;++i)for(int j=0;j<=26;++j){string a=low.substr(0,i);string b=high.substr(0,j);string c=a+b;"
+"if(c.byte_length()!=i+j||c.length()!=i+j||c.substr(0,i)!=a||c.substr(i)!=b)return false;"
+"for(int k=0;k<i+j;++k)if(c.byte_at(k)!=(k<i?a.byte_at(k):b.byte_at(k-i)))return false;}"
+"for(int i=0;i<=11;++i)for(int j=0;j<=11;++j){string a=\"\xC5\x9F\".repeat(i);string b=\"\xC4\xB1\".repeat(j);string c=a+b;"
+"if(c.byte_length()!=2*(i+j)||c.length()!=i+j||c.substr(0,i)!=a||c.substr(i)!=b)return false;}"
+"return true;}","bool main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnByte()!=0);
+// A lead byte at a's end completed by b's first byte: one character across the join, so the count is not the sum (3, not 4); an empty
+// a before such a b; a heap operand holding short text (assigned over long text); a result that just fits inline and one that does not.
+CHECK(holds(fixture,"(\"x\\xC5\"+\"\\x9Fy\").length()==3&&(\"x\\xC5\"+\"\\x9Fy\")==\"x\xC5\x9Fy\""));
+CHECK(holds(fixture,"(\"\"+\"\\x9Fy\").length()==2&&(\"\\x9Fy\"+\"\").length()==2&&(\"\"+\"\").empty()"));
+REQUIRE(fixture.run("bool main(){string h=\"a text long enough to live on the heap\";h=\"ab\";string c=h+\"cd\";string d=\"cd\"+h;"
+"string e=\"0123456789012\"+\"3456789012\";string f=\"0123456789012\"+\"34567890123\";"
+"return c==\"abcd\"&&c.length()==4&&d==\"cdab\"&&e.length()==23&&e==\"01234567890123456789012\"&&f.length()==24&&f.byte_at(23)==0x33;}","bool main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnByte()!=0);
 }
 
 TEST_CASE("comparison is byte order and works with the array")

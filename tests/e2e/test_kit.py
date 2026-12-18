@@ -29,8 +29,29 @@ def names(folder, pattern):
     return sorted(p.name for p in Path(folder).glob(pattern) if p.is_file())
 
 
+def restore_environment(key, value):
+    if value is None:
+        os.environ.pop(key, None)
+    else:
+        os.environ[key] = value
+
+
+def isolate_user_data(test):
+    """Points APPDATA and XDG_DATA_HOME, where a game's data:/ folder lives, into a temporary folder of the test for every subprocess it
+    starts (each one inherits os.environ, and the env dicts built here copy it), so neither the kit nor a built game writes player data
+    outside the test's temporary folders. The old values come back, and the folder goes, when the test ends."""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    for key in ("APPDATA", "XDG_DATA_HOME"):
+        test.addCleanup(restore_environment, key, os.environ.get(key))
+        os.environ[key] = folder.name
+
+
 @unittest.skipUnless(os.name == "nt", "the kit is Windows only for now")
 class KitTest(unittest.TestCase):
+    def setUp(self):
+        isolate_user_data(self)
+
     def test_layout(self):
         self.assertTrue(KIT.is_dir(), "ZODIAC_KIT_DIR is not set or not installed: %s" % KIT)
         self.assertEqual({p.name for p in KIT.iterdir()}, TOP_LEVEL)
@@ -43,22 +64,41 @@ class KitTest(unittest.TestCase):
             self.assertIn(dll, dlls)
         self.assertEqual(sorted(p.name for p in (KIT / "bin").iterdir()), sorted(["zodiac.exe", "zodiacw.exe", "ld.lld.exe"] + dlls))
         release = KIT / "lib" / "release"
-        for name in ("libzodiac_release_stub.a", "libzodiac_core_release.a", "libangelscript.a", "link.txt", "toolchain.txt"):
+        for name in ("libzodiac_release_stub.a", "libzodiac_core_release.a", "libangelscript.a", "zodiac_manifest.obj", "zodiac_manifest_admin.obj", "link.txt", "toolchain.txt"):
             self.assertTrue((release / name).is_file(), name)
         # Every toolchain file the link line names is in crt/, and nothing else.
         link = (release / "link.txt").read_text(encoding="utf-8").splitlines()
         wanted = sorted({line.rsplit("/", 1)[1] for line in link if line.startswith("{release_lib}/crt/")})
         self.assertTrue(wanted)
         self.assertEqual(sorted(p.name for p in (release / "crt").iterdir()), wanted)
-        self.assertEqual(sorted(p.name for p in release.iterdir()), sorted(["crt", "libzodiac_release_stub.a", "libzodiac_core_release.a", "libangelscript.a", "link.txt", "toolchain.txt"]))
+        self.assertEqual(sorted(p.name for p in release.iterdir()), sorted(["crt", "libzodiac_release_stub.a", "libzodiac_core_release.a", "libangelscript.a", "zodiac_manifest.obj", "zodiac_manifest_admin.obj", "link.txt", "toolchain.txt"]))
+        # The shipped application manifest (the Segment Heap, asInvoker) is in zodiac.exe, zodiacw.exe and the object every game links; the
+        # administrator object differs only in its execution level.
+        heap_type = b'<heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>'
+        as_invoker = b'<requestedExecutionLevel level="asInvoker" uiAccess="false"/>'
+        as_admin = b'<requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>'
+        for path in (KIT / "bin" / "zodiac.exe", KIT / "bin" / "zodiacw.exe", release / "zodiac_manifest.obj"):
+            data = path.read_bytes()
+            self.assertIn(heap_type, data, path)
+            self.assertIn(as_invoker, data, path)
+            self.assertNotIn(as_admin, data, path)
+        admin = (release / "zodiac_manifest_admin.obj").read_bytes()
+        self.assertIn(heap_type, admin)
+        self.assertIn(as_admin, admin)
+        self.assertNotIn(as_invoker, admin)
         for header in ("plugin.h", "plugin.hpp"):
             self.assertTrue((KIT / "include" / "zodiac" / header).is_file(), header)
         self.assertEqual(sorted(p.name for p in (KIT / "include").iterdir()), ["zodiac"])
         self.assertEqual(sorted(p.name for p in (KIT / "include" / "zodiac").iterdir()), ["plugin.h", "plugin.hpp"])
-        self.assertTrue((KIT / "docs").is_dir())
+        # The manual: every page of docs/api, rendered (the Start menu's "Zodiac manual" opens docs/index.html) and as Markdown, and the style.
+        pages = sorted(p.stem for p in (Path(__file__).resolve().parents[2] / "docs" / "api").glob("*.md"))
+        self.assertIn("index", pages)
+        expected = sorted([f"{stem}.html" for stem in pages] + [f"{stem}.md" for stem in pages] + ["style.css"])
+        self.assertEqual(sorted(p.name for p in (KIT / "docs").iterdir()), expected)
+        self.assertIn('<html lang="en">', (KIT / "docs" / "index.html").read_text(encoding="utf-8"))
         self.assertTrue((KIT / "LICENSE").is_file())
         licenses = (KIT / "THIRD_PARTY_LICENSES").read_text(encoding="utf-8")
-        for text in ("AngelCode Scripting Library", "Mark Gillard", "Apache License", "LLVM Exceptions", "mingw-w64 project", "Henry Spencer", "Todd C. Miller", "Yann Collet", "UNICODE, INC. LICENSE AGREEMENT", "Copyright © 1991-2015 Unicode, Inc.", "UNICODE LICENSE V3", "Unicode Character Database 16.0.0", "derived from AngelScript's scriptarray add-on"):
+        for text in ("AngelCode Scripting Library", "Mark Gillard", "Apache License", "LLVM Exceptions", "mingw-w64 project", "Henry Spencer", "Todd C. Miller", "Yann Collet", "Monocypher 4.0.2", "Copyright (c) 2017-2023, Loup Vaillant", "poly1305-donna (MIT or public domain)", "HACL* packages (MIT)", "Copyright (c) 2016-2022 INRIA, CMU and Microsoft Corporation", "Copyright (c) 2022 Cryspen Sarl","UNICODE, INC. LICENSE AGREEMENT", "Copyright © 1991-2015 Unicode, Inc.", "UNICODE LICENSE V3", "Unicode Character Database 16.0.0", "derived from AngelScript's scriptarray add-on", "an altered version of AngelScript 2.39.0", "its number literal scanner and its compiler", "an exception in a nested script call is cleaned up once"):
             self.assertIn(text, licenses)
 
     def test_modules_are_the_shipped_ones(self):

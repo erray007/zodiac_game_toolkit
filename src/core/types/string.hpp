@@ -42,6 +42,7 @@
 //   read-modify-write operations are used only on 4-aligned 32-bit fields (Heap::hash_known, Rep::meta) and on the heap
 //   block's header (the index pointer), which the allocator aligns; those would fault or tear on a misaligned address.
 #pragma once
+#include <cassert>
 #include <climits>
 #include <compare>
 #include <concepts>
@@ -136,12 +137,14 @@ String(const char* text):String(std::string_view(text)) {}
 // The inline buffer and the sizes are never written by const members. Inline text is copied here, heap text out of line.
 String(const String& other)
 {
-if(other.is_heap()){
+// The size is read once: it decides the path and is the copy's size (reading it again after the test costs the script copy a load).
+const std::uint32_t size=other.rep_.size;
+if((size&heap_bit)!=0){
 copy_heap(other);
 return;
 }
 rep_.storage=other.rep_.storage;
-rep_.size=other.rep_.size;
+rep_.size=size;
 rep_.meta=other.load_meta();
 }
 String(String&& other) noexcept:rep_(other.rep_)
@@ -184,6 +187,20 @@ static String from_number(T value)
 {
 String text;
 text.append(value);
+return text;
+}
+// A string written in place, for I/O that reads straight into a string's storage without a buffer and a copy: fill(data) writes
+// at most capacity bytes at data and returns how many it wrote (more is a bug, asserted in debug builds). Text of up to
+// inline_capacity bytes needs no allocation. A
+// capacity above max_byte_length throws std::bad_alloc; when fill throws, the string is freed.
+template<class Fill>
+static String filled(std::size_t capacity,Fill&& fill)
+{
+String text;
+char* data=text.raw_reserve(capacity);
+const std::size_t size=fill(data);
+assert(size<=capacity&&"String::filled: fill wrote more than the capacity");
+text.raw_set_size(static_cast<std::uint32_t>(size),meta_unknown);
 return text;
 }
 
@@ -447,6 +464,21 @@ String(const char* bytes,std::size_t size,std::uint32_t meta)
 {
 init(bytes,size,meta);
 }
+// One ASCII byte (below 0x80), inline, its count and ASCII flag known: the script s[i] on ASCII text (StringBindingAccess), with no
+// copy loop and no allocation.
+struct OneAsciiByte {
+char value;
+};
+explicit String(OneAsciiByte byte) noexcept
+{
+rep_.storage.buffer[0]=byte.value;
+rep_.storage.buffer[1]='\0';
+rep_.size=1;
+rep_.meta=1|meta_ascii;
+}
+// A string whose fields the caller writes next, every one of them (script_add): nothing is stored twice.
+struct Unset {};
+explicit String(Unset) noexcept {}
 bool is_heap() const noexcept
 {
 return (rep_.size&heap_bit)!=0;
@@ -478,9 +510,12 @@ void init(const char* bytes,std::size_t size,std::uint32_t meta);
 // copy and destroy entry points (string_binding.cpp): with full LTO their default 16-byte placement shifts with the size of
 // unrelated code, and on the measured machines that alone moved copying a heap string from a literal by up to 8 %.
 [[gnu::aligned(64)]] void copy_heap(const String& other);
-[[gnu::aligned(64)]] void release() noexcept;
+// release() and scan() are the slow paths of ~String() and length(), and stay out of line (Task 5c fix round 3): Win64 code gets no
+// shrink-wrapping, so a slow path inlined into a leaf gives the leaf's fast path its stack frame (pushes, sub/add rsp) on every call.
+// The script destructor and length() measured 3-5 % slower than the add-on's on the EPYC 9V45 that way.
+[[gnu::noinline,gnu::aligned(64)]] void release() noexcept;
 void free_index() noexcept;
-int scan() const noexcept;
+[[gnu::noinline]] int scan() const noexcept;
 bool settle_ascii() const noexcept;
 // Computes table_hash() of heap text and caches it.
 std::uint64_t cache_hash() const noexcept;
@@ -515,6 +550,17 @@ std::expected<int,StringError> find_multibyte(std::string_view needle,int start)
 // StringBindingAccess, which checks both preconditions first) are its only callers.
 int find_simple(const char* needle,std::size_t size,int start) const noexcept;
 friend struct StringBindingAccess;
+// The script byte_at's out-of-range path (defined in string_binding.cpp, whose StringBindingAccess holds the leaf): raises the
+// exception and returns a byte. Not noexcept, so the leaf can leave by a musttail call (nothing in it can throw).
+const std::uint8_t& script_byte_out_of_range(int index) const;
+// The script opAdd (StringBindingAccess registers it). The engine returns a string in memory: it passes the address of the result's
+// uninitialized storage first, as the ABI passes a hidden return pointer, so the binding takes it as out and returns it. Two inline
+// operands with an inline result take a frameless leaf that builds the result in out; everything else takes a forced tail call to
+// script_add_any (defined in string_binding.cpp: the general concatenation, which may allocate, inside the script exception
+// boundary). A String return would not do: clang makes no musttail call that returns a non-trivial type, and without it Win64 code
+// saves registers for the slow path on every call. Neither is noexcept, so the leaf can leave by a musttail call; it cannot throw.
+static String* script_add(String* out,const String& a,const String& b);
+static String* script_add_any(String* out,const String& a,const String& b);
 std::uint32_t char_to_byte(std::uint32_t index) const;
 std::uint32_t byte_to_char(std::uint32_t offset) const;
 // The meta of a part of this string with length characters (known whenever this string's count is known).

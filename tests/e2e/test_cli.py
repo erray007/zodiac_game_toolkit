@@ -1,5 +1,6 @@
 """End-to-end tests for the zodiac command line. Needs ZODIAC_EXE, ZODIAC_MODULE_DIR and ZODIAC_TEST_MODULE_DIR in the environment (CTest sets them)."""
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -29,11 +30,30 @@ def write(path, text):
     Path(path).write_bytes(text.encode("utf-8"))
 
 
+def restore_environment(key, value):
+    if value is None:
+        os.environ.pop(key, None)
+    else:
+        os.environ[key] = value
+
+
+def isolate_user_data(test):
+    """Points APPDATA and XDG_DATA_HOME, where a game's data:/ folder lives, into a temporary folder of the test for every subprocess it
+    starts (each one inherits os.environ), so no run writes player data outside the test's temporary folders. The folder is apart from
+    the test's projects, so it never shows up in them. The old values come back, and the folder goes, when the test ends."""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    for key in ("APPDATA", "XDG_DATA_HOME"):
+        test.addCleanup(restore_environment, key, os.environ.get(key))
+        os.environ[key] = folder.name
+
+
 class CliTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        isolate_user_data(self)
 
     def make_project(self, directory, modules, script):
         code, _, err = zodiac("new", str(directory))
@@ -59,6 +79,15 @@ class CliTest(unittest.TestCase):
         self.assertIn('name = "plain"', (project / "zodiac.toml").read_text(encoding="utf-8"))
         code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
         self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_run_warns_about_unknown_project_file_keys(self):
+        project = self.root / "plain"
+        code, _, err = zodiac("new", str(project))
+        self.assertEqual(code, 0, err)
+        toml = project / "zodiac.toml"
+        write(toml, toml.read_text(encoding="utf-8") + "\n[pack]\nwriteable = true\n")
+        code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual((code, out, err.splitlines()), (0, "", ['zodiac.toml: warning: unknown key "[pack] writeable"']))
 
     def test_run_defaults_to_current_directory(self):
         project = self.root / "game"
@@ -392,6 +421,29 @@ class CliTest(unittest.TestCase):
             self.assertTrue(any(command in line for line in out.splitlines()), command)
         self.assertIn("zodiac build [project_dir|file.zs]: build a release of the game (default output: <project>/release)", out.splitlines())
         self.assertTrue(any("--config <file>" in line for line in out.splitlines()), out)
+
+    def test_help_text_is_documented(self):
+        """docs/api/command-line.md quotes zodiac help line by line in its help block, and has a heading for every command: the page
+        cannot fall behind the code's own help text."""
+        code, out, err = zodiac("help")
+        self.assertEqual((code, err), (0, ""))
+        page = (Path(__file__).resolve().parents[2] / "docs" / "api" / "command-line.md").read_text(encoding="utf-8")
+        blocks = [block.split("\n```", 1)[0].splitlines() for block in page.split("```text\n")[1:]]
+        quoted = [lines for lines in blocks if "zodiac help: show this list" in lines]
+        self.assertEqual(len(quoted), 1, "command-line.md needs exactly one text block quoting zodiac help")
+        self.assertEqual(quoted[0], out.splitlines(), "the help block of command-line.md must hold the lines of zodiac help, in order")
+        # Every command a help line starts with ("zodiac new <dir>: ...") has a heading "zodiac <command>", and every option the "options for"
+        # lines name has a heading of its own (build's --patch also its command form): both lists come from the help text itself.
+        headings = {line.lstrip("#").strip() for line in page.splitlines() if line.startswith("#")}
+        commands = [match.group(1) for match in (re.match(r"zodiac (\S+)", line) for line in out.splitlines()) if match]
+        options = sorted({option for line in out.splitlines() if line.startswith("options for") for option in re.findall(r"--[a-z][a-z-]*", line)})
+        self.assertGreaterEqual(len(commands), 6, out)
+        self.assertIn("--patch", options)
+        for command in commands:
+            self.assertIn("zodiac " + command.rstrip(":"), headings, command)
+        for option in options:
+            self.assertIn(option, headings, option)
+        self.assertIn("zodiac build --patch", headings)
 
     @unittest.skipIf(os.name == "nt", "Windows builds releases; see test_build.py")
     def test_build_not_supported_on_this_host(self):

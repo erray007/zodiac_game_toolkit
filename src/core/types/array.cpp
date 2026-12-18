@@ -31,8 +31,17 @@
 // forked from AngelScript 2.39.0's add_on/scriptarray/scriptarray.cpp (see array.hpp for the changes and the contract). The
 // native fast paths are in array_fast_paths.cpp.
 #include <core/types/array.hpp>
+#include <core/types/script_calls.hpp>
 #include <core/types/script_guard.hpp>
+#include <core/types/heap.hpp>
+#include <core/types/string.hpp>
 #include <core/types/string_binding.hpp>
+#if defined(ZODIAC_TEST_HOOKS)
+#include <chrono>
+#if defined(__x86_64__)
+#include <x86intrin.h>
+#endif
+#endif
 #include <algorithm>
 #include <climits>
 #include <cstdio>
@@ -187,80 +196,9 @@ if(!cache)raise(memory_error);
 return cache;
 }
 
-// Calls script functions from inside a native method: on the active context, nested with PushState, when it belongs to the
-// same engine (the add-on's way), otherwise on a context from the engine's pool. The first call that does not finish stops
-// the work and is passed on when this object goes away: an exception is raised again on the calling context with the same
-// text, an abort of a nested call aborts the caller.
-class ScriptCalls {
-public:
-explicit ScriptCalls(asIScriptEngine* engine) noexcept:engine_(engine)
-{
-asIScriptContext* active=asGetActiveContext();
-if(active&&active->GetEngine()==engine&&active->PushState()>=0){
-context_=active;
-nested_=true;
-}else{
-context_=engine->RequestContext();
-if(!context_)fail(memory_error);
-}
-}
-~ScriptCalls()
-{
-if(context_){
-if(nested_)context_->PopState();
-else engine_->ReturnContext(context_);
-}
-if(aborted_){
-if(nested_&&context_)context_->Abort();
-}else if(failed_){
-raise(error_.empty()&&lost_text_?memory_error:error_.c_str());
-}
-}
-ScriptCalls(const ScriptCalls&)=delete;
-ScriptCalls& operator=(const ScriptCalls&)=delete;
-bool ok() const noexcept {return !failed_&&!aborted_;}
-asIScriptContext* context() const noexcept {return context_;}
-bool prepare(asIScriptFunction* function) noexcept
-{
-if(!ok())return false;
-if(context_->Prepare(function)>=0)return true;
-fail("the script function cannot be called");
-return false;
-}
-bool execute() noexcept
-{
-const int result=context_->Execute();
-if(result==asEXECUTION_FINISHED)return true;
-if(result==asEXECUTION_ABORTED){
-aborted_=true;
-}else if(result==asEXECUTION_EXCEPTION){
-const char* text=context_->GetExceptionString();
-fail(text?text:"");
-}else{
-fail("the script function did not finish");
-}
-return false;
-}
-private:
-void fail(const char* text) noexcept
-{
-if(!ok())return;
-failed_=true;
-try{
-error_=text;
-}
-catch(...){
-lost_text_=true;
-}
-}
-asIScriptEngine* engine_;
-asIScriptContext* context_=nullptr;
-bool nested_=false;
-bool failed_=false;
-bool aborted_=false;
-bool lost_text_=false;
-std::string error_;
-};
+// Script calls from inside a native method go through ScriptCalls (core/types/script_calls.hpp); one that does not finish raises
+// unfinished_error.
+constexpr const char* unfinished_error="the script function did not finish";
 
 // Marks an array busy for the duration of a callback sort, find or equality: while busy_ holds a text, every operation that
 // would destroy elements raises it and changes nothing, so a script call cannot free an element still being compared.
@@ -457,22 +395,143 @@ kind_=primitive_kind(value_type_id,element_size_);
 }
 }
 
+namespace {
+// ScriptArray objects are recycled through a per-thread cache of at most array_block_limit blocks (as String's heap blocks are):
+// a script that makes and drops arrays in a loop (dictionary keys(), split) then never reaches the C heap for them. Measured on
+// CI's Windows runners (Task 5b fix round 2): in some processes the Windows heap took about 6000 TSC cycles (2-2.5 us) for every
+// malloc of this one size, against 80 in others, which doubled dict_iterate_10; the other sizes keys() allocates stayed fast.
+// Any thread may free any array: a block goes to the cache of the thread that frees it. Under AddressSanitizer the cache is
+// bypassed, so use after free and leaks of arrays stay visible to it.
+constexpr bool array_cache_on=!heap::under_address_sanitizer;
+constexpr int array_block_limit=32;
+#if defined(ZODIAC_TEST_HOOKS)
+// Test hooks only (the heap soak of Task 5c, bench-only trees): ZODIAC_ARRAY_BLOCK_CACHE=0 in the environment bypasses the cache, so every
+// array takes the C heap as before Task 5b fix round 2. Read once, at the first array, after main has started (no array exists before),
+// so it never changes while blocks are cached.
+bool array_cache_bypassed() noexcept
+{
+static const bool bypassed=[]{
+const char* value=std::getenv("ZODIAC_ARRAY_BLOCK_CACHE");
+return value&&value[0]=='0'&&value[1]=='\0';
+}();
+return bypassed;
+}
+#else
+constexpr bool array_cache_bypassed() noexcept
+{
+return false;
+}
+#endif
+struct ArrayBlocks {
+void* blocks[array_block_limit];
+int count;
+~ArrayBlocks();
+};
+// Trivially destructible, so it stays usable after the cache is destroyed (arrays freed by later destructors).
+thread_local bool array_blocks_closed=false;
+thread_local ArrayBlocks array_blocks{};
+ArrayBlocks::~ArrayBlocks()
+{
+array_blocks_closed=true;
+while(count>0)heap::release(blocks[--count]);
+}
+void* take_array_block() noexcept
+{
+if(array_cache_on&&!array_cache_bypassed()&&!array_blocks_closed){
+ArrayBlocks& cache=array_blocks;
+if(cache.count>0)return cache.blocks[--cache.count];
+}
+return heap::allocate(sizeof(ScriptArray));
+}
+void give_array_block(void* block) noexcept
+{
+if(array_cache_on&&!array_cache_bypassed()&&!array_blocks_closed){
+ArrayBlocks& cache=array_blocks;
+if(cache.count<array_block_limit){
+cache.blocks[cache.count++]=block;
+return;
+}
+}
+heap::release(block);
+}
+}
+
+#if defined(ZODIAC_TEST_HOOKS)
+testing::StringArraySteps& testing::string_array_steps() noexcept
+{
+// Per thread, so arrays made and freed on several threads never race on the sums.
+thread_local StringArraySteps steps{};
+return steps;
+}
+namespace {
+std::uint64_t step_clock() noexcept
+{
+#if defined(__x86_64__)
+return __rdtsc();
+#else
+return static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+#endif
+}
+// Adds the cycles since mark to field and moves mark on.
+void step(std::uint64_t& mark,std::uint64_t testing::StringArraySteps::*field) noexcept
+{
+const std::uint64_t now=step_clock();
+testing::string_array_steps().*field+=now-mark;
+mark=now;
+}
+}
+#define ZODIAC_STEP_MARK std::uint64_t step_mark=step_clock()
+#define ZODIAC_STEP(field) step(step_mark,&testing::StringArraySteps::field)
+#define ZODIAC_STEP_IF(condition,field) do{if(condition)ZODIAC_STEP(field);}while(0)
+#else
+#define ZODIAC_STEP_MARK do{}while(0)
+#define ZODIAC_STEP(field) do{}while(0)
+#define ZODIAC_STEP_IF(condition,field) do{}while(0)
+#endif
+
+ScriptArray::ScriptArray(asITypeInfo* type,ArrayCache* strings) noexcept:kind_(Kind::string),indirect_(true),element_size_(sizeof(void*)),sub_type_id_(type->GetSubTypeId()),type_(type),cache_(strings)
+{
+type_->AddRef();
+}
+
+ArrayCache* ScriptArray::cache_for(asITypeInfo* type) noexcept
+{
+return precache(type);
+}
+
 ScriptArray::~ScriptArray()
 {
-if(has_objects()){
+#if defined(ZODIAC_TEST_HOOKS)
+const bool timed=timed_;
+#endif
+ZODIAC_STEP_MARK;
+if(kind_==Kind::string){
+// Zodiac's strings directly: what ReleaseScriptObject does for this value type (its destructor, then the engine's free,
+// which is asFreeMem's), without the engine's generic calls per element.
+for(std::uint32_t index=0;index<count_;++index){
+if(void* pointer=load_pointer(slot(index))){
+static_cast<String*>(pointer)->~String();
+ZODIAC_STEP_IF(timed,string_destroy);
+asFreeMem(pointer);
+ZODIAC_STEP_IF(timed,string_free);
+}
+}
+}else if(has_objects()){
 asIScriptEngine* owner=engine();
 asITypeInfo* element_type=sub_type();
 for(std::uint32_t index=0;index<count_;++index){
 if(void* pointer=load_pointer(slot(index)))owner->ReleaseScriptObject(pointer,element_type);
 }
 }
-std::free(data_);
+heap::release(data_);
+ZODIAC_STEP_IF(timed,slots_free);
 type_->Release();
+ZODIAC_STEP_IF(timed,type_release);
 }
 
 ScriptArray* ScriptArray::allocate(asITypeInfo* type) noexcept
 {
-void* memory=std::malloc(sizeof(ScriptArray));
+void* memory=take_array_block();
 if(!memory){
 raise(memory_error);
 return nullptr;
@@ -507,6 +566,102 @@ return nullptr;
 }
 array->notify_gc();
 return array;
+}
+
+ScriptArray* ScriptArray::create_strings(asITypeInfo* type,int capacity,ArrayCache* cache) noexcept
+{
+if(capacity<0){
+raise(count_error);
+return nullptr;
+}
+ScriptArray* array;
+ZODIAC_STEP_MARK;
+if(cache&&cache->strings){
+void* memory=take_array_block();
+if(!memory){
+raise(memory_error);
+return nullptr;
+}
+ZODIAC_STEP(array_malloc);
+array=new(memory) ScriptArray(type,cache);
+ZODIAC_STEP(type_add_ref);
+}else{
+array=allocate(type);
+if(!array)return nullptr;
+if(array->kind_!=Kind::string){
+raise("create_strings needs array<string>");
+array->release();
+return nullptr;
+}
+}
+if(!array->set_capacity(static_cast<std::uint32_t>(capacity))){
+array->release();
+return nullptr;
+}
+ZODIAC_STEP(slots_alloc);
+#if defined(ZODIAC_TEST_HOOKS)
+array->timed_=true;
+++testing::string_array_steps().arrays;
+#endif
+array->notify_gc();
+return array;
+}
+
+bool ScriptArray::append_string(const String& text) noexcept
+{
+if(count_>=capacity_){
+raise(memory_error);
+return false;
+}
+ZODIAC_STEP_MARK;
+void* memory=asAllocMem(sizeof(String));
+if(!memory){
+raise(memory_error);
+return false;
+}
+ZODIAC_STEP(string_alloc);
+try{
+new(memory) String(text);
+ZODIAC_STEP(string_copy);
+#if defined(ZODIAC_TEST_HOOKS)
+++testing::string_array_steps().strings;
+#endif
+}
+catch(...){
+asFreeMem(memory);
+raise(memory_error);
+return false;
+}
+store_pointer(slot(count_),memory);
+++count_;
+return true;
+}
+
+ScriptArray* ScriptArray::create_reserved(asITypeInfo* type,int capacity) noexcept
+{
+if(capacity<0){
+raise(count_error);
+return nullptr;
+}
+ScriptArray* array=allocate(type);
+if(!array)return nullptr;
+if(!array->set_capacity(static_cast<std::uint32_t>(capacity))){
+array->release();
+return nullptr;
+}
+array->notify_gc();
+return array;
+}
+
+bool ScriptArray::append_adopted(void* object) noexcept
+{
+if(count_>=capacity_||(kind_!=Kind::object&&kind_!=Kind::handle)||(!object&&kind_!=Kind::handle)){
+raise(memory_error);
+return false;
+}
+store_pointer(slot(count_),object);
+++count_;
+return true;
 }
 
 ScriptArray* ScriptArray::create(asITypeInfo* type,int length,const void* value) noexcept
@@ -581,8 +736,13 @@ void ScriptArray::release() const noexcept
 gc_flag_=false;
 if(asAtomicDec(ref_count_)==0){
 ScriptArray* self=const_cast<ScriptArray*>(this);
+#if defined(ZODIAC_TEST_HOOKS)
+const bool timed=timed_;
+#endif
 self->~ScriptArray();
-std::free(self);
+ZODIAC_STEP_MARK;
+give_array_block(self);
+ZODIAC_STEP_IF(timed,array_free);
 }
 }
 
@@ -619,13 +779,13 @@ raise(memory_error);
 return false;
 }
 if(capacity==0){
-std::free(data_);
+heap::release(data_);
 data_=nullptr;
 capacity_=0;
 return true;
 }
 // Elements are primitives or pointers, so moving the block moves them.
-void* memory=std::realloc(data_,static_cast<std::size_t>(capacity)*element_size_);
+void* memory=heap::reallocate(data_,static_cast<std::size_t>(capacity)*element_size_);
 if(!memory){
 raise(memory_error);
 return false;
@@ -645,7 +805,7 @@ return false;
 // Doubling keeps appends amortized O(1); when the doubled block cannot be had, the exact size is tried.
 const std::uint32_t doubled=capacity_<max_elements/2?std::max<std::uint32_t>(capacity_*2,8):max_elements;
 const std::uint32_t wanted=std::max(needed,doubled);
-if(void* memory=std::realloc(data_,static_cast<std::size_t>(wanted)*element_size_)){
+if(void* memory=heap::reallocate(data_,static_cast<std::size_t>(wanted)*element_size_)){
 data_=static_cast<std::byte*>(memory);
 capacity_=wanted;
 return true;
@@ -703,7 +863,7 @@ bool ScriptArray::assign_object(void* target,const void* value) noexcept
 {
 if(cache_&&cache_->handle_assign){
 // asOBJ_ASHANDLE types are copied by their opHndlAssign.
-ScriptCalls calls(engine());
+ScriptCalls calls(engine(),unfinished_error);
 if(!calls.prepare(cache_->handle_assign))return false;
 calls.context()->SetObject(target);
 calls.context()->SetArgAddress(0,const_cast<void*>(value));
@@ -731,7 +891,7 @@ asIScriptEngine* owner=engine();
 asITypeInfo* element_type=sub_type();
 constexpr std::uint32_t local_size=16;
 void* local[local_size];
-void** removed=count<=local_size?local:static_cast<void**>(std::malloc(static_cast<std::size_t>(count)*sizeof(void*)));
+void** removed=count<=local_size?local:static_cast<void**>(heap::allocate(static_cast<std::size_t>(count)*sizeof(void*)));
 if(!removed){
 // Without memory for the list the slots are cleared and released in place, the add-on's order.
 for(std::uint32_t index=0;index<count;++index){
@@ -752,7 +912,7 @@ count_-=count;
 for(std::uint32_t index=0;index<count;++index){
 if(removed[index])owner->ReleaseScriptObject(removed[index],element_type);
 }
-if(removed!=local)std::free(removed);
+if(removed!=local)heap::release(removed);
 }
 
 void ScriptArray::reserve(int capacity) noexcept
@@ -767,7 +927,7 @@ if(static_cast<std::uint32_t>(capacity)>capacity_)set_capacity(static_cast<std::
 bool ScriptArray::try_reserve(int capacity) noexcept
 {
 if(capacity<=static_cast<int>(capacity_))return true;
-void* memory=std::realloc(data_,static_cast<std::size_t>(capacity)*element_size_);
+void* memory=heap::reallocate(data_,static_cast<std::size_t>(capacity)*element_size_);
 if(!memory)return false;
 data_=static_cast<std::byte*>(memory);
 capacity_=static_cast<std::uint32_t>(capacity);
@@ -856,7 +1016,7 @@ if(!check_compare(true))return false;
 const BusyGuard busy(busy_,searched_error);
 const BusyGuard other_busy(other.busy_,searched_error);
 asITypeInfo* held=kind_==Kind::handle?sub_type():nullptr;
-ScriptCalls calls(engine());
+ScriptCalls calls(engine(),unfinished_error);
 for(std::uint32_t index=0;index<count_&&index<other.count_;++index){
 if(objects_equal(calls,*cache_,load_pointer(slot(index)),load_pointer(other.slot(index)),held)!=1)return false;
 }
@@ -893,7 +1053,7 @@ return;
 const std::uint32_t count=values.count_;
 if(!count)return;
 // Copies first (values may be this array), then one move into place.
-auto* copies=static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(count)*element_size_));
+auto* copies=static_cast<std::byte*>(heap::allocate(static_cast<std::size_t>(count)*element_size_));
 if(!copies){
 raise(memory_error);
 return;
@@ -915,7 +1075,7 @@ std::memcpy(slot(static_cast<std::uint32_t>(index)),copies,static_cast<std::size
 }else{
 for(std::uint32_t at=0;at<made;++at)destroy_slot(copies+static_cast<std::size_t>(at)*element_size_);
 }
-std::free(copies);
+heap::release(copies);
 }
 
 void ScriptArray::insert_last(const void* value) noexcept
@@ -983,7 +1143,7 @@ if(!check_compare(true))return -1;
 void* needle=kind_==Kind::handle?load_pointer(value):const_cast<void*>(value);
 const BusyGuard busy(busy_,searched_error);
 asITypeInfo* held=kind_==Kind::handle?sub_type():nullptr;
-ScriptCalls calls(engine());
+ScriptCalls calls(engine(),unfinished_error);
 for(std::uint32_t index=static_cast<std::uint32_t>(start);index<count_;++index){
 const int result=objects_equal(calls,*cache_,load_pointer(slot(index)),needle,held);
 if(result==1)return static_cast<int>(index);
@@ -1051,7 +1211,7 @@ if(count<2)return true;
 // may read it. The array is busy meanwhile (no element can be destroyed) and handles are counted for the duration, so a
 // compare that replaces handles cannot free them either.
 using Slot=CallLess::Slot;
-auto* order=static_cast<Slot*>(std::malloc(static_cast<std::size_t>(count)*sizeof(Slot)));
+auto* order=static_cast<Slot*>(heap::allocate(static_cast<std::size_t>(count)*sizeof(Slot)));
 if(!order){
 raise(memory_error);
 return false;
@@ -1072,7 +1232,7 @@ bool stopped=false;
 bool changed=false;
 {
 const BusyGuard busy(busy_,changed_error);
-ScriptCalls calls(owner);
+ScriptCalls calls(owner,unfinished_error);
 const CallLess compare{&calls,less,cache_?cache_->compare:nullptr,&count_,count,descending,indirect_,&stopped,&changed};
 if(calls.ok())std::stable_sort(order,order+count,compare);
 else stopped=true;
@@ -1095,7 +1255,7 @@ for(std::uint32_t index=0;index<count;++index){
 if(void* pointer=load_pointer(&order[index]))owner->ReleaseScriptObject(pointer,element_type);
 }
 }
-std::free(order);
+heap::release(order);
 // Raised after the calls have ended, so the exception lands on the caller's context.
 if(changed)raise(changed_error);
 return !stopped;
@@ -1187,6 +1347,9 @@ clear();
 
 void register_array(asIScriptEngine* engine)
 {
+// The array registers first (ScriptRuntime and the tests): its callbacks, the dictionary's sort and AngelScript's own calls of
+// script constructors and destructors take contexts from this pool when they cannot nest.
+install_context_pool(engine);
 engine->SetTypeInfoUserDataCleanupCallback(cleanup_cache,array_cache_slot);
 check(engine->RegisterObjectType("array<class T>",0,asOBJ_REF|asOBJ_GC|asOBJ_TEMPLATE),"array<class T>");
 auto behaviour=[engine](asEBehaviours kind,const char* declaration,const asSFuncPtr& function,asDWORD convention){

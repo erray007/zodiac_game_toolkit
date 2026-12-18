@@ -5,6 +5,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,8 +23,10 @@ SCRIPT_FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "scripts
 # and the kit ships no test modules, so these cannot be built. Every other fixture takes part in the identity test.
 FIXTURES_NEEDING_TEST_MODULES = {"holds_plugin_object"}
 # The fixtures that build; the identity test fails if this set changes, so a fixture can never drop out of it silently.
-BUILDABLE_FIXTURES = {"int_main", "non_ascii_include", "runtime_error", "uses_module", "void_main"}
+BUILDABLE_FIXTURES = {"blood_bath_style", "int_main", "non_ascii_include", "runtime_error", "uses_module", "void_main"}
 SIZE_LIMIT = 5242880
+KEY_CREATED = "created .zodiac/pack.key; back it up, later builds and patches need it"
+TRAILER_MAGIC = b"ZDTRAIL1"
 LONE_FILE_WARNING = "warning: no zodiac.toml; only the core is available (create a project file to add modules)"
 LONE_FILE_NOTE = "note: no zodiac.toml; only the core is available, so module functions are not declared (create a project file to add modules)"
 
@@ -48,14 +51,47 @@ def pe_subsystem(path):
     return struct.unpack_from("<H", data, pe + 24 + 68)[0]
 
 
-def run_exe(path, cwd=None, errors="strict"):
-    result = subprocess.run([str(path)], capture_output=True, cwd=cwd, timeout=60)
+def run_exe(path, cwd=None, errors="strict", env=None):
+    result = subprocess.run([str(path)], capture_output=True, cwd=cwd, env=env, timeout=60)
     return result.returncode, result.stdout.decode("utf-8", errors), result.stderr.decode("utf-8", errors)
 
 
 def write(path, text):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_bytes(text.encode("utf-8"))
+
+
+def restore_environment(key, value):
+    if value is None:
+        os.environ.pop(key, None)
+    else:
+        os.environ[key] = value
+
+
+def isolate_user_data(test):
+    """Points APPDATA and XDG_DATA_HOME, where a game's data:/ folder lives, into a temporary folder of the test for every subprocess it
+    starts (each one inherits os.environ, and the env dicts built here copy it), so neither zodiac nor a built game writes player data
+    outside the test's temporary folders. The old values come back, and the folder goes, when the test ends."""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    for key in ("APPDATA", "XDG_DATA_HOME"):
+        test.addCleanup(restore_environment, key, os.environ.get(key))
+        os.environ[key] = folder.name
+
+
+def fresh_user_data(test):
+    """The environment with APPDATA and XDG_DATA_HOME pointing into a new, empty temporary folder of the test (removed when it ends), so
+    one run's data:/ (a save, a folder it made) can never be seen by the next."""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    env = dict(os.environ)
+    env["APPDATA"] = folder.name
+    env["XDG_DATA_HOME"] = folder.name
+    return env
+
+
+# The three ways a release carries its assets: the pack appended to the executable (the default), <game>.zpk beside it, plain files.
+PACK_MODES = (("embedded", ""), ("external", "\n[pack]\nexternal = true\n"), ("plain", "\n[pack]\nenabled = false\n"))
 
 
 def toml_literal(text):
@@ -122,6 +158,7 @@ class BuildTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        isolate_user_data(self)
 
     def new_project(self, directory, static=(), dynamic=(), script=None):
         code, _, err = zodiac("new", str(directory))
@@ -160,6 +197,28 @@ class BuildTest(unittest.TestCase):
         # Only the executable: no temporary object, response file or .tmp is left behind.
         self.assertEqual(sorted(p.name for p in exe.parent.iterdir()), ["hello.exe"])
 
+    def test_build_run_as_admin_selects_the_manifest(self):
+        # The manifest's bytes as the kit's objects hold them (test_kit checks the objects themselves). The built games are never run:
+        # an elevated one would need a UAC prompt, which CI runners (elevated, UAC off) cannot show anyway.
+        as_invoker = b'<requestedExecutionLevel level="asInvoker" uiAccess="false"/>'
+        as_admin = b'<requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>'
+        for setting, wanted, other in (("", as_invoker, as_admin), ("\n[release]\nrun_as_admin = false\n", as_invoker, as_admin), ("\n[release]\nrun_as_admin = true\n", as_admin, as_invoker)):
+            with self.subTest(setting=setting):
+                project = self.new_project(self.root / ("game%d" % len(setting)))
+                self.append_toml(project, setting)
+                exe = project / "release" / (project.name + ".exe")
+                self.assert_built(self.build(str(project)), exe)
+                image = exe.read_bytes()
+                # Exactly one manifest, at the level the setting asks for.
+                self.assertEqual(image.count(wanted), 1)
+                self.assertEqual(image.count(other), 0)
+                self.assertEqual(image.count(b"<requestedExecutionLevel"), 1)
+        project = self.new_project(self.root / "bad")
+        self.append_toml(project, '\n[release]\nrun_as_admin = "yes"\n')
+        code, out, err = self.build(str(project))
+        self.assertEqual(code, 2, err)
+        self.assertIn("zodiac.toml: error: [release] run_as_admin must be a boolean", err.splitlines())
+
     def test_build_static_example_module_prints(self):
         hello = self.build_hello()
         project = self.new_project(self.root / "game", static=["example"], script='void main()\n{\nexample_print(example_echo("merhaba kanka"));\n}\n')
@@ -189,10 +248,13 @@ class BuildTest(unittest.TestCase):
 
     def test_identity_with_run(self):
         built = set()
-        for fixture in sorted(p for p in SCRIPT_FIXTURES.iterdir() if p.is_dir()):
-            if fixture.name in FIXTURES_NEEDING_TEST_MODULES:
+        for source in sorted(p for p in SCRIPT_FIXTURES.iterdir() if p.is_dir()):
+            if source.name in FIXTURES_NEEDING_TEST_MODULES:
                 continue
-            with self.subTest(fixture=fixture.name):
+            with self.subTest(fixture=source.name):
+                # Run and built from a copy (times kept), so the build's .zodiac folder (a packing fixture's key) never lands in the source tree.
+                fixture = self.root / "fixtures" / source.name
+                shutil.copytree(source, fixture)
                 # The system's reason in some messages (missing_include) is UTF-8 like the rest, so both sides decode strictly.
                 run_code, run_out, run_err = zodiac("run", str(fixture), "--no-window", "--module-dir", MODULE_DIR)
                 output = self.root / fixture.name
@@ -209,6 +271,50 @@ class BuildTest(unittest.TestCase):
                 self.assertEqual(exe_err.splitlines(), run_err.splitlines())
                 self.assertEqual(exe_out, run_out)
         self.assertEqual(built, BUILDABLE_FIXTURES)
+
+    def test_blood_bath_style_identical_in_every_pack_mode(self):
+        # Core-types spec 9 and library-and-packs spec 9: the Blood Bath-style script prints exactly the same, on stdout and stderr, with
+        # the same exit code, in zodiac run and in its release, whether the release carries its assets in the executable, in
+        # <game>.zpk or as plain files. Every run gets an empty data:/ of its own, so the save it makes and deletes starts from nothing.
+        source = SCRIPT_FIXTURES / "blood_bath_style"
+        game = source.name
+        assets = sorted(p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file() and p.name not in ("main.zs", "zodiac.toml"))
+        for mode, setting in PACK_MODES:
+            with self.subTest(mode=mode):
+                fixture = self.root / mode / game
+                shutil.copytree(source, fixture)
+                self.append_toml(fixture, setting)
+                run = zodiac("run", str(fixture), "--no-window", "--module-dir", MODULE_DIR, env=fresh_user_data(self))
+                self.assertEqual(run[0], 7, run[2])
+                # Every part of the script ran (the last lines are the dictionary's serialize()).
+                self.assertIn("elapsed>=0 true", run[1].splitlines())
+                self.assertIn('double "hız" 1.5', run[1].splitlines())
+                output = self.root / mode / "release"
+                code, out, err = zodiac("build", str(fixture), "--no-window", "--module-dir", MODULE_DIR, "--output", str(output))
+                self.assertEqual((code, err), (0, ""), out)
+                exe = output / (game + ".exe")
+                # The mode took effect: the assets are in the executable, in the pack beside it, or plain files beside it.
+                expected = {"embedded": [game + ".exe"], "external": [game + ".exe", game + ".zpk"], "plain": sorted([game + ".exe"] + assets)}[mode]
+                self.assertEqual(self.release_files(output), expected)
+                self.assertEqual(exe.read_bytes()[-8:] == TRAILER_MAGIC, mode == "embedded")
+                self.assertEqual(run_exe(exe, env=fresh_user_data(self)), run)
+
+    def test_cased_read_same_output(self):
+        # A packed sounds/a.ogg read as Sounds/A.OGG gives the same bytes in zodiac run and in the release in every pack mode. Only stdout
+        # and the exit code are compared: zodiac run's dev-mode case warning goes to stderr, and a release never checks spelling, so
+        # its stderr is empty. Every other identity case compares stderr too.
+        script = 'int main()\n{\nexample_print(read_file("Sounds/A.OGG"));\nreturn 5;\n}\n'
+        warning = 'warning: "Sounds/A.OGG" was found as "sounds/a.ogg"; use the real name, other systems may not find it'
+        for mode, setting in PACK_MODES:
+            with self.subTest(mode=mode):
+                project = self.new_project(self.root / mode / "game", static=["example"], script=script)
+                self.append_toml(project, '\n[build]\nassets = ["sounds/**"]\n' + setting)
+                write(project / "sounds" / "a.ogg", "OggS kanka şarkısı")
+                run_code, run_out, run_err = zodiac("run", str(project), "--no-window", "--module-dir", MODULE_DIR, env=fresh_user_data(self))
+                self.assertEqual((run_code, run_out.splitlines(), run_err.splitlines()), (5, ["OggS kanka şarkısı"], [warning]))
+                exe = project / "release" / "game.exe"
+                self.assert_built(self.build(str(project)), exe)
+                self.assertEqual(run_exe(exe, env=fresh_user_data(self)), (run_code, run_out, ""))
 
     def test_run_error_summary_only_in_zodiac_run(self):
         # Without --no-window and with no desktop, zodiac run sums its engine errors up on the console; the built game never does.
@@ -278,18 +384,388 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(out.splitlines()[-1], "Build failed: %d %s" % (len(errors), "error" if len(errors) == 1 else "errors"))
         self.assertFalse((project / "release" / "game.exe").exists())
 
-    def test_build_assets_copied(self):
-        project = self.new_project(self.root / "game")
-        self.append_toml(project, '\n[build]\nassets = ["sounds/**/*.ogg"]\n')
-        write(project / "sounds" / "a.ogg", "a")
+    def release_files(self, release):
+        return sorted(p.relative_to(release).as_posix() for p in release.rglob("*") if p.is_file())
+
+    # A game that copies what it reads into data:/ (APPDATA/<game>/, isolate_user_data's folder), so a test compares the bytes exactly.
+    COPYING_SCRIPT = 'int main()\n{\nstring a=read_file("sounds/a.ogg");\nif(!write_file("data:/a.ogg",a))return 3;\nreturn file_exists("sounds/x/b.ogg")?0:4;\n}\n'
+
+    def copied(self, game, name="a.ogg"):
+        return (Path(os.environ["APPDATA"]) / game / name).read_bytes()
+
+    def packing_project(self, toml="", script=None):
+        project = self.new_project(self.root / "game", script=script or self.COPYING_SCRIPT)
+        self.append_toml(project, '\n[build]\nassets = ["sounds/**/*.ogg"]\n' + toml)
+        # Binary bytes, every value, so the pack carries them exactly and none shows through its encryption.
+        self.sound = bytes(range(256)) * 64 + os.urandom(4096)
+        (project / "sounds" / "x").mkdir(parents=True)
+        (project / "sounds" / "a.ogg").write_bytes(self.sound)
         write(project / "sounds" / "x" / "b.ogg", "b")
         write(project / "sounds" / "c.wav", "c")
         write(project / "music" / "d.ogg", "d")
+        return project
+
+    def build_packed(self, project):
+        code, out, err = self.build(str(project))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out.splitlines()[-1], "Build succeeded: %s" % (project / "release" / "game.exe"))
+        return out
+
+    def test_build_assets_packed(self):
+        project = self.packing_project()
         release = project / "release"
-        self.assert_built(self.build(str(project)), release / "game.exe")
-        files = sorted(p.relative_to(release).as_posix() for p in release.rglob("*") if p.is_file())
-        self.assertEqual(files, ["game.exe", "sounds/a.ogg", "sounds/x/b.ogg"])
+        out = self.build_packed(project)
+        # The key is made on the first build, announced on stdout before the summary, and kept out of git.
+        self.assertEqual(out.splitlines(), [KEY_CREATED, "Build succeeded: %s" % (release / "game.exe")])
+        key_file = project / ".zodiac" / "pack.key"
+        key = key_file.read_bytes()
+        self.assertRegex(key.decode("ascii"), r"\A[0-9a-f]{64}\n\Z")
+        # Everything in .zodiac/ is ignored by git: the key, a crash's leftover temporary name of it, the payload object, the manifest.
+        self.assertIn("*", (project / ".zodiac" / ".gitignore").read_text(encoding="utf-8").splitlines())
+        self.assertEqual(sorted(p.name for p in (project / ".zodiac").iterdir()), [".gitignore", "pack.key", "release.manifest"])
+        # One file: the assets are inside the executable, encrypted, after the linked image and before the trailer at the end.
+        self.assertEqual(self.release_files(release), ["game.exe"])
+        image = (release / "game.exe").read_bytes()
+        self.assertEqual(image[-8:], TRAILER_MAGIC)
+        self.assertEqual(len(image) % 8, 0)
+        self.assertNotIn(self.sound[:4096], image)
+        # Until the protection plan the raw key is in the payload in clear, by design (pack/release_pack.hpp: obfuscation, not
+        # protection), so this proves only that it is there once (the payload's copy) and that the key file's text is not shipped.
+        self.assertEqual(image.count(bytes.fromhex(key.decode("ascii").strip())), 1)
+        self.assertNotIn(key.strip(), image)
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game"), self.sound)
+        # The manifest of the build: the magic, the build id, the next patch, then one line per packed asset.
+        manifest = (project / ".zodiac" / "release.manifest").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(manifest[0], "zodiac-release-manifest 1")
+        self.assertRegex(manifest[1], r"\Abuild [0-9a-f]{32}\Z")
+        self.assertEqual(manifest[2], "next_patch 1")
+        self.assertEqual([line.split(" ", 2)[1:] for line in manifest[3:]], [[str(len(self.sound)), "sounds/a.ogg"], ["1", "sounds/x/b.ogg"]])
+        self.assertTrue(all(len(line.split(" ")[0]) == 64 for line in manifest[3:]))
+        # A second build reuses the key: the file is unchanged and nothing is announced. A temporary name of the key that a crash
+        # left behind goes.
+        (project / ".zodiac" / "pack.key.tmp").write_bytes(key)
+        out = self.build_packed(project)
+        self.assertFalse((project / ".zodiac" / "pack.key.tmp").exists())
+        self.assertEqual(out.splitlines(), ["Build succeeded: %s" % (release / "game.exe")])
+        self.assertEqual(key_file.read_bytes(), key)
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        # A damaged key is refused, never replaced.
+        key_file.write_bytes(b"not a key\n")
+        code, out, err = self.build(str(project))
+        self.assertEqual((code, err.splitlines()), (2, ["error: .zodiac/pack.key is damaged (expected 64 hex digits); restore it from your backup"]))
+        self.assertEqual(key_file.read_bytes(), b"not a key\n")
+
+    def test_build_pack_disabled_copies_assets(self):
+        project = self.packing_project('\n[pack]\nenabled = false\n')
+        release = project / "release"
+        out = self.build_packed(project)
+        self.assertNotIn(KEY_CREATED, out)
+        self.assertEqual(self.release_files(release), ["game.exe", "sounds/a.ogg", "sounds/x/b.ogg"])
         self.assertEqual((release / "sounds" / "x" / "b.ogg").read_text(encoding="utf-8"), "b")
+        self.assertNotEqual((release / "game.exe").read_bytes()[-8:], TRAILER_MAGIC)
+        self.assertFalse((project / ".zodiac").exists())
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game"), self.sound)
+
+    def test_build_pack_external(self):
+        project = self.packing_project('\n[pack]\nexternal = true\n')
+        release = project / "release"
+        self.build_packed(project)
+        self.assertEqual(self.release_files(release), ["game.exe", "game.zpk"])
+        self.assertNotEqual((release / "game.exe").read_bytes()[-8:], TRAILER_MAGIC)
+        self.assertNotIn(self.sound[:4096], (release / "game.zpk").read_bytes())
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game"), self.sound)
+        stale = ['error: the game data is damaged (pack "game.zpk" is from another build)']
+        # An old game.zpk put back over a newer build's is refused, never served.
+        old = (release / "game.zpk").read_bytes()
+        self.build_packed(project)
+        (release / "game.zpk").write_bytes(old)
+        code, out, err = run_exe(release / "game.exe")
+        self.assertEqual((code, out, err.splitlines()), (2, "", stale))
+        # A build whose game.zpk cannot be replaced (held open without sharing) has replaced the executable first: the new
+        # executable refuses the old pack rather than run on stale assets.
+        self.build_packed(project)
+        held = (release / "game.zpk").read_bytes()
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.CreateFileW(str(release / "game.zpk"), 0x80000000, 0, None, 3, 0, None)
+        self.assertNotEqual(handle, wintypes.HANDLE(-1).value, ctypes.get_last_error())
+        try:
+            code, out, err = self.build(str(project))
+        finally:
+            kernel32.CloseHandle(handle)
+        self.assertEqual(code, 2, err)
+        self.assertIn('error: cannot replace "%s": it is in use (is the game still running?)' % (release / "game.zpk"), err.splitlines())
+        self.assertEqual((release / "game.zpk").read_bytes(), held)
+        self.assertEqual(self.release_files(release), ["game.exe", "game.zpk"])
+        code, out, err = run_exe(release / "game.exe")
+        self.assertEqual((code, out, err.splitlines()), (2, "", stale))
+        (release / "game.zpk").unlink()
+        code, out, err = run_exe(release / "game.exe")
+        self.assertEqual((code, out, err.splitlines()), (2, "", ['error: the game data is damaged (pack "game.zpk" is missing)']))
+
+    def test_build_pack_exclude_keeps_plain_files(self):
+        script = 'int main()\n{\nif(!write_file("data:/a.ogg",read_file("sounds/a.ogg")))return 3;\nreturn read_file("sounds/x/b.ogg")=="b"?0:4;\n}\n'
+        project = self.packing_project('\n[pack]\nexclude = ["sounds/x/**"]\n', script)
+        write(project / "sounds" / "bundled.zpk", "a pack the game opens itself")
+        toml = project / "zodiac.toml"
+        write(toml, toml.read_text(encoding="utf-8").replace('assets = ["sounds/**/*.ogg"]', 'assets = ["sounds/**/*.ogg", "sounds/*.zpk"]'))
+        release = project / "release"
+        self.build_packed(project)
+        # The excluded asset and every *.zpk stay plain files beside the executable; the rest is packed.
+        self.assertEqual(self.release_files(release), ["game.exe", "sounds/bundled.zpk", "sounds/x/b.ogg"])
+        self.assertEqual((release / "game.exe").read_bytes()[-8:], TRAILER_MAGIC)
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game"), self.sound)
+        manifest = (project / ".zodiac" / "release.manifest").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([line.split(" ", 2)[2] for line in manifest[3:] if not line.startswith("plain ")], ["sounds/a.ogg"])
+        # The plain assets are recorded too, so a patch can tell which of them changed.
+        self.assertEqual([line.split(" ", 3)[2:] for line in manifest[3:] if line.startswith("plain ")],
+                         [[str(len("a pack the game opens itself")), "sounds/bundled.zpk"], ["1", "sounds/x/b.ogg"]])
+
+    def test_build_writable_pack_is_external(self):
+        # writable forces external (a running executable is locked); a save outside data:/ goes into the pack and survives a restart.
+        # The save is read by its literal name: the script writes that name too, so the build does not warn about it.
+        script = 'int main()\n{\nif(file_exists("save.txt"))return read_file("save.txt")=="level 2"?10:11;\nif(read_file("sounds/x/b.ogg")!="b")return 12;\nreturn write_file("save.txt","level 2")?0:13;\n}\n'
+        project = self.packing_project('\n[pack]\nwritable = true\n', script)
+        release = project / "release"
+        self.build_packed(project)
+        self.assertEqual(self.release_files(release), ["game.exe", "game.zpk"])
+        before = (release / "game.zpk").read_bytes()
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.release_files(release), ["game.exe", "game.zpk"])
+        self.assertNotEqual((release / "game.zpk").read_bytes(), before)
+        self.assertEqual(run_exe(release / "game.exe")[0], 10)
+
+    def test_build_signed_pack_still_found(self):
+        # The sign command appends an attribute certificate table (one empty WIN_CERTIFICATE, 8-aligned) and points the security
+        # directory at it, as signtool does: the trailer is then no longer at the end of the file, and the game still finds its pack.
+        signer = self.root / "sign.py"
+        write(signer, (
+            "import struct, sys\n"
+            "path = sys.argv[1]\n"
+            "data = bytearray(open(path, 'rb').read())\n"
+            "pe = struct.unpack_from('<I', data, 0x3C)[0]\n"
+            "optional = pe + 24\n"
+            "directories = optional + (112 if struct.unpack_from('<H', data, optional)[0] == 0x20B else 96)\n"
+            "while len(data) % 8:\n"
+            "    data.append(0)\n"
+            "offset = len(data)\n"
+            "data += struct.pack('<IHH', 16, 0x0200, 2) + bytes(8)\n"
+            "struct.pack_into('<II', data, directories + 4 * 8, offset, 16)\n"
+            "open(path, 'wb').write(data)\n"))
+        project = self.packing_project("\n[build.sign]\ncommand = [%s, %s, \"{file}\"]\n" % (toml_literal(sys.executable), toml_literal(str(signer))))
+        release = project / "release"
+        self.build_packed(project)
+        image = (release / "game.exe").read_bytes()
+        self.assertEqual(image[-16:-12], struct.pack("<I", 16))
+        self.assertEqual(image[-24:-16], TRAILER_MAGIC)
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game"), self.sound)
+
+    def test_build_with_a_pack_that_fails_leaves_no_temporary_file(self):
+        # A failed signing (echo_args without --marker exits 1), then a failed link (a stamped static plugin whose archive is no
+        # archive): no .zpk.tmp, no manifest or its .tmp, no payload object (which holds the key) anywhere.
+        self.assertTrue(ECHO_ARGS and Path(ECHO_ARGS).is_file(), ECHO_ARGS)
+        project = self.packing_project("\n[build.sign]\ncommand = [%s, \"{file}\"]\n" % toml_literal(ECHO_ARGS))
+        code, out, err = self.build(str(project))
+        self.assertEqual(code, 2, err)
+        self.assertIn('error: signing "%s" failed' % (project / "release" / "game.exe"), err.splitlines())
+        self.assertEqual(list((project / "release").iterdir()), [])
+        self.assertEqual(sorted(p.name for p in (project / ".zodiac").iterdir()), [".gitignore", "pack.key"])
+        linking = self.new_project(self.root / "linking", static=["gpl_static"], script=self.COPYING_SCRIPT)
+        self.append_toml(linking, '\n[build]\nassets = ["sounds/**"]\n')
+        write(linking / "sounds" / "a.ogg", "a")
+        static_dir = linking / "plugins" / "static"
+        static_dir.mkdir(parents=True)
+        write(static_dir / "zodiac_mod_gpl_static.a", "not an archive\n")
+        toolchain = Path(EXE).resolve().parent.parent / "lib" / "release" / "toolchain.txt"
+        (static_dir / "zodiac_mod_gpl_static.stamp").write_bytes(toolchain.read_bytes())
+        code, out, err = self.build(str(linking), "--module-dir", TEST_MODULE_DIR)
+        self.assertEqual(code, 2, err)
+        self.assertIn("error: linking failed", err.splitlines())
+        self.assertEqual(list((linking / "release").iterdir()), [])
+        self.assertEqual(sorted(p.name for p in (linking / ".zodiac").iterdir()), [".gitignore", "pack.key"])
+
+    def test_build_warns_for_undeclared_literal_path(self):
+        script = ('void main()\n{\nread_file("sounds/a.ogg");\nfile_exists("notes.txt");\nwrite_file("log.txt","x");\nread_file("data:/save.txt");\n'
+                  'list_files("sounds/x");\nread_file("log.txt");\nread_file("maps/1.txt");\n}\n'
+                  'pack p;\nvoid mount()\n{\nmount_pack(p,"maps");\n}\n')
+        project = self.packing_project(script=script)
+        code, out, err = self.build(str(project))
+        self.assertEqual(code, 0, err)
+        # Only the read of an undeclared file: the declared one, the write, data:/, a folder of assets, a name the script writes itself
+        # and one below a folder it mounts a pack at are fine. Never an error.
+        self.assertEqual(err.splitlines(), ['warning: main.zs:4: "notes.txt" is not among the declared assets, so the release cannot open it'])
+        self.assertEqual(out.splitlines()[-1], "Build succeeded: %s" % (project / "release" / "game.exe"))
+        # A pack mounted at the root folder may hold any name: no warning at all.
+        write(project / "main.zs", script.replace('mount_pack(p,"maps")', "mount_pack(p)"))
+        code, out, err = self.build(str(project))
+        self.assertEqual((code, err), (0, ""))
+
+    def test_run_warns_writing_a_packed_path(self):
+        script = 'void main()\n{\nwrite_file("sounds/a.ogg","x");\nwrite_file("sounds/a.ogg","y");\nwrite_file("data:/a.ogg","z");\nwrite_file("notes.txt","n");\n}\n'
+        project = self.packing_project(script=script)
+        code, out, err = zodiac("run", str(project), "--no-window", "--module-dir", MODULE_DIR)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err.splitlines(), ['warning: "sounds/a.ogg" is written in a folder here, but the release puts it in a read-only pack, where writing fails; save files in data:/ instead'])
+        # Not with a writable release pack, where the release can write it too.
+        self.append_toml(project, "\n[pack]\nwritable = true\n")
+        code, out, err = zodiac("run", str(project), "--no-window", "--module-dir", MODULE_DIR)
+        self.assertEqual((code, err), (0, ""))
+
+    PATCH_NOTE = "patches carry asset files only; script changes need a full build"
+    NOTHING_CHANGED = "no files changed since the last release build; no patch written"
+    # A game that copies the two packed sounds it reads into data:/, and returns 5 when sounds/x/b.ogg is not there.
+    PATCHED_SCRIPT = ('int main()\n{\nif(!write_file("data:/a.ogg",read_file("sounds/a.ogg")))return 3;\n'
+                      'if(!file_exists("sounds/x/b.ogg"))return 5;\nreturn write_file("data:/b.ogg",read_file("sounds/x/b.ogg"))?0:4;\n}\n')
+
+    def patch(self, project):
+        return self.build(str(project), "--patch")
+
+    def assert_patched(self, project, number):
+        code, out, err = self.patch(project)
+        patch = project / "release" / "patches" / ("patch_%d.zpk" % number)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out.splitlines(), [self.PATCH_NOTE, "Build succeeded: %s" % patch])
+        self.assertTrue(patch.is_file())
+        self.assertFalse(patch.with_name(patch.name + ".tmp").exists())
+
+    def forget_copies(self):
+        for name in ("a.ogg", "b.ogg"):
+            (Path(os.environ["APPDATA"]) / "game" / name).unlink(missing_ok=True)
+
+    def test_build_patch_contains_only_changes(self):
+        project = self.packing_project(script=self.PATCHED_SCRIPT)
+        release = project / "release"
+        self.build_packed(project)
+        new_sound = os.urandom(70000)
+        (project / "sounds" / "a.ogg").write_bytes(new_sound)
+        self.assert_patched(project, 1)
+        # Nothing but the patch is added: no compile, no link, no copy of the executable.
+        self.assertEqual(self.release_files(release), ["game.exe", "patches/patch_1.zpk"])
+        self.assertNotIn(new_sound[:4096], (release / "patches" / "patch_1.zpk").read_bytes())
+        manifest = (project / ".zodiac" / "release.manifest").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(manifest[2], "next_patch 2")
+        self.assertEqual([line.split(" ", 3)[2:] for line in manifest if line.startswith("patched ")], [[str(len(new_sound)), "sounds/a.ogg"]])
+        # The patched game reads the changed asset's new bytes and the unchanged one's old bytes.
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game"), new_sound)
+        self.assertEqual(self.copied("game", "b.ogg"), b"b")
+        # Without the patch it is the release again.
+        (release / "patches" / "patch_1.zpk").unlink()
+        self.forget_copies()
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game"), self.sound)
+
+    def test_build_patch_needs_manifest(self):
+        project = self.packing_project(script=self.PATCHED_SCRIPT)
+        code, out, err = self.patch(project)
+        self.assertEqual((code, err.splitlines()), (2, ["error: no release manifest in .zodiac; build a full release first"]))
+        self.assertEqual(out.splitlines(), ["Build failed: 1 error"])
+        self.assertFalse((project / ".zodiac").exists())
+        self.assertFalse((project / "release").exists())
+        # A patch needs the release's own key: a missing one is never made again (it would make a patch no shipped build accepts).
+        self.build_packed(project)
+        (project / ".zodiac" / "pack.key").unlink()
+        write(project / "sounds" / "a.ogg", "changed")
+        code, out, err = self.patch(project)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertTrue(err.startswith('error: cannot read ".zodiac/pack.key": '), err)
+        self.assertFalse((project / ".zodiac" / "pack.key").exists())
+        self.assertFalse((project / "release" / "patches").exists())
+
+    def test_build_patch_nothing_changed(self):
+        project = self.packing_project(script=self.PATCHED_SCRIPT)
+        self.build_packed(project)
+        manifest = (project / ".zodiac" / "release.manifest").read_bytes()
+        code, out, err = self.patch(project)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out.splitlines(), [self.PATCH_NOTE, self.NOTHING_CHANGED, "Build succeeded: %s" % (project / "release" / "game.exe")])
+        self.assertFalse((project / "release" / "patches").exists())
+        self.assertEqual((project / ".zodiac" / "release.manifest").read_bytes(), manifest)
+
+    def test_build_patch_deletes_and_readds(self):
+        project = self.packing_project(script=self.PATCHED_SCRIPT)
+        release = project / "release"
+        self.build_packed(project)
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game", "b.ogg"), b"b")
+        # b.ogg leaves the project: patch 1 holds a marker, and the game cannot see it.
+        (project / "sounds" / "x" / "b.ogg").unlink()
+        self.assert_patched(project, 1)
+        self.assertIn("deleted marker sounds/x/b.ogg", (project / ".zodiac" / "release.manifest").read_text(encoding="utf-8").splitlines())
+        self.forget_copies()
+        self.assertEqual(run_exe(release / "game.exe"), (5, "", ""))
+        # The very same bytes come back: patch 2 holds b.ogg although it equals the release's, so patch 1's marker cannot hide it.
+        write(project / "sounds" / "x" / "b.ogg", "b")
+        self.assert_patched(project, 2)
+        manifest = (project / ".zodiac" / "release.manifest").read_text(encoding="utf-8").splitlines()
+        self.assertIn("deleted entry sounds/x/b.ogg", manifest)
+        self.assertEqual(manifest[2], "next_patch 3")
+        self.assertEqual(self.release_files(release), ["game.exe", "patches/patch_1.zpk", "patches/patch_2.zpk"])
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game", "b.ogg"), b"b")
+        self.assertEqual(self.copied("game"), self.sound)
+        # A patch put in data:/patches/ is used too (where a game's own updater saves one).
+        patches = Path(os.environ["APPDATA"]) / "game" / "patches"
+        patches.mkdir(parents=True)
+        shutil.move(str(release / "patches" / "patch_2.zpk"), str(patches / "patch_2.zpk"))
+        self.forget_copies()
+        self.assertEqual(run_exe(release / "game.exe"), (0, "", ""))
+        self.assertEqual(self.copied("game", "b.ogg"), b"b")
+        # A new full release ignores the old release's patches.
+        self.build_packed(project)
+        self.forget_copies()
+        code, out, err = run_exe(release / "game.exe")
+        self.assertEqual((code, out), (0, ""))
+        self.assertEqual(err.splitlines(), [
+            'warning: patch "%s" belongs to another release of the game; it is not used' % (release / "patches" / "patch_1.zpk"),
+            'warning: patch "%s" belongs to another release of the game; it is not used' % (patches / "patch_2.zpk")])
+        self.assertEqual((project / ".zodiac" / "release.manifest").read_text(encoding="utf-8").splitlines()[2], "next_patch 3")
+
+    def test_build_patch_refuses_a_file_moved_to_exclude(self):
+        project = self.packing_project(script=self.PATCHED_SCRIPT)
+        self.build_packed(project)
+        manifest = (project / ".zodiac" / "release.manifest").read_bytes()
+        self.append_toml(project, '\n[pack]\nexclude = ["sounds/x/**"]\n')
+        code, out, err = self.patch(project)
+        self.assertEqual((code, err.splitlines()), (2, ['error: "sounds/x/b.ogg" moved out of the pack; that needs a full release build']))
+        self.assertEqual(out.splitlines(), ["Build failed: 1 error"])
+        self.assertFalse((project / "release" / "patches").exists())
+        self.assertEqual((project / ".zodiac" / "release.manifest").read_bytes(), manifest)
+
+    def test_build_patch_warns_for_plain_assets(self):
+        project = self.packing_project('\n[pack]\nexclude = ["sounds/x/**"]\n', self.PATCHED_SCRIPT)
+        self.build_packed(project)
+        write(project / "sounds" / "x" / "b.ogg", "b2")
+        write(project / "sounds" / "x" / "new.ogg", "n")
+        code, out, err = self.patch(project)
+        self.assertEqual(code, 0, err)
+        warning = 'warning: "%s" is not packed; patches carry packed assets only, so ship it with the patch or build a full release'
+        self.assertEqual(err.splitlines(), [warning % "sounds/x/b.ogg", warning % "sounds/x/new.ogg"])
+        self.assertEqual(out.splitlines(), [self.PATCH_NOTE, self.NOTHING_CHANGED, "Build succeeded: %s" % (project / "release" / "game.exe")])
+
+    def test_build_patch_usage_errors(self):
+        code, out, err = zodiac("run", "--patch", str(self.root / "nowhere"))
+        self.assertEqual((code, out, err.splitlines()), (2, "", ["error: --patch applies to build only; run zodiac help"]))
+        project = self.packing_project('\n[pack]\nenabled = false\n')
+        code, out, err = self.patch(project)
+        self.assertEqual((code, err.splitlines()), (2, ["error: --patch needs [pack] enabled"]))
+        self.assertFalse((project / "release").exists())
+
+    def test_hello_has_no_pack(self):
+        exe = self.build_hello()
+        self.assertFalse((exe.parent.parent / ".zodiac").exists())
+        self.assertNotEqual(exe.read_bytes()[-8:], TRAILER_MAGIC)
+        self.assertEqual(sorted(p.name for p in exe.parent.iterdir()), ["hello.exe"])
 
     def test_build_sign_command_runs(self):
         self.assertTrue(ECHO_ARGS and Path(ECHO_ARGS).is_file(), ECHO_ARGS)
@@ -423,7 +899,8 @@ class BuildTest(unittest.TestCase):
     def test_build_config_file_of_any_name(self):
         project = self.root / "ayar klasörü"
         write(project / "sahne" / "menü.zs", 'int main()\n{\nexample_print("ayar");\nreturn 6;\n}\n')
-        write(project / "ayar.txt", '[game]\nname = "ayarlı"\nmain = "sahne/menü.zs"\n[modules]\nstatic = ["example"]\n[build]\nassets = ["**/*.txt"]\n')
+        # Packing off, so the assets are files the test can list.
+        write(project / "ayar.txt", '[game]\nname = "ayarlı"\nmain = "sahne/menü.zs"\n[modules]\nstatic = ["example"]\n[build]\nassets = ["**/*.txt"]\n[pack]\nenabled = false\n')
         write(project / "notlar.txt", "not")
         release = project / "release"
         exe = release / "ayarlı.exe"
@@ -440,7 +917,7 @@ class BuildTest(unittest.TestCase):
     def test_build_config_named_in_another_case_is_not_an_asset(self):
         project = self.root / "game"
         write(project / "main.zs", "void main()\n{\n}\n")
-        write(project / "ayar.txt", '[game]\nname = "oyun"\nmain = "main.zs"\n[build]\nassets = ["**"]\n')
+        write(project / "ayar.txt", '[game]\nname = "oyun"\nmain = "main.zs"\n[build]\nassets = ["**"]\n[pack]\nenabled = false\n')
         release = project / "release"
         self.assert_built(self.build("--config", str(project / "AYAR.TXT")), release / "oyun.exe")
         self.assertEqual(sorted(p.name for p in release.iterdir()), ["main.zs", "oyun.exe"])
@@ -666,7 +1143,8 @@ class BuildTest(unittest.TestCase):
 
     def test_build_output_inside_project_is_not_an_asset(self):
         project = self.new_project(self.root / "game")
-        self.append_toml(project, '\n[build]\nassets = ["**/*"]\n')
+        # Packing off, so the assets are files the test can list; the packed case leaves the output folder out the same way.
+        self.append_toml(project, '\n[build]\nassets = ["**/*"]\n[pack]\nenabled = false\n')
         write(project / "data" / "a.txt", "a")
         # The same folder spelled with a different case: Windows paths compare case-insensitively.
         output = Path(str(project).upper()) / "Out"

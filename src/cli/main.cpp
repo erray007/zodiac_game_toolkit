@@ -10,7 +10,9 @@
 #include <core/project_file.hpp>
 #include <core/script_runtime.hpp>
 #include <core/text.hpp>
+#include <core/vfs/startup.hpp>
 #include <platform/console.hpp>
+#include <platform/elevation.hpp>
 #include <platform/process.hpp>
 #include <platform/result_window.hpp>
 #include <zodiac/plugin.h>
@@ -51,6 +53,8 @@ fs::path output;
 bool output_given=false;
 // run and build: --no-window.
 bool no_window=false;
+// build only: --patch.
+bool patch=false;
 // Set when the command line is malformed; reported through Diagnostics once it exists.
 std::string error;
 };
@@ -91,6 +95,10 @@ continue;
 }
 if(arg=="--no-window"){
 options.no_window=true;
+continue;
+}
+if(arg=="--patch"){
+options.patch=true;
 continue;
 }
 if(arg=="--config"||arg.starts_with("--config=")){
@@ -160,6 +168,7 @@ platform::write_stdout_line("options for run, build and modules: --module-dir <d
 platform::write_stdout_line("options for run and build: --config <file> (or --config=<file>) names the project file, of any name; its folder is the project root, and a script given with it replaces main");
 platform::write_stdout_line("options for run and build: --no-window reports on the console only (without it, build always and run after an error also show the result in a window when a desktop is available)");
 platform::write_stdout_line("options for build: --output <dir> writes the release there");
+platform::write_stdout_line("options for build: --patch writes <output>/patches/patch_<n>.zpk with the packed assets changed since the last full release build (no script changes)");
 platform::write_stdout_line("exit codes: 0 success, 1 script error, 2 usage/project/module error, otherwise the value returned by int main() (0-255)");
 return exit_ok;
 }
@@ -192,7 +201,8 @@ std::string game_name;
 std::optional<platform::ResultAction> create;
 };
 
-// Loads, builds and runs the game; info is filled as RunInfo says. The caller has checked the command line and opened --log-file.
+// Loads, builds and runs the game; info is filled as RunInfo says. The caller has checked the command line, waited for a restart
+// (wait_for_restart) and opened --log-file.
 // A script without a project file (and without --config) runs with the core only; when its scripts fail to compile (exit 1), the warning-level
 // line lone_script_compile_note follows the compiler's errors (not for a missing main() or a failing global initializer).
 int run_game(const Options& options,Diagnostics& diagnostics,RunInfo& info)
@@ -221,10 +231,15 @@ return exit_usage_error;
 }
 info.game_name=project->name;
 if(options.log_file.empty()&&!project->diagnostics.file.empty()&&!diagnostics.add_file_sink(project->diagnostics.file))return exit_usage_error;
+// Once every sink is there, so the project's log file gets them too.
+for(const std::string& warning:project->warnings)diagnostics.report(ZODIAC_LOG_WARNING,warning);
 // Every path from the command line is resolved (the module directories) or already used (the log file is open, the project root is absolute)
 // before the project root becomes the working directory, which happens before any module registers or script code runs, exactly as in a release.
 ScriptRuntime runtime(diagnostics,ModuleSearchPaths{dirs});
 if(const int code=enter_root(project->root,diagnostics);code!=0)return code;
+// The game's files before anything compiles (global initializers run during the build): the project at /, the player's data at data:/,
+// in dev mode, which warns about names spelled in another case than on disk.
+vfs::mount_project(runtime.vfs(),*project,true);
 bool compile_failed=false;
 if(const int code=runtime.build(*project,{},&compile_failed);code!=0){
 // A lone script has the core only (load_project_for_script), so a call into a module is the likely cause of its compile error.
@@ -250,14 +265,23 @@ fail(diagnostics,"error: run takes at most one project directory or script; run 
 return exit_usage_error;
 }
 if(!check_config_target(options,diagnostics))return exit_usage_error;
+// A copy restart_as_admin started waits until the process that started it has finished writing (platform/elevation.hpp), before
+// anything is touched: the log file (--log-file or the project's), the project's folders, data:/ and its packs.
+platform::wait_for_restart();
 // --log-file goes first so that a project file error is captured as well.
 if(!add_log_file(diagnostics,options.log_file))return exit_usage_error;
 RunInfo info;
-if(options.no_window)return run_game(options,diagnostics,info);
+// The game's runtime is gone once run_game returns, so a restart's copy may start at once, not after the result window.
+const auto run=[&]{
+const int code=run_game(options,diagnostics,info);
+platform::release_held_restart_guard();
+return code;
+};
+if(options.no_window)return run();
 auto owned=std::make_unique<ResultReport>(ResultVerb::run);
 const ResultReport& report=*owned;
 diagnostics.add_sink(std::move(owned));
-const int code=run_game(options,diagnostics,info);
+const int code=run();
 if(report.errors()==0)return code;
 platform::write_stdout_line(report.summary(false,{}));
 if(!platform::has_interactive_desktop())return code;
@@ -280,6 +304,7 @@ build.config=options.config;
 build.output=options.output;
 build.module_dirs=search_dirs(options);
 build.no_window=options.no_window;
+build.patch=options.patch;
 return build_project(build,diagnostics);
 }
 
@@ -418,6 +443,10 @@ return exit_usage_error;
 }
 if(options.output_given&&options.command!="build"){
 fail(diagnostics,"error: --output applies to build only; run zodiac help");
+return exit_usage_error;
+}
+if(options.patch&&options.command!="build"){
+fail(diagnostics,"error: --patch applies to build only; run zodiac help");
 return exit_usage_error;
 }
 if(options.no_window&&options.command!="run"&&options.command!="build"){

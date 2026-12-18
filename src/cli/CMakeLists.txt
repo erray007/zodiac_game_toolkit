@@ -9,7 +9,7 @@ target_link_libraries(zodiac_cli_linker PUBLIC zodiac_core)
 zodiac_target_warnings(zodiac_cli_linker)
 # zodiac_cli: the whole command line front end (cli::run and the build result window), compiled once and linked into both executables
 # (zodiac, console subsystem, and on Windows zodiacw, its GUI-subsystem twin) and into the tests of its parts.
-add_library(zodiac_cli STATIC main.cpp templates.hpp build_command.cpp build_command.hpp build_report.cpp build_report.hpp ${PROJECT_SOURCE_DIR}/src/platform/result_window.hpp ${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_CLI_PLATFORM_DIR}/result_window.cpp)
+add_library(zodiac_cli STATIC main.cpp templates.hpp build_command.cpp build_command.hpp build_report.cpp build_report.hpp pack_key.cpp pack_key.hpp release_packing.cpp release_packing.hpp literal_paths.cpp literal_paths.hpp ${PROJECT_SOURCE_DIR}/src/platform/result_window.hpp ${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_CLI_PLATFORM_DIR}/result_window.cpp)
 target_compile_definitions(zodiac_cli PRIVATE "ZODIAC_VERSION=\"${PROJECT_VERSION}\"" "ZODIAC_MODULE_SUFFIX=\"${CMAKE_SHARED_LIBRARY_SUFFIX}\"")
 target_link_libraries(zodiac_cli PUBLIC zodiac_cli_linker zodiac_core)
 if(WIN32)
@@ -21,6 +21,8 @@ set_target_properties(zodiac PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY
 target_link_libraries(zodiac PRIVATE zodiac_cli)
 if(WIN32)
 target_link_options(zodiac PRIVATE -municode)
+# The shipped application manifest (the Segment Heap, asInvoker; src/platform/windows/application.manifest.in).
+target_sources(zodiac PRIVATE $<TARGET_OBJECTS:zodiac_application_manifest>)
 endif()
 zodiac_target_warnings(zodiac)
 if(WIN32)
@@ -31,6 +33,7 @@ set_target_properties(zodiacw PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINAR
 target_compile_definitions(zodiacw PRIVATE ZODIAC_GUI_ENTRY)
 target_link_libraries(zodiacw PRIVATE zodiac_cli)
 target_link_options(zodiacw PRIVATE -mwindows -municode)
+target_sources(zodiacw PRIVATE $<TARGET_OBJECTS:zodiac_application_manifest>)
 zodiac_target_warnings(zodiacw)
 add_dependencies(zodiacw zodiac)
 # The kit installs both tools into bin/ (the toolchain files that go beside them come from zodiac_kit_stage).

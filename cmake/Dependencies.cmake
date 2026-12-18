@@ -1,9 +1,21 @@
 include(FetchContent)
 set(FETCHCONTENT_QUIET ON)
+# Zodiac's changes to AngelScript (marked in the source and in THIRD_PARTY_LICENSES, as its zlib license asks): decimal literals compile to the
+# nearest double or float, and an exception in a nested call is no longer cleaned up twice (heap corruption) when an outer frame is in a try
+# block. The hashes of the patches and of the script that applies them are on the command line (the script ignores them) so that FetchContent
+# applies the patches again when one changes.
+find_package(Git REQUIRED)
+set(ZODIAC_AS_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-exact-literals.patch")
+set(ZODIAC_AS_NESTED_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-nested-exception.patch")
+set(ZODIAC_APPLY_PATCH "${CMAKE_CURRENT_LIST_DIR}/ZodiacApplyPatch.cmake")
+file(SHA256 "${ZODIAC_AS_PATCH}" ZODIAC_AS_PATCH_SHA256)
+file(SHA256 "${ZODIAC_AS_NESTED_PATCH}" ZODIAC_AS_NESTED_PATCH_SHA256)
+file(SHA256 "${ZODIAC_APPLY_PATCH}" ZODIAC_APPLY_PATCH_SHA256)
 FetchContent_Declare(angelscript_sdk
 URL https://www.angelcode.com/angelscript/sdk/files/angelscript_2.39.0.zip
 URL_HASH SHA256=f029bea4e52c360c750d3a805b80f9317d177241fadbc8f93845e38355d11287
 DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH=${ZODIAC_AS_PATCH}" "-DPATCH_2=${ZODIAC_AS_NESTED_PATCH}" "-DPATCH_SHA256=${ZODIAC_AS_PATCH_SHA256}" "-DPATCH_2_SHA256=${ZODIAC_AS_NESTED_PATCH_SHA256}" "-DSCRIPT_SHA256=${ZODIAC_APPLY_PATCH_SHA256}" "-DSOURCE_DIR=<SOURCE_DIR>" -P "${ZODIAC_APPLY_PATCH}"
 )
 FetchContent_Declare(tomlplusplus
 URL https://github.com/marzer/tomlplusplus/archive/refs/tags/v3.4.0.tar.gz
@@ -15,6 +27,26 @@ URL https://github.com/doctest/doctest/archive/refs/tags/v2.4.12.tar.gz
 URL_HASH SHA256=73381c7aa4dee704bd935609668cf41880ea7f19fa0504a200e13b74999c2d70
 DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
+# Monocypher 4.0.2 (BSD-2-Clause, or CC0; THIRD_PARTY_LICENSES): Poly1305, BLAKE2b, Argon2id and the reference ChaCha20 behind
+# src/core/pack/crypto.cpp. Only src/monocypher.c is compiled, into both core targets (src/core/CMakeLists.txt). The SHA256 was
+# taken from the downloaded tarball and checked against the SHA-512 and BLAKE2b sums monocypher.org publishes beside it
+# (download/monocypher-4.0.2.tar.gz.sha512 and .blake2b), and the GitHub release asset, the second URL, is the same file.
+FetchContent_Declare(monocypher
+URL https://monocypher.org/download/monocypher-4.0.2.tar.gz https://github.com/LoupVaillant/Monocypher/releases/download/4.0.2/monocypher-4.0.2.tar.gz
+URL_HASH SHA256=38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c
+DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+# HACL* packages (Cryspen's distribution of HACL*, the formally verified crypto of INRIA, CMU and Microsoft; MIT, or Apache-2.0;
+# THIRD_PARTY_LICENSES), pinned to commit 05c3d8fb321ed65e3db3a6a8b853019e86fb40a2 of github.com/cryspen/hacl-packages: only its
+# 4-way AVX2 Poly1305 (src/Hacl_MAC_Poly1305_Simd256.c with the headers of include/ and karamel/include/) is compiled, through
+# src/core/pack/poly1305_avx2.c, on x86-64. The SHA256 is of the GitHub archive of that commit, downloaded twice (the archive URL
+# and codeload's) with the same hash, and the C file in it is byte for byte the one the GitHub API serves at that commit.
+FetchContent_Declare(hacl_packages
+URL https://codeload.github.com/cryspen/hacl-packages/tar.gz/05c3d8fb321ed65e3db3a6a8b853019e86fb40a2
+URL_HASH SHA256=30d09554dad2adcbd250c58cc369a1a369ef1c60ca8524b4afe4ebee1ca53e7f
+DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+SOURCE_SUBDIR zodiac-no-cmake-here
+)
 set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
 set(DOCTEST_WITH_MAIN_IN_STATIC_LIB ON CACHE BOOL "" FORCE)
 set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
@@ -22,6 +54,13 @@ set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 FetchContent_MakeAvailable(tomlplusplus doctest)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
+# The tarball has no CMakeLists.txt, so this only downloads and extracts it.
+FetchContent_MakeAvailable(monocypher)
+set(ZODIAC_MONOCYPHER_DIR "${monocypher_SOURCE_DIR}/src")
+# hacl-packages has a CMakeLists of its own, which builds all of HACL*: SOURCE_SUBDIR names a folder it does not have, so this only
+# downloads and extracts it.
+FetchContent_MakeAvailable(hacl_packages)
+set(ZODIAC_HACL_DIR "${hacl_packages_SOURCE_DIR}")
 FetchContent_GetProperties(angelscript_sdk)
 if(NOT angelscript_sdk_POPULATED)
 FetchContent_MakeAvailable(angelscript_sdk)
@@ -65,14 +104,52 @@ find_package(Threads REQUIRED)
 target_link_libraries(angelscript PUBLIC Threads::Threads)
 set_target_properties(angelscript PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(angelscript PRIVATE -w)
-# The sample add-ons Zodiac's string, array<T> and dictionary replace (spec 8.4). Only tests/bench links them, to measure Zodiac's types
-# against them; games, the core and the kit never get them (test_angelscript_has_no_sample_addons checks every archive of lib/release).
+# AngelScript's number literal scanner for test_script_literals: its private header as_string_util.h (AS_ZODIAC_FROM_CHARS, the test hook).
+# ZODIAC_AS_STRTOD_FALLBACK builds the scanner's fallback, strtod_l and strtof_l in the "C" locale, which a toolchain whose C++ library has a
+# correctly rounded floating-point from_chars never compiles (Zodiac's Windows toolchain), with the hook that makes the "C" locale handle null.
+# Only for testing the fallback (CI builds test_script_literals with it); the default build, the kit and games never set it.
+option(ZODIAC_AS_STRTOD_FALLBACK "Build AngelScript's number literal scanner with its strtod_l fallback and test hook (tests only)" OFF)
+add_library(angelscript_literal_scanner INTERFACE)
+target_include_directories(angelscript_literal_scanner SYSTEM INTERFACE "${AS_SRC}")
+target_link_libraries(angelscript_literal_scanner INTERFACE angelscript)
+if(ZODIAC_AS_STRTOD_FALLBACK)
+set(ZODIAC_AS_FALLBACK_DEFINITIONS AS_ZODIAC_FROM_CHARS=0 AS_ZODIAC_TEST_HOOKS)
+target_compile_definitions(angelscript PRIVATE ${ZODIAC_AS_FALLBACK_DEFINITIONS})
+target_compile_definitions(angelscript_literal_scanner INTERFACE ${ZODIAC_AS_FALLBACK_DEFINITIONS} ZODIAC_AS_STRTOD_FALLBACK)
+endif()
+# The sample add-ons Zodiac's string, array<T>, dictionary and maths replace (spec 8.4). Only tests/bench links them, to measure Zodiac's
+# types and library against them; games, the core and the kit never get them (test_angelscript_has_no_sample_addons checks every archive
+# of lib/release).
 add_library(angelscript_sample_addons STATIC
 "${AS_ADDON}/scriptstdstring/scriptstdstring.cpp"
 "${AS_ADDON}/scriptstdstring/scriptstdstring_utils.cpp"
 "${AS_ADDON}/scriptarray/scriptarray.cpp"
 "${AS_ADDON}/scriptdictionary/scriptdictionary.cpp"
+"${AS_ADDON}/scriptmath/scriptmath.cpp"
 )
 target_include_directories(angelscript_sample_addons SYSTEM PUBLIC "${AS_ADDON}")
 target_link_libraries(angelscript_sample_addons PUBLIC angelscript)
 target_compile_options(angelscript_sample_addons PRIVATE -w)
+# scriptmath registers float functions by default; Zodiac's maths are double, so the add-on is measured in its double configuration.
+target_compile_definitions(angelscript_sample_addons PRIVATE AS_USE_FLOAT=0)
+# mimalloc (MIT, THIRD_PARTY_LICENSES), only for the allocator experiment (ZODIAC_BENCH_ALLOCATOR=mimalloc, Task 5c): a static library that
+# does not override malloc (MI_OVERRIDE OFF; the C runtime's malloc on MinGW stays the C runtime's), called by name from core/types/heap.hpp,
+# the engine's memory functions and bench_types' operator new and delete. Never fetched otherwise.
+if(ZODIAC_BENCH_ALLOCATOR STREQUAL "mimalloc")
+FetchContent_Declare(mimalloc
+URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.5.3.tar.gz
+URL_HASH SHA256=3b4a15153a59905995f7070296ed604bb5ccc00cabb8b93446931aff77224d47
+DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
+set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(MI_INSTALL_TOPLEVEL OFF CACHE BOOL "" FORCE)
+# Compiled as C++: mi_new then calls std::get_new_handler and throws std::bad_alloc, as heap.hpp's new_block promises (as C it would abort
+# instead, and it defines a weak std::get_new_handler of its own, which collides with libc++'s on a static MinGW link).
+set(MI_USE_CXX ON CACHE STRING "" FORCE)
+FetchContent_MakeAvailable(mimalloc)
+target_compile_options(mimalloc-static PRIVATE -w)
+endif()

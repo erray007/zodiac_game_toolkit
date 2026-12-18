@@ -5,8 +5,10 @@
 #include <core/project_file.hpp>
 #include <core/path_utf8.hpp>
 #include <core/text.hpp>
+#include <core/vfs/path.hpp>
 #include <toml++/toml.hpp>
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <ios>
 #include <optional>
@@ -98,6 +100,28 @@ if(all_strings)return {};
 out.clear();
 return fail("zodiac.toml: error: ["+std::string(section_name)+"] "+std::string(key)+" must be an array of strings");
 }
+// Reads an optional boolean into out. section_name and key are only used in the error text.
+std::expected<void,std::string> boolean(const toml::table* table,std::string_view section_name,std::string_view key,bool& out)
+{
+if(!table)return {};
+const toml::node* node=table->get(key);
+if(!node)return {};
+if(const toml::value<bool>* value=node->as_boolean()){
+out=value->get();
+return {};
+}
+return fail("zodiac.toml: error: ["+std::string(section_name)+"] "+std::string(key)+" must be a boolean");
+}
+// Reads an optional array of asset patterns into out, refusing one usable_asset_pattern refuses.
+std::expected<void,std::string> pattern_array(const toml::table* table,std::string_view section_name,std::string_view key,std::vector<std::string>& out)
+{
+if(auto result=string_array(table,section_name,key,out);!result)return result;
+for(const std::string& pattern:out)
+{
+if(!usable_asset_pattern(pattern))return fail("zodiac.toml: error: ["+std::string(section_name)+"] "+std::string(key)+" \""+one_line(pattern)+"\" must use / and stay inside the project");
+}
+return {};
+}
 std::expected<void,std::string> output_mode(const toml::table* table,std::string_view key,OutputMode& out)
 {
 if(!table)return {};
@@ -160,6 +184,32 @@ out.push_back(digits[byte&15]);
 else out.push_back(c);
 }
 }
+bool known_section(std::string_view name) noexcept
+{
+return std::ranges::any_of(project_file_keys,[name](const ProjectKey& entry){return entry.section==name;});
+}
+bool known_key(std::string_view section,std::string_view key) noexcept
+{
+return std::ranges::any_of(project_file_keys,[section,key](const ProjectKey& entry){return entry.section==section&&entry.key==key;});
+}
+// Appends a warning for every key and section of table (named section, "" for the file's root) that project_file_keys lacks; a known
+// section's table is walked in turn. The keys of a toml::table come in sorted order, so the warnings do too.
+void unknown_keys(const toml::table& table,const std::string& section,std::vector<std::string>& warnings)
+{
+for(const auto& [key,node]:table){
+const std::string_view name=key.str();
+const std::string nested=section.empty()?std::string(name):section+"."+std::string(name);
+if(const toml::table* inner=node.as_table();inner&&known_section(nested)){
+unknown_keys(*inner,nested,warnings);
+continue;
+}
+if(!section.empty()&&known_key(section,name))continue;
+std::string line="zodiac.toml: warning: unknown ";
+if(section.empty())line.append(node.is_table()?"section \"[":"key \"").append(one_line(name)).append(node.is_table()?"]\"":"\"");
+else line.append("key \"[").append(section).append("] ").append(one_line(name)).push_back('"');
+warnings.push_back(std::move(line));
+}
+}
 // Parses and validates content, the text of project.file; project.root and project.file are already set. Errors start with "zodiac.toml".
 std::expected<Project,std::string> parse_project(Project project,const std::string& content)
 {
@@ -186,6 +236,14 @@ if(const toml::node* name_node=(*game)->get("name"))
 const toml::value<std::string>* name_value=name_node->as_string();
 if(!name_value)return fail_line("[game] name must be a string");
 project.name=name_value->get();
+}
+if(const toml::node* folder_node=(*game)->get("data_folder"))
+{
+const toml::value<std::string>* folder_value=folder_node->as_string();
+if(!folder_value)return fail_line("[game] data_folder must be a string");
+auto folder=vfs::data_folder_path(folder_value->get());
+if(!folder)return fail("zodiac.toml: error: [game] data_folder \""+one_line(folder_value->get())+"\" must be a relative folder path whose every name can be a file name");
+project.data_folder=std::move(*folder);
 }
 }
 const auto modules=section(root,"modules");
@@ -234,19 +292,10 @@ project.diagnostics.file=std::move(*file);
 }
 const auto build=section(root,"build");
 if(!build)return fail(std::move(build.error()));
-if(auto result=string_array(*build,"build","assets",project.build.assets);!result)return fail(std::move(result.error()));
-for(const std::string& pattern:project.build.assets)
-{
-if(!usable_asset_pattern(pattern))return fail("zodiac.toml: error: [build] assets \""+one_line(pattern)+"\" must use / and stay inside the project");
-}
+if(auto result=pattern_array(*build,"build","assets",project.build.assets);!result)return fail(std::move(result.error()));
+if(auto result=boolean(*build,"build","strip_debug_info",project.build.strip_debug_info);!result)return fail(std::move(result.error()));
 if(*build)
 {
-if(const toml::node* strip_node=(*build)->get("strip_debug_info"))
-{
-const toml::value<bool>* strip_value=strip_node->as_boolean();
-if(!strip_value)return fail_line("[build] strip_debug_info must be a boolean");
-project.build.strip_debug_info=strip_value->get();
-}
 const toml::node* sign_node=(*build)->get("sign");
 if(sign_node)
 {
@@ -257,6 +306,21 @@ const bool has_placeholder=std::ranges::any_of(project.build.sign_command,[](con
 if(!project.build.sign_command.empty()&&!has_placeholder)return fail_line("[build.sign] command must contain {file}");
 }
 }
+const auto files=section(root,"files");
+if(!files)return fail(std::move(files.error()));
+if(auto result=boolean(*files,"files","host_paths",project.files.host_paths);!result)return fail(std::move(result.error()));
+const auto pack=section(root,"pack");
+if(!pack)return fail(std::move(pack.error()));
+for(const auto& [key,value]:{std::pair{"enabled",&project.pack.enabled},{"external",&project.pack.external},{"writable",&project.pack.writable}})
+{
+if(auto result=boolean(*pack,"pack",key,*value);!result)return fail(std::move(result.error()));
+}
+// A running executable is locked by the system, so a pack the game writes can only be the external one.
+if(project.pack.writable)project.pack.external=true;
+if(auto result=pattern_array(*pack,"pack","exclude",project.pack.exclude);!result)return fail(std::move(result.error()));
+const auto release=section(root,"release");
+if(!release)return fail(std::move(release.error()));
+if(auto result=boolean(*release,"release","run_as_admin",project.release.run_as_admin);!result)return fail(std::move(result.error()));
 const auto workers=section(root,"workers");
 if(!workers)return fail(std::move(workers.error()));
 std::vector<std::string> worker_names;
@@ -275,6 +339,7 @@ if(!main_script)return fail("zodiac.toml: error: main script \""+one_line(main_v
 const bool is_file=fs::is_regular_file(*main_script,ec);
 if(ec||!is_file)return fail("zodiac.toml: error: main script \""+one_line(main_value->get())+"\" does not exist");
 project.main_script=std::move(*main_script);
+unknown_keys(root,{},project.warnings);
 return project;
 }
 }
@@ -304,9 +369,12 @@ const std::optional<std::string> content=read_whole(project.file);
 if(!content)return missing();
 project.root=project.file.parent_path();
 auto result=parse_project(std::move(project),*content);
-if(result)return result;
-// parse_project names the file "zodiac.toml"; the message names the file actually read.
+// parse_project names the file "zodiac.toml"; the messages name the file actually read.
 constexpr std::string_view default_name="zodiac.toml";
+if(result){
+for(std::string& warning:result->warnings)if(warning.starts_with(default_name))warning.replace(0,default_name.size(),one_line(path_to_utf8(config_file.filename())));
+return result;
+}
 std::string message=std::move(result.error());
 if(message.starts_with(default_name))message.replace(0,default_name.size(),one_line(path_to_utf8(config_file.filename())));
 return fail(std::move(message));
@@ -407,7 +475,10 @@ std::expected<std::vector<fs::path>,std::string> expand_assets(const Project& pr
 {
 std::vector<fs::path> files;
 if(project.build.assets.empty())return files;
+const AssetRules rules(project);
 const fs::path release_dir=project.root/"release";
+// The build's own state (the pack key, the last release's manifest): never an asset, so a key can never be packed or copied out.
+const fs::path state_dir=project.root/".zodiac";
 const fs::path manifest=project.root/"zodiac.toml";
 std::error_code ec;
 fs::recursive_directory_iterator it(project.root,fs::directory_options::none,ec);
@@ -416,12 +487,16 @@ for(const fs::recursive_directory_iterator end;it!=end;it.increment(ec))
 {
 const fs::path& path=it->path();
 // Compared as the file system compares names (case-insensitively on Windows): "--config AYAR.TXT" names the same file as ayar.txt on disk.
-if(same_path_text(path,release_dir))
+// Every one of those paths is directly in the root (the project file's folder is the root), so deeper entries skip the comparisons.
+if(it.depth()==0)
+{
+if(same_path_text(path,release_dir)||same_path_text(path,state_dir))
 {
 it.disable_recursion_pending();
 continue;
 }
 if(same_path_text(path,manifest)||(!project.file.empty()&&same_path_text(path,project.file)))continue;
+}
 fs::file_status status=it->status(ec);
 // The entry's cached type does not follow every kind of link (a Windows junction is cached as a folder, even when its
 // target is gone), so a folder is asked again through the filesystem before the walk enters it.
@@ -440,12 +515,56 @@ continue;
 if(!fs::is_regular_file(status))continue;
 const std::u8string relative=path.lexically_relative(project.root).generic_u8string();
 const std::string_view text(reinterpret_cast<const char*>(relative.data()),relative.size());
-if(std::ranges::any_of(project.build.assets,[text](const std::string& pattern){return glob_match(pattern,text);}))files.push_back(path);
+if(rules.asset(text))files.push_back(path);
 }
 // A failed increment turns the iterator into end and leaves the reason in ec.
 if(ec)return fail("zodiac.toml: error: cannot read directory \""+one_line(path_to_utf8(project.root))+"\": "+one_line(error_text(ec)));
 std::ranges::sort(files);
 files.erase(std::ranges::unique(files).begin(),files.end());
 return files;
+}
+
+namespace {
+// Calls use(fold of relative): folded on the stack for every usual path, a longer one into a string.
+template<class Use>
+bool with_fold(std::string_view relative,Use&& use)
+{
+char buffer[1024];
+const std::size_t length=vfs::fold_into(relative,buffer,sizeof buffer);
+if(length!=SIZE_MAX)return use(std::string_view(buffer,length));
+const std::string fold=vfs::fold_name(relative);
+return use(std::string_view(fold));
+}
+}
+
+AssetRules::AssetRules(const Project& project):zpk_(vfs::fold_name(".zpk")),pack_(project.pack.enabled)
+{
+assets_.reserve(project.build.assets.size());
+for(const std::string& pattern:project.build.assets)assets_.push_back(vfs::fold_name(pattern));
+exclude_.reserve(project.pack.exclude.size());
+for(const std::string& pattern:project.pack.exclude)exclude_.push_back(vfs::fold_name(pattern));
+}
+
+bool AssetRules::asset_fold(std::string_view fold) const noexcept
+{
+return std::ranges::any_of(assets_,[fold](const std::string& pattern){return glob_match(pattern,fold);});
+}
+
+bool AssetRules::packed_fold(std::string_view fold) const noexcept
+{
+if(!pack_||fold.ends_with(zpk_))return false;
+return std::ranges::none_of(exclude_,[fold](const std::string& pattern){return glob_match(pattern,fold);});
+}
+
+bool AssetRules::asset(std::string_view relative) const
+{
+if(assets_.empty())return false;
+return with_fold(relative,[this](std::string_view fold){return asset_fold(fold);});
+}
+
+bool AssetRules::packed(std::string_view relative) const
+{
+if(!pack_)return false;
+return with_fold(relative,[this](std::string_view fold){return packed_fold(fold);});
 }
 }

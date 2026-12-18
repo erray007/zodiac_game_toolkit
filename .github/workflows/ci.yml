@@ -7,9 +7,21 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch cancels the run in progress; main and tags always finish (main's runs fill the bench cache, a
+# tag's run publishes the release).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+# Every job has a timeout of about twice its time with cold caches (the default is 6 hours; an apt mirror once hung for 1 h 40 min).
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 90
+    # Every GitHub-hosted x86-64 runner runs AVX2: test_array fails if the detection (platform/cpu.hpp) says otherwise, rather than
+    # quietly leaving the AVX2 searches and their tests off.
+    env:
+      ZODIAC_EXPECT_AVX2: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,11 +32,13 @@ jobs:
         with:
           path: .tools
           key: tools-windows-${{ hashFiles('tools/toolchain.json') }}
+      # FetchContent's sub-builds in .deps record the absolute checkout path, which the repository's name is part of: the key names
+      # it, so a renamed repository never restores sub-builds made under the old path.
       - name: Cache dependency downloads
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+          key: deps-${{ runner.os }}-${{ github.event.repository.name }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/ZodiacApplyPatch.cmake', 'cmake/patches/**') }}
       # The .tools cache is only saved on a key miss, so the UCD files get a cache of their own; gen_unicode.py still verifies each SHA-256.
       - name: Cache Unicode data
         uses: actions/cache@v4
@@ -37,32 +51,195 @@ jobs:
         run: python bootstrap.py
       - name: Build and test
         run: .tools/cmake/bin/cmake --workflow --preset windows
-      # The speed gate of spec 8.4 on an optimized build: Zodiac's types against the sample add-ons, every operation of
-      # bench_types --list. A failing run is measured once more (shared runners are noisy) before the job fails. Each run's
-      # table and its --detail lines (each operation's ratio per engine and context) are in the log and, on failure, in the
-      # bench artifact: an operation slower on every engine and context is a real regression, one that only a few placements
-      # push over the limit is noise.
+      # ctest shows no output of a passing test: run test_files' link test alone, so its always-printed line shows it made a real
+      # symbolic link here (on CI it fails rather than skip when it cannot).
+      - name: Show that the file link test ran
+        shell: pwsh
+        run: |
+          $out = & build/windows-debug/tests/test_files.exe "--test-case=a link moved or copied*" 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { throw "test_files failed with exit code $LASTEXITCODE" }
+          # A renamed test would match no case and pass: the line itself must be there.
+          if (-not $out.Contains("link test ran with a real symbolic link")) { throw "the link test did not run" }
+      # AngelScript's number literal scanner (cmake/patches/angelscript-exact-literals.patch): which way this build reads literals, then its strtod_l
+      # fallback and the branch for a null "C" locale handle, which a toolchain with a correctly rounded floating-point from_chars never compiles:
+      # test_script_literals alone, built with ZODIAC_AS_STRTOD_FALLBACK in a tree of its own that reuses the sources the step above fetched and patched.
+      - name: Test the literal scanner fallback
+        shell: pwsh
+        run: |
+          & build/windows-debug/tests/test_script_literals.exe "--test-case=the literal scanner reports how it reads literals"
+          if ($LASTEXITCODE -ne 0) { throw "test_script_literals failed with exit code $LASTEXITCODE" }
+          $deps = "$PWD/.deps/windows-debug"
+          .tools/cmake/bin/cmake --preset windows-debug -B build/literal-fallback -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          if ($LASTEXITCODE -ne 0) { throw "configure failed with exit code $LASTEXITCODE" }
+          .tools/cmake/bin/cmake --build build/literal-fallback --target test_script_literals
+          if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
+          & build/literal-fallback/tests/test_script_literals.exe
+          if ($LASTEXITCODE -ne 0) { throw "test_script_literals failed with exit code $LASTEXITCODE" }
+      # The speed gate of spec 8.4 on an optimized build, every operation of bench_types --list, in two parts (tools/check_bench.py):
+      # - Zodiac's types against the sample add-ons: 3 bench processes, each from its own copy of the build and with equal-time
+      #   windows per side (--calibrate time), gated on the median of their ratios per operation (at most 1.05). One file's placement
+      #   moves a ratio by several percent (Task 5b fix rounds 3 and 4, Task 5c), so no single placement decides, and there is no retry.
+      # - Zodiac against main's Zodiac on this same runner: main's bench (cached per main commit, built when the cache misses) runs
+      #   in alternation with this one (main, head, head, main, main, head), each process from its own copy too. Times are Zodiac's
+      #   raw ns (nothing is normalized by the add-on side; that ratio is printed as a diagnostic only); per operation head's best
+      #   process over main's median process must stay within that operation's regression limit, and the geometric mean over
+      #   operations of head's best over main's best within its limit. On main itself both sides are this build (an A/A run).
+      # Each run's table and --detail lines are in the log and, on failure, in the bench artifact.
       - name: Build the benchmark on the release preset
         run: |
           .tools/cmake/bin/cmake --preset windows-release
-          .tools/cmake/bin/cmake --build --preset windows-release --target bench_types
-      - name: Benchmark against the sample add-ons
+          .tools/cmake/bin/cmake --build --preset windows-release --target bench_types bench_files
+      # Report-only (Task 5b), never failing the job: the first bench process after the release link, where dict_iterate_10's slow mode has
+      # been seen. It splits dict_iterate_10 into keys() (dict_keys_10) and the gets (dict_get_ordered_10) and prints each operation's page
+      # faults and its tables' layout. Then the disassembly of the byte_at leaf, found through the link map, with its address mod 64 and 32.
+      - name: Probe the first bench process (report-only)
+        continue-on-error: true
         shell: bash
         run: |
+          exe=build/windows-release/tests/bench/bench_types.exe
+          timeout 60 "$exe" --diagnostic --layout --rounds 31 --op dict_keys_10 --op dict_get_ordered_10 --op dict_iterate_10 --op dict_lookup_10 || echo "::warning::the probe exited with $?"
+          objdump=.tools/llvm-mingw/bin/llvm-objdump
+          base=$("$objdump" -p "$exe" | awk '/^ImageBase/ {print $2}')
+          for name in "zodiac::StringBindingAccess::byte_at(" "zodiac::StringBindingAccess::byte_out_of_range("; do
+            line=$(grep -m1 -F "$name" "$exe.map") || { echo "$name is not in the map"; continue; }
+            start=$(( 0x$base + 0x$(echo "$line" | awk '{print $1}') ))
+            printf '%s at 0x%x: mod 64 = %d, mod 32 = %d\n' "$name" "$start" $((start % 64)) $((start % 32))
+            "$objdump" -d --start-address=$start --stop-address=$((start + 48)) "$exe" | tail -n +7
+          done
+      # Report-only (Task 15), never failing the job: the NVGT plugin's dictionary additions (sort by a script comparison, set_sorted
+      # in key order, type_of) on 1000 keys against what a script does with the add-ons (bench_types' diagnostic operations).
+      - name: Measure the dictionary additions (report-only)
+        continue-on-error: true
+        shell: bash
+        run: timeout 300 build/windows-release/tests/bench/bench_types.exe --diagnostic --rounds 31 --op dict_sort_1000 --op dict_set_sorted_1000 --op dict_type_of_1000 || echo "::warning::the dictionary additions bench exited with $?"
+      # Runners differ in CPU from job to job and some measure differently: the log names this one (bench_types and check_bench.py name
+      # it again from CPUID).
+      - name: Show the CPU
+        shell: pwsh
+        run: Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed | Format-List
+      # Report-only (Task 6), about 8 s: bench_files' crypto_chunk, one 64 KiB seal plus open with each vectorized ChaCha20 against
+      # Monocypher's scalar one in A B B A rounds within one process on this runner, poly1305_chunk, Poly1305 over 64 KiB after
+      # poly1305-donna-64 against Monocypher's, and kdf_open, Argon2id with the pack defaults (at most 50 ms expected). It fails the job
+      # only when a keystream or a tag disagrees with the reference (exit 3).
+      - name: Measure the pack cryptography (report-only)
+        shell: bash
+        run: build/windows-release/tests/bench/bench_files.exe --op crypto_chunk --op poly1305_chunk --op kdf_open --out bench-files.json
+      # Pack reads against disk (Task 13, spec 9 of the library-and-packs design), about 30 s: bench_files' gated read operations, a
+      # 32 MiB file read sequentially in 64 KiB reads and in 2 000 seeks of 4 KiB, from a mounted pack and from a mounted folder,
+      # through Vfs::open_read. As the bench_types gate (spec 8.4): each side equal-time calibrated, 3 processes each from its own copy
+      # of the build, gated on the median of their pack/disk ratios per operation (tools/bench_files_gate.py, tools/check_bench.py).
+      # Limits (Task 13's ruling, tools/bench_files_limits.py): per operation and system, the highest 3-process median ratio measured
+      # on that system's runners at the final code (bench-files-study 46396731987, 8 jobs per system, with the AVX2 Poly1305) times
+      # 1.25, rounded up to 0.1 in exact decimals. Windows: sequential 5.5264 (EPYC 7763) -> 7.0, random seek 4.9809 (Xeon 8573C)
+      # -> 6.3. A pack read costs a pread of the chunk plus its ChaCha20 and Poly1305 (16 KiB chunks); the disk's 4 KiB ReadFile is
+      # about 4 us here against 0.6 us for Linux's pread, hence the lower seek ratio. No retry: the 3-process median is the noise
+      # handling, as in the bench_types gate.
+      - name: Benchmark pack reads against disk
+        run: python -I tools/bench_files_gate.py --bench build/windows-release/tests/bench/bench_files.exe --out-dir bench-files-gate --limit pack_read_sequential=7.0 --limit pack_read_random_seek=6.3
+      - name: Upload the pack read results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-files-windows
+          path: |
+            bench-files.json
+            bench-files-gate/*.json
+            bench-files-gate/*.txt
+          if-no-files-found: ignore
+      - name: Find main's commit
+        id: main
+        shell: bash
+        run: |
+          git fetch --depth=1 origin main
+          sha=$(git rev-parse FETCH_HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$GITHUB_SHA" ] || [ "$GITHUB_REF" = refs/heads/main ]; then echo "same=true" >> "$GITHUB_OUTPUT"; else echo "same=false" >> "$GITHUB_OUTPUT"; fi
+          echo "main is $sha"
+      - name: Restore main's bench
+        if: steps.main.outputs.same == 'false'
+        id: main-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: bench-main
+          # Main's build takes this tree's toolchain (bootstrap.py, tools/toolchain.json) and dependency sources (patched by this tree's
+          # cmake/Dependencies.cmake, ZodiacApplyPatch.cmake and patches): a change to any of them rebuilds main's bench.
+          key: bench-main-windows-${{ steps.main.outputs.sha }}-${{ hashFiles('bootstrap.py', 'tools/toolchain.json', 'cmake/Dependencies.cmake', 'cmake/ZodiacApplyPatch.cmake', 'cmake/patches/**') }}
+      # Main's sources in a worktree, built like this tree (the dependency sources this job already fetched), only when no earlier job
+      # cached it for this main commit.
+      - name: Build main's bench
+        if: steps.main.outputs.same == 'false' && steps.main-cache.outputs.cache-hit != 'true'
+        id: main-build
+        # A main that no longer builds with this toolchain must not block the branch: the gate step then warns and skips the comparison.
+        continue-on-error: true
+        shell: pwsh
+        env:
+          MAIN_SHA: ${{ steps.main.outputs.sha }}
+        run: |
+          git fetch origin $env:MAIN_SHA
+          git worktree add main-src $env:MAIN_SHA
+          if ($LASTEXITCODE -ne 0) { throw "git worktree failed" }
+          New-Item -ItemType Junction -Path main-src/.tools -Target (Resolve-Path .tools) | Out-Null
+          $deps = "$PWD/.deps/windows-release"
+          Push-Location main-src
+          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/main "-DFETCHCONTENT_BASE_DIR=$PWD/../build/main/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          if ($LASTEXITCODE -ne 0) { throw "configure failed" }
+          Pop-Location
+          .tools/cmake/bin/cmake --build build/main --target bench_types
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          New-Item -ItemType Directory -Force bench-main | Out-Null
+          Copy-Item build/main/tests/bench/bench_types.exe bench-main/
+      - name: Save main's bench
+        if: steps.main.outputs.same == 'false' && steps.main-cache.outputs.cache-hit != 'true' && steps.main-build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: bench-main
+          key: bench-main-windows-${{ steps.main.outputs.sha }}-${{ hashFiles('bootstrap.py', 'tools/toolchain.json', 'cmake/Dependencies.cmake', 'cmake/ZodiacApplyPatch.cmake', 'cmake/patches/**') }}
+      - name: Benchmark against the sample add-ons and against main
+        shell: bash
+        env:
+          SAME: ${{ steps.main.outputs.same }}
+          MAIN_SHA: ${{ steps.main.outputs.sha }}
+        run: |
           bench=build/windows-release/tests/bench/bench_types.exe
+          main=bench-main/bench_types.exe
+          if [ "$SAME" = true ]; then main=$bench; echo "This is main: the comparison with main is an A/A run of this build."; fi
           "$bench" --list > bench-ops.txt
-          run_bench() {
-            local status=0
-            "$bench" --detail --out "$1.json" 2> "$1-stderr.txt" || status=$?
-            cat "$1-stderr.txt"
-            return $status
+          # Each process runs from its own copy of its build: Windows draws an image base per file and keeps it for every process of that
+          # file, and that base moves an operation's speed by several percent on AMD runners (placement-study, Task 5c), so three
+          # processes of one file are one placement, three copies are three.
+          mkdir -p bench-copies
+          for i in 1 2 3; do cp "$bench" "bench-copies/bench-$i.exe"; if [ -x "$main" ]; then cp "$main" "bench-copies/main-$i.exe"; fi; done
+          run_head() {
+            # --faults and --layout only add stderr lines (each op's page faults, the dictionaries' layout) for telling a slow mode apart.
+            "bench-copies/bench-$1.exe" --detail --faults --layout --calibrate time --out "bench-$1.json" 2> "bench-$1-stderr.txt" || { cat "bench-$1-stderr.txt"; exit 2; }
+            cat "bench-$1-stderr.txt"
           }
-          run_bench bench
-          if ! python -I tools/check_bench.py bench.json --expected bench-ops.txt; then
-            echo "Measuring again once before failing."
-            run_bench bench-retry
-            python -I tools/check_bench.py bench-retry.json --expected bench-ops.txt
+          run_main() {
+            # Main's bench may predate --calibrate; its default is the calibration it measured with.
+            "bench-copies/main-$1.exe" --detail --out "main-$1.json" 2> "main-$1-stderr.txt" || { cat "main-$1-stderr.txt"; exit 2; }
+            grep -v "^bench_types: detail" "main-$1-stderr.txt" || true
+          }
+          start=$(date +%s)
+          if [ -x "$main" ]; then
+            run_main 1; run_head 1; run_head 2; run_main 2; run_main 3; run_head 3
+            baseline=(--baseline main-1.json main-2.json main-3.json)
+          else
+            echo "::warning::REGRESSION GATE SKIPPED: main's bench could not be built (see the step Build main's bench), so this run is not compared with main"
+            echo "### Regression gate skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "main's bench ($MAIN_SHA) could not be built, so this run was not compared with main; only the add-on gate ran." >> "$GITHUB_STEP_SUMMARY"
+            run_head 1; run_head 2; run_head 3
+            baseline=()
           fi
+          echo "The bench processes took $(( $(date +%s) - start )) s."
+          status=0
+          python -I tools/check_bench.py bench-1.json bench-2.json bench-3.json --expected bench-ops.txt "${baseline[@]}" | tee check-bench.txt || status=${PIPESTATUS[0]}
+          # A report-only comparison with main (main calibrated otherwise) is named in the job summary too.
+          if grep -q "REGRESSION GATE REPORT-ONLY" check-bench.txt; then
+            echo "### Regression gate report-only" >> "$GITHUB_STEP_SUMMARY"
+            grep "REGRESSION GATE REPORT-ONLY" check-bench.txt | head -1 >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: Upload the benchmark results on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -71,6 +248,8 @@ jobs:
           path: |
             bench*.json
             bench*-stderr.txt
+            main-*.json
+            main-*-stderr.txt
             bench-ops.txt
           if-no-files-found: ignore
       - name: Upload logs on failure
@@ -85,6 +264,10 @@ jobs:
 
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # As in the windows job (test_array checks the AVX2 detection against it, and against __builtin_cpu_supports here).
+    env:
+      ZODIAC_EXPECT_AVX2: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -99,7 +282,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+          key: deps-${{ runner.os }}-${{ github.event.repository.name }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/ZodiacApplyPatch.cmake', 'cmake/patches/**') }}
       # lld-18 links (full LTO, --icf=safe) and llvm-18 brings llvm-ar, llvm-ranlib and llvm-nm for the bitcode archives; cmake/toolchain-clang-linux.cmake
       # finds them by the compiler's version suffix (ld.lld-18, llvm-ar-18, ...).
       - name: Install and select clang 18 with libc++, lld and the LLVM tools
@@ -125,30 +308,144 @@ jobs:
         env:
           ZODIAC_LONG_TESTS: "1"
         run: .tools/cmake/bin/cmake --workflow --preset linux
-      # The speed gate of spec 8.4 on an optimized build, as in the windows job (see its comment on --detail for telling
-      # noise from a real regression).
+      # As in the windows job.
+      - name: Show that the file link test ran
+        run: |
+          set -o pipefail
+          build/linux-debug/tests/test_files "--test-case=a link moved or copied*" | tee link-test.txt
+          grep -q "link test ran with a real symbolic link" link-test.txt || { echo "::error::the link test did not run"; exit 1; }
+      # As in the windows job. The null-handle test needs a locale whose decimal point is a comma.
+      - name: Test the literal scanner fallback
+        run: |
+          build/linux-debug/tests/test_script_literals "--test-case=the literal scanner reports how it reads literals"
+          sudo locale-gen de_DE.UTF-8
+          deps="$PWD/.deps/linux-debug"
+          .tools/cmake/bin/cmake --preset linux-debug -B build/literal-fallback -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --build build/literal-fallback --target test_script_literals
+          build/literal-fallback/tests/test_script_literals
+      # The hook-only tests, in a ZODIAC_TEST_HOOKS tree that reuses the sources the first step fetched and patched: test_pack's
+      # stress test of every (file key, nonce) pair sealed (the pack nonce rule end to end, from the seal log), test_pack_mount's
+      # one-moment lookup tests and test_elevation's hook paths; zodiac_core_release is built for the check that the hooks are
+      # there. Each test prints a line, so a renamed test that matches nothing cannot pass. Pack writing is the same code on both
+      # systems, so this runs here only.
+      - name: Test the pack nonce rule and the elevation paths with the test hooks
+        run: |
+          set -o pipefail
+          deps="$PWD/.deps/linux-debug"
+          .tools/cmake/bin/cmake --preset linux-debug -B build/hooks -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --build build/hooks --target test_pack test_pack_mount test_elevation zodiac_core_release
+          build/hooks/tests/test_pack "--test-case=no file key and nonce pair is ever sealed twice" | tee pack-hooks.txt
+          grep -q "pack seal log checked" pack-hooks.txt || { echo "::error::the pack nonce test did not run"; exit 1; }
+          # The Vfs's one-moment lookups: a hook changes the packs under every optimistic attempt, so the held fallback decides.
+          # Also: a dropped attempt's state never reaches the answer, and a writer on another thread waits for a fallback's hold.
+          build/hooks/tests/test_pack_mount "--test-case=a lookup whose packs change under every optimistic attempt*,a dropped attempt leaves nothing*,a fallback's hold keeps*" -s | tee lookup-hooks.txt
+          for line in "one-moment lookup fallback checked" "dropped attempt state checked" "held writer checked"; do
+            grep -q "$line" lookup-hooks.txt || { echo "::error::a lookup hook test did not run ($line)"; exit 1; }
+          done
+          # restart_as_admin's guard, started, declined and failed paths, which an elevated runner never takes (test_hook_elevation).
+          build/hooks/tests/test_elevation "--test-case=*through the elevation hook*" -s | tee elevation-hooks.txt
+          grep -q "elevation hook paths checked" elevation-hooks.txt || { echo "::error::the elevation hook tests did not run"; exit 1; }
+          # The hooks are in this tree's cores and test, so test_no_test_hooks is seen to find them.
+          nm=$(sed -n 's/^CMAKE_NM:[A-Z]*=//p' build/hooks/CMakeCache.txt)
+          .tools/cmake/bin/cmake "-DNM=$nm" -DHOOKS=ON -DPRIVATE_HEAP=OFF "-DARCHIVES=build/hooks/src/core/libzodiac_core.a|build/hooks/src/core/libzodiac_core_release.a" -DBINARIES=build/hooks/tests/test_elevation -P tests/check_no_test_hooks.cmake
+      # Under AddressSanitizer and LeakSanitizer (a tree of its own reusing the patched sources), so a double free, a leak or a freed
+      # object read again fails here even where it would not crash:
+      # - Task 16, the script callbacks: test_nested_exceptions (every nested-call path; a frame cleaned up twice before
+      #   cmake/patches/angelscript-nested-exception.patch, a context the pool leaks), and test_array and test_dictionary, whose
+      #   callbacks run nested.
+      # - The packs, the VFS and elevation, the branch's most concurrent code: test_pack, test_pack_mount, test_vfs, test_files and
+      #   test_elevation (the hook-only cases skip themselves in this tree, which has no hooks).
+      # Zodiac's block caches step aside under the sanitizer (core/types/heap.hpp).
+      - name: Test script callbacks, packs and the VFS under AddressSanitizer
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:detect_stack_use_after_return=0
+        run: |
+          deps="$PWD/.deps/linux-debug"
+          lld=$(command -v ld.lld-18)
+          .tools/cmake/bin/cmake --preset linux-debug -B build/asan "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation
+          for test in test_nested_exceptions test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation; do
+            echo "== $test"
+            build/asan/tests/$test || { echo "::error::$test failed under AddressSanitizer"; exit 1; }
+          done
+      # The benchmark of spec 8.4 on an optimized build, as in the windows job, with only its speed gate report-only: GitHub's
+      # Linux runners vary from job to job, and one noisy runner failed operations no commit had touched, so the windows job
+      # is the speed gate. Everything else still fails the job: bench_types exiting nonzero (a snippet that does not build or
+      # run, the two sides disagreeing on a checksum) and check_bench.py exiting with anything but 1 (results missing, unknown
+      # or malformed operations). Its exit code 1, a ratio over the limit, is a warning annotation only, so there is no retry.
+      # The results are uploaded on every run (see the windows job's comment on --detail for telling noise from a real
+      # regression).
       - name: Build the benchmark on the release preset
         run: |
           .tools/cmake/bin/cmake --preset linux-release
-          .tools/cmake/bin/cmake --build --preset linux-release --target bench_types
-      - name: Benchmark against the sample add-ons
+          .tools/cmake/bin/cmake --build --preset linux-release --target bench_types bench_files
+      # As in the windows job.
+      - name: Probe the first bench process (report-only)
+        continue-on-error: true
+        run: |
+          exe=build/linux-release/tests/bench/bench_types
+          timeout 60 "$exe" --diagnostic --layout --rounds 31 --op dict_keys_10 --op dict_get_ordered_10 --op dict_iterate_10 --op dict_lookup_10 || echo "::warning::the probe exited with $?"
+          for name in "zodiac::StringBindingAccess::byte_at(" "zodiac::StringBindingAccess::byte_out_of_range("; do
+            line=$(grep -m1 -F "$name" "$exe.map") || { echo "$name is not in the map"; continue; }
+            start=$(( 0x$(echo "$line" | awk '{print $1}') ))
+            printf '%s at 0x%x: mod 64 = %d, mod 32 = %d\n' "$name" "$start" $((start % 64)) $((start % 32))
+            llvm-objdump-18 -d --start-address=$start --stop-address=$((start + 48)) "$exe" | tail -n +7
+          done
+      # As in the windows job.
+      - name: Measure the dictionary additions (report-only)
+        continue-on-error: true
+        run: timeout 300 build/linux-release/tests/bench/bench_types --diagnostic --rounds 31 --op dict_sort_1000 --op dict_set_sorted_1000 --op dict_type_of_1000 || echo "::warning::the dictionary additions bench exited with $?"
+      # Both calibration modes of bench_types give sane results on a fast-against-slow pair (tools/check_bench_modes.py, about 10 s).
+      - name: Check the bench's calibration modes
+        run: python -I tools/check_bench_modes.py --bench build/linux-release/tests/bench/bench_types --out-dir bench-modes
+      # The release tree's test of this (test_no_test_hooks) runs in kit-windows on Windows; here the Linux release core and bench are checked.
+      - name: Show that the release build holds no test hook
+        run: |
+          nm=$(sed -n 's/^CMAKE_NM:[A-Z]*=//p' build/linux-release/CMakeCache.txt)
+          .tools/cmake/bin/cmake "-DNM=$nm" -DHOOKS=OFF -DARCHIVES=build/linux-release/src/core/libzodiac_core_release.a -DBINARIES=build/linux-release/tests/bench/bench_types -P tests/check_no_test_hooks.cmake
+      - name: Show the CPU
+        run: lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core|Socket)|MHz|cache'
+      # As in the windows job; bench-files.json goes up with the bench results.
+      - name: Measure the pack cryptography (report-only)
+        run: build/linux-release/tests/bench/bench_files --op crypto_chunk --op poly1305_chunk --op kdf_open --out bench-files.json
+      # As in the windows job, and gating here too (unlike bench_types): the pack/disk ratios are far from their limits' 25 % margin.
+      # Linux limits from the same data: sequential 10.4522 (Xeon 6975P-C) -> 13.1, random seek 23.3044 (Xeon 6975P-C) -> 29.2.
+      # Known weakness: the Linux ratios differ by runner class far more than the margin (seek 11.4 on an EPYC 9V74 against 23.3 on a
+      # Xeon 6975P-C), so on the low-ratio classes (the EPYC 9V74's 11.4 against the 29.2 limit) a pack read slowdown of up to about
+      # 2.5 times would still pass here; the Windows job's tighter spread is the sensitive check.
+      - name: Benchmark pack reads against disk
+        run: python -I tools/bench_files_gate.py --bench build/linux-release/tests/bench/bench_files --out-dir bench-files-gate --limit pack_read_sequential=13.1 --limit pack_read_random_seek=29.2
+      - name: Upload the pack read results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-files-linux
+          path: |
+            bench-files.json
+            bench-files-gate/*.json
+            bench-files-gate/*.txt
+          if-no-files-found: ignore
+      - name: Benchmark against the sample add-ons (speed gate report-only)
+        shell: bash
         run: |
           bench=build/linux-release/tests/bench/bench_types
           "$bench" --list > bench-ops.txt
-          run_bench() {
-            local status=0
-            "$bench" --detail --out "$1.json" 2> "$1-stderr.txt" || status=$?
-            cat "$1-stderr.txt"
-            return $status
-          }
-          run_bench bench
-          if ! python -I tools/check_bench.py bench.json --expected bench-ops.txt; then
-            echo "Measuring again once before failing."
-            run_bench bench-retry
-            python -I tools/check_bench.py bench-retry.json --expected bench-ops.txt
+          status=0
+          "$bench" --detail --faults --layout --out bench.json 2> bench-stderr.txt || status=$?
+          cat bench-stderr.txt
+          if [ "$status" -ne 0 ]; then
+            echo "::error::bench_types failed with exit code $status"
+            exit "$status"
           fi
-      - name: Upload the benchmark results on failure
-        if: failure()
+          status=0
+          python -I tools/check_bench.py bench.json --expected bench-ops.txt || status=$?
+          if [ "$status" -eq 1 ]; then
+            echo "::warning::Linux benchmark: operations over the speed limit (report-only here; the windows job is the gate)"
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+      - name: Upload the benchmark results
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: bench-linux
@@ -171,6 +468,7 @@ jobs:
   kit-windows:
     needs: windows
     runs-on: windows-latest
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -188,11 +486,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-release-${{ hashFiles('cmake/Dependencies.cmake') }}
+          key: deps-${{ runner.os }}-release-${{ github.event.repository.name }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/ZodiacApplyPatch.cmake', 'cmake/patches/**') }}
       - name: Bootstrap
         run: python bootstrap.py
       - name: Build and test the release preset
         run: .tools/cmake/bin/cmake --workflow --preset windows-release
+      - name: Show how the release build reads number literals
+        run: |
+          & build/windows-release/tests/test_script_literals.exe "--test-case=the literal scanner reports how it reads literals"
+          if ($LASTEXITCODE -ne 0) { throw "test_script_literals failed with exit code $LASTEXITCODE" }
       # Secrets cannot be used in "if:", so this step turns "the certificate secret is set" into an environment flag.
       - name: Check for a signing certificate
         env:
@@ -241,6 +543,14 @@ jobs:
             dist/zodiac-*-windows-x86_64.zip
             dist/zodiac-setup-*.exe
           if-no-files-found: error
+      # The heap probe (tests/fixtures/tools/heap_kind_probe.cpp), for kit-clean-machine to check the kit's zodiac.exe and a built game at run
+      # time. A separate artifact, so the release job never attaches it.
+      - name: Upload the heap probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: zodiac-heap-probe
+          path: build/windows-release/tests/heap_kind_probe.exe
+          if-no-files-found: error
       # A separate artifact, so the release job (which publishes every file of zodiac-kit) can never attach it.
       - name: Upload the old-named setup for the upgrade test
         uses: actions/upload-artifact@v4
@@ -262,6 +572,7 @@ jobs:
   kit-clean-machine:
     needs: kit-windows
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
@@ -276,6 +587,11 @@ jobs:
         with:
           name: zodiac-old-setup
           path: ${{ runner.temp }}/zodiac-old-setup
+      - name: Download the heap probe
+        uses: actions/download-artifact@v4
+        with:
+          name: zodiac-heap-probe
+          path: ${{ runner.temp }}/zodiac-heap-probe
       - name: Portable zip in a folder with a space and a non-English letter
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
@@ -283,6 +599,11 @@ jobs:
           $zip = Get-ChildItem -LiteralPath "$env:RUNNER_TEMP\zodiac-kit" -Filter 'zodiac-*-windows-x86_64.zip' | Select-Object -First 1
           if (-not $zip) { throw "The zip is missing from the artifact" }
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $root
+          # The manual: docs\index.html, rendered from docs/api, beside its Markdown page.
+          foreach ($page in 'index.html', 'index.md', 'style.css') {
+            if (-not (Test-Path -LiteralPath (Join-Path $root "Zodiac\docs\$page"))) { throw "The zip's docs\$page is missing" }
+          }
+          "The zip holds the manual, docs\index.html."
           $zodiac = Join-Path $root 'Zodiac\bin\zodiac.exe'
           Set-Location -LiteralPath $root
           & $zodiac new hello
@@ -296,6 +617,40 @@ jobs:
           "hello.exe ran and exited with 0. Size: $size bytes."
           # Size gate (spec 8.9): a core-only hello world release is at most 5 MB.
           if ($size -gt 5MB) { throw "hello.exe is $size bytes, more than the 5 MB limit" }
+          # The test hooks (ZODIAC_TEST_HOOKS) never reach a game: its executable holds the core (serialize()'s header) but not the
+          # seed hook's environment variable.
+          $bytes = [IO.File]::ReadAllText($hello, [Text.Encoding]::Latin1)
+          if (-not $bytes.Contains('zodiac-dictionary 1')) { throw "hello.exe does not hold the core's text 'zodiac-dictionary 1', so the scan below proves nothing" }
+          if ($bytes.Contains('ZODIAC_TABLE_HASH_SEED')) { throw "hello.exe holds ZODIAC_TABLE_HASH_SEED, a test hook" }
+          "hello.exe holds no test hook."
+          # mimalloc (the allocator experiment's, ZODIAC_BENCH_ALLOCATOR) never ships: no kit executable or game holds its name.
+          foreach ($file in @($hello, $zodiac, (Join-Path $root 'Zodiac\bin\zodiacw.exe'))) {
+            if ([IO.File]::ReadAllText($file, [Text.Encoding]::Latin1).Contains('mimalloc')) { throw "$file holds the text 'mimalloc'" }
+          }
+          "No kit executable and no game holds mimalloc."
+          # The application manifest at run time: the kit's zodiac.exe and the built game run on the Segment Heap (Windows 10 2004 and later;
+          # report-only on older Windows, which ignores heapType and keeps the NT heap).
+          $probe = Join-Path $env:RUNNER_TEMP 'zodiac-heap-probe\heap_kind_probe.exe'
+          & $probe --require-segment $hello
+          if ($LASTEXITCODE -ne 0) { throw "hello.exe does not run on the Segment Heap (heap_kind_probe exit code $LASTEXITCODE)" }
+          & $probe --require-segment $zodiac --version
+          if ($LASTEXITCODE -ne 0) { throw "zodiac.exe does not run on the Segment Heap (heap_kind_probe exit code $LASTEXITCODE)" }
+          $zodiacw = Join-Path $root 'Zodiac\bin\zodiacw.exe'
+          & $probe --require-segment $zodiacw --version
+          if ($LASTEXITCODE -ne 0) { throw "zodiacw.exe does not run on the Segment Heap (heap_kind_probe exit code $LASTEXITCODE)" }
+          # A game whose name Windows' installer detection looks for (setup) runs as the user who starts it: the manifest's asInvoker.
+          # The run and the elevation probe below cannot fail here: the runners run elevated with UAC off (token type 1), and installer
+          # detection skips 64-bit executables anyway. The real guard is the byte check of setup.exe's requestedExecutionLevel (asInvoker).
+          & $zodiac new setup
+          if ($LASTEXITCODE -ne 0) { throw "zodiac new setup failed with exit code $LASTEXITCODE" }
+          & $zodiac build setup --no-window
+          if ($LASTEXITCODE -ne 0) { throw "zodiac build setup failed with exit code $LASTEXITCODE" }
+          $setupGame = Join-Path $root 'setup\release\setup.exe'
+          if (-not [IO.File]::ReadAllText($setupGame, [Text.Encoding]::Latin1).Contains('<requestedExecutionLevel level="asInvoker" uiAccess="false"/>')) { throw "setup.exe's manifest does not ask for asInvoker" }
+          & $setupGame
+          if ($LASTEXITCODE -ne 0) { throw "setup.exe failed with exit code $LASTEXITCODE" }
+          & $probe --require-same-elevation --require-segment $setupGame
+          if ($LASTEXITCODE -ne 0) { throw "setup.exe is elevated beyond the user or not on the Segment Heap (heap_kind_probe exit code $LASTEXITCODE)" }
       # Two rounds. Round 1: .zs already belongs to another program (a fake ProgID); every option is installed, then uninstall must give .zs back and
       # remove everything else it added. Round 2: the user PATH already holds the kit's bin folder; uninstall must leave that entry, which it did not add.
       - name: Setup wizard, silent install and uninstall
@@ -358,6 +713,12 @@ jobs:
           foreach ($shortcut in 'Zodiac manual.lnk', 'Zodiac examples.lnk') {
             if (-not (Test-Path -LiteralPath (Join-Path $menu $shortcut))) { throw "The Start menu shortcut $menu\$shortcut is missing" }
           }
+          # The manual's shortcut opens the rendered reference, which the setup installed.
+          $manual = Join-Path $app 'docs\index.html'
+          if (-not (Test-Path -LiteralPath $manual)) { throw "$manual is missing" }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $menu 'Zodiac manual.lnk')).TargetPath
+          if ($target -ne $manual) { throw "The Zodiac manual shortcut opens '$target', not $manual" }
+          "The Zodiac manual shortcut opens $target."
           if (Test-Path -LiteralPath $oldMenu) { throw "A clean install made the old Start menu folder $oldMenu" }
           "Association, right-click verb and Start menu shortcuts are there."
           Uninstall-Zodiac $app
@@ -425,6 +786,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [kit-clean-machine, linux]
     runs-on: windows-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     defaults:

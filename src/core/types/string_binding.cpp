@@ -227,10 +227,6 @@ String& add_assign_value(String& self,T value)
 {
 return self.append(value);
 }
-String add(const String& self,const String& other)
-{
-return self+other;
-}
 template<class T>
 String add_value(const String& self,T value)
 {
@@ -250,11 +246,6 @@ int compare(const String& self,const String& other) noexcept
 const std::strong_ordering order=self<=>other;
 return order<0?-1:order>0?1:0;
 }
-String char_at(const String& self,int index)
-{
-return value_or_raise(self.char_at(index),self);
-}
-
 // Methods.
 // code_at and byte_at are registered as const uint &code_at(int) and const uint8 &byte_at(int): the engine calls methods of
 // the form `type &f(int)` through asBC_Thiscall1, which costs about half of the general asBC_CALLSYS path (the add-on's
@@ -317,17 +308,6 @@ const int code=self.known_ascii_code_at(index);
 if(code>=0)return low_codes.codes[code];
 return code_at_any(self,index);
 }
-[[gnu::noinline]] const std::uint8_t& byte_out_of_range(const String& self) noexcept
-{
-raise_string_error(StringError::index_out_of_range,self);
-return zero_byte;
-}
-// A leaf in range (a tail call otherwise).
-const std::uint8_t& byte_at(const String& self,int index) noexcept
-{
-if(static_cast<std::uint32_t>(index)<static_cast<std::uint32_t>(self.byte_length()))return *reinterpret_cast<const std::uint8_t*>(self.data()+index);
-return byte_out_of_range(self);
-}
 [[gnu::noinline]] int find_any(const String& self,const String& needle,int start) noexcept
 {
 try{
@@ -340,8 +320,77 @@ return -1;
 }
 }
 
-// String's friend for the script find: checks find_simple's preconditions itself, then calls it.
+[[gnu::noinline]] const std::uint8_t& String::script_byte_out_of_range(int) const
+{
+raise_string_error(StringError::index_out_of_range,*this);
+return zero_byte;
+}
+[[gnu::noinline]] String* String::script_add_any(String* out,const String& a,const String& b)
+{
+try{
+::new(static_cast<void*>(out)) String(a+b);
+}
+catch(...){
+::new(static_cast<void*>(out)) String();
+raise_current_exception();
+}
+return out;
+}
+#if defined(ZODIAC_CORE_PLACEMENT_PAD)&&ZODIAC_CORE_PLACEMENT_PAD>0
+// Bench placement studies only (bench-reference.yml sets ZODIAC_CORE_PLACEMENT_PAD through tests/bench's ZODIAC_BENCH_CORE_PAD; no preset
+// does): an unused function of that many nop bytes just before the byte_at leaf (StringBindingAccess below), so a no-op relink moves
+// code near the leaf against other code, not all of it together.
+#define ZODIAC_PAD_TEXT(x) #x
+#define ZODIAC_PAD_STRING(x) ZODIAC_PAD_TEXT(x)
+[[gnu::used,gnu::noinline]] void zodiac_core_placement_pad()
+{
+asm volatile(".fill " ZODIAC_PAD_STRING(ZODIAC_CORE_PLACEMENT_PAD) ",1,0x90");
+}
+#endif
+
+// String's friend for the script find (find_simple's preconditions checked first) and the script byte_at.
 struct StringBindingAccess {
+// The script byte_at, registered asCALL_CDECL_OBJLAST (the string last), as the add-on registers its opIndex: a frameless leaf in
+// range, and a forced tail call to byte_out_of_range otherwise.
+// - The convention: asBC_Thiscall1 calls a THISCALL method through a member-function pointer (composite and base offsets, the
+//   virtual bit), an OBJLAST function as a plain call. Measured in Task 5c's placement study (8 Windows runners, 6 copies of each
+//   build, 2 processes per copy): string_byte_ascii read 1.013-1.047 against the add-on as a THISCALL member, 0.979-0.987 as OBJLAST
+//   and 0.982-0.991 as OBJFIRST, on the EPYC 7763, 9V45 and Xeon 8573C alike (length(), on the general call path, did not move).
+// - The tail call: without musttail, full LTO sees that the cold path always returns zero_byte, calls it as a plain call and, on
+//   Windows, gives the whole function a stack frame (sub/add rsp on the in-range path too, seen in the release disassembly).
+//   Neither is noexcept: clang cannot make a musttail call out of a noexcept function (its terminate scope is a cleanup); nothing in
+//   them can throw.
+// - It starts on a 64-byte boundary, as copy_heap and release do (string.hpp), so its own start does not shift with unrelated code
+//   under LTO; CI's probe step prints its release disassembly.
+[[gnu::noinline]] static const std::uint8_t& byte_out_of_range(int index,const String& self)
+{
+return self.script_byte_out_of_range(index);
+}
+[[gnu::aligned(64)]] static const std::uint8_t& byte_at(int index,const String& self)
+{
+if(static_cast<std::uint32_t>(index)<self.size_bytes())return *reinterpret_cast<const std::uint8_t*>(self.data()+index);
+[[clang::musttail]] return byte_out_of_range(index,self);
+}
+// The script s[i] (get_opIndex): on text known to be ASCII with i in range, the one-byte string built in place; everything else
+// (text not yet scanned, multibyte text, a bad index) takes char_at_any, out of line, which raises the script exception. Before (Task
+// 5c), every s[i] went through guarded's exception frame, std::expected<String> and the general char_at (length, the character
+// index, the copying constructor); string_index_ascii read 1.04-1.05 against the add-on's substr on the EPYC 7763.
+[[gnu::noinline]] static String char_at_any(const String& self,int index) noexcept
+{
+try{
+return value_or_raise(self.char_at(index),self);
+}
+catch(...){
+raise_current_exception();
+}
+return String();
+}
+static String char_at(const String& self,int index) noexcept
+{
+const int code=self.known_ascii_code_at(index);
+if(code>=0)return String(String::OneAsciiByte{static_cast<char>(code)});
+return char_at_any(self,index);
+}
 // Text with one byte per character and a valid start goes straight to find_simple, without an exception frame (it
 // never allocates); everything else (multibyte text, which may build its index, or a bad start) takes find_any.
 static int find(const String& self,const String& needle,int start) noexcept
@@ -350,6 +399,7 @@ const int length=self.length();
 if(length==self.byte_length()&&static_cast<unsigned>(start)<=static_cast<unsigned>(length))return self.find_simple(needle.data(),static_cast<std::size_t>(needle.byte_length()),start);
 return find_any(self,needle,start);
 }
+static constexpr String* (*add)(String*,const String&,const String&)=&String::script_add;
 };
 
 namespace {
@@ -611,12 +661,13 @@ r.behaviour(asBEHAVE_CONSTRUCT,"void f(const string &in)",asFUNCTION(copy_constr
 r.behaviour(asBEHAVE_DESTRUCT,"void f()",asFUNCTION(destruct),asCALL_CDECL_OBJLAST);
 r.method("string &opAssign(const string &in)",asFUNCTION(guarded<&assign>::call));
 r.method("string &opAddAssign(const string &in)",asFUNCTION(guarded<&add_assign>::call));
-r.method("string opAdd(const string &in) const",asFUNCTION(guarded<&add>::call));
+// OBJFIRST like the other methods: a frameless leaf for an inline result, a tail call to the general path otherwise (String::script_add).
+r.method("string opAdd(const string &in) const",asFUNCTION(StringBindingAccess::add));
 r.method("bool opEquals(const string &in) const",asFUNCTION(equals));
 r.method("int opCmp(const string &in) const",asFUNCTION(compare));
 // s[i] is read-only (spec 8.1): a get-only index accessor, so an assignment to s[i] is a compile error rather than a write
 // to a temporary. The engine's default accessor mode (3) only takes functions declared with "property" as accessors.
-r.method("string get_opIndex(int) const property",asFUNCTION(guarded<&char_at>::call));
+r.method("string get_opIndex(int) const property",asFUNCTION(StringBindingAccess::char_at));
 r.value<std::int8_t>("int8");
 r.value<std::int16_t>("int16");
 r.value<std::int32_t>("int");
@@ -628,11 +679,13 @@ r.value<std::uint64_t>("uint64");
 r.value<float>("float");
 r.value<double>("double");
 r.value<bool>("bool");
+// THISCALL, not the add-on's CDECL_OBJLAST: OBJLAST was 2-3 % slower on the EPYC 7763, 9V74 and both Xeons and 0.6 % faster only on
+// the EPYC 9V45 (placement-study 45606248890, Task 5c fix round 2).
 r.method("int length() const",asMETHOD(String,length),asCALL_THISCALL);
 r.method("int byte_length() const",asMETHOD(String,byte_length),asCALL_THISCALL);
 r.method("bool empty() const",asMETHOD(String,empty),asCALL_THISCALL);
 r.method("const uint &code_at(int) const",asFUNCTION(code_at));
-r.method("const uint8 &byte_at(int) const",asFUNCTION(byte_at));
+r.method("const uint8 &byte_at(int) const",asFUNCTION(StringBindingAccess::byte_at),asCALL_CDECL_OBJLAST);
 r.method("int find(const string &in needle, int start = 0) const",asFUNCTION(find));
 r.method("int rfind(const string &in needle, int start = -1) const",asFUNCTION(guarded<&rfind>::call));
 r.method("bool contains(const string &in) const",asFUNCTION(contains));

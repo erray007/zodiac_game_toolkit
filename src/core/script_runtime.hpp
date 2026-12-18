@@ -14,15 +14,19 @@
 // "error: the game data does not match the modules it was built with").
 // Never reads outside bytecode, which only has to stay alive during the call.
 // run(): executes "int main()" or "void main()" and returns its value (0 for void), or 1 on an uncaught exception. Never exits the process.
+// When main() ended through restart_as_admin starting the elevated copy (core/library/library.hpp), it returns 0 and reports nothing.
 // Runtime errors are reported identically from source and from bytecode with debug info; from stripped bytecode, a location without a line ends with " (line unknown)".
 // enter_root() and exit_code_of() are the start-up rules zodiac run and the release stub share.
 // Threads: construct, build, load_bytecode and run on the main thread.
 #pragma once
 #include <core/host.hpp>
+#include <core/library/library.hpp>
 #include <core/module_registry.hpp>
+#include <core/vfs/vfs.hpp>
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -39,6 +43,9 @@ struct asSMessageInfo;
 namespace zodiac {
 class Diagnostics;
 struct Project;
+namespace pack {
+class PackStorage;
+}
 class ScriptRuntime{
 public:
 ScriptRuntime(Diagnostics& diagnostics,ModuleSearchPaths search_paths);
@@ -46,6 +53,11 @@ ScriptRuntime(Diagnostics& diagnostics,ModuleSearchPaths search_paths);
 ScriptRuntime(const ScriptRuntime&)=delete;
 ScriptRuntime& operator=(const ScriptRuntime&)=delete;
 Host& host() noexcept{return host_;}
+// The game's virtual file system. Its log reports to the Diagnostics; the caller mounts it (vfs::mount_project, vfs::mount_game_folders) before build or load_bytecode.
+vfs::Vfs& vfs() noexcept{return vfs_;}
+// The release stub, after pack::mount_release mounted a writable release pack: the storage compact_release_pack compacts, and its
+// name in texts (core/vfs/files.hpp, set_release_pack).
+void set_release_pack(std::shared_ptr<pack::PackStorage> storage,std::string name);
 using ModuleCheck=std::function<int(std::span<const zodiac_module_info* const> loaded)>;
 // check, when given, runs as in load_bytecode: after the modules are loaded and before any of them registers (zodiac build's static link checks).
 // compile_failed, when given, is set false at the start and true only when the exit is 1 because the scripts did not compile (a section could not be added
@@ -57,6 +69,14 @@ int load_bytecode(const Project& project,std::string_view bytecode,std::span<con
 std::span<const std::string> module_order() const noexcept{return registry_.ordered_names();}
 // The loaded module infos, parallel to module_order(); same lifetime.
 std::span<const zodiac_module_info* const> modules() const noexcept{return registry_.ordered();}
+// A script file the last build compiled: its path (absolute, normalized) and its section name (as messages name it).
+struct ScriptFile{
+std::filesystem::path path;
+std::string section;
+};
+// The files the last build compiled, main first, then each included file in the order its #include was met (depth first, each
+// once); empty after load_bytecode. zodiac build's literal-path warnings read them. Invalidated by the next build or load_bytecode.
+std::span<const ScriptFile> script_files() const noexcept{return script_files_;}
 int run();
 private:
 friend struct RuntimeCallbacks;
@@ -75,13 +95,18 @@ ModuleSearchPaths search_paths_;
 // Teardown contract: the destructor releases the context, discards the script module and runs a full garbage collection (so no script
 // object outlives its module), calls registry_.shutdown_all(), shuts the engine down, then host_ and registry_ (last, unloading module code) are destroyed in reverse declaration order.
 ModuleRegistry registry_;
+// Destroyed after the engine is shut down, so no script or module call can reach it afterwards.
+vfs::Vfs vfs_;
 asIScriptEngine* engine_;
 Host host_;
 asIScriptContext* context_=nullptr;
+// is_admin and restart_as_admin (core/library/library.hpp): restart_as_admin acts on context_ only.
+SystemLibrary system_{&context_};
 asIScriptFunction* main_=nullptr;
 std::filesystem::path root_;
 std::string main_section_;
 std::unordered_set<std::string> included_;
+std::vector<ScriptFile> script_files_;
 // True when the script module came from bytecode saved without debug info.
 bool debug_info_stripped_=false;
 // While set, engine messages are kept here instead of being reported (load_bytecode decides afterwards whether they are meaningful).

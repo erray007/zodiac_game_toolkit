@@ -1,6 +1,7 @@
 // zodiac::String (string.hpp): UTF-8 scanning with word-at-a-time ASCII fast paths, the heap block (recycled through a
 // per-thread cache) and its sparse character index, the stable and the keyed table hash, inline short copies, an SSE2
 // substring search, searching on character boundaries, case mapping, NFC runs, and number formatting and parsing.
+#include <core/types/heap.hpp>
 #include <core/types/string.hpp>
 #include <core/types/unicode.hpp>
 #include <platform/entropy.hpp>
@@ -500,12 +501,8 @@ constinit bool table_keys_drawn=false;
 // program may use, so it runs before every other dynamic initializer (default priority) of the program, which may hash
 // strings already. The secrets are uniform 64-bit words: wyhash's own secret maker only improves the mixing of a fixed public
 // choice, and a random word is that poor with negligible chance (Go's runtime keys its wyhash-style hash the same way).
-[[gnu::constructor(101)]] void draw_table_keys() noexcept
+void splitmix_words(std::uint64_t state,std::uint64_t (&words)[5]) noexcept
 {
-std::uint64_t words[5];
-if(!platform::fill_entropy(words,sizeof words)){
-static const char anchor=0;
-std::uint64_t state=static_cast<std::uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count())^reinterpret_cast<std::uintptr_t>(&anchor);
 for(std::uint64_t& word:words){
 state+=0x9E3779B97F4A7C15u;
 std::uint64_t value=state;
@@ -513,6 +510,20 @@ value=(value^(value>>30))*0xBF58476D1CE4E5B9u;
 value=(value^(value>>27))*0x94D049BB133111EBu;
 word=value^(value>>31);
 }
+}
+// In a tree configured with ZODIAC_TEST_HOOKS=ON only (see platform/entropy.hpp), ZODIAC_TABLE_HASH_SEED=<n> replaces the
+// drawn keys with the splitmix64 stream of n, so benches and tests can repeat one table layout in many processes.
+[[gnu::constructor(101)]] void draw_table_keys() noexcept
+{
+std::uint64_t words[5];
+#if defined(ZODIAC_TEST_HOOKS)
+std::uint64_t fixed=0;
+if(platform::test_hook_table_hash_seed(fixed))splitmix_words(fixed,words);
+else
+#endif
+if(!platform::fill_entropy(words,sizeof words)){
+static const char anchor=0;
+splitmix_words(static_cast<std::uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count())^reinterpret_cast<std::uintptr_t>(&anchor),words);
 }
 table_keys=HashKeys{words[0],words[1],words[2],words[3],words[4]};
 #if !defined(NDEBUG)
@@ -541,19 +552,47 @@ std::uint32_t* index;
 };
 // Blocks of up to block_cache_limit bytes come in size classes of block_class_step bytes and are recycled through a
 // per-thread cache of up to block_cache_depth blocks per class: the C runtime's allocator costs more than everything else
-// a short heap string does (a copy, a concatenation, a dictionary key), and scripts make and drop those all the time. A
-// block may be freed on any thread; it then goes to that thread's cache. A thread's cache is freed when the thread ends
-// (at most block_classes*block_cache_depth blocks, about 70 KB); blocks freed after that go straight to the allocator.
+// a short heap string does (a copy, a concatenation, a dictionary key), and scripts make and drop those all the time. Above
+// that, blocks of up to block_cache_top bytes come in power-of-two classes (512, 1024, ... block_cache_top) recycled the same
+// way, block_large_depth per class (Task 5c fix round 2: text that grows by appends, a line or a message of a few hundred bytes
+// to a few kilobytes, moved through blocks above 256 bytes, which on the Segment Heap cost string_concat_append 2 %; the top was
+// chosen by measurement, see the report), so a live string of 257 to block_cache_top bytes holds up to about twice its size (257
+// bytes take a 512-byte block). A block may be freed on any thread; it then goes to that thread's cache. A thread's
+// cache is freed when the thread ends (at most block_cache_bytes); blocks freed after that go straight to the allocator. Under
+// AddressSanitizer the cache is bypassed (blocks go straight to the allocator, size classes kept), so use after free and
+// leaks of string blocks stay visible to it.
+constexpr bool block_cache_on=!heap::under_address_sanitizer;
 constexpr std::size_t block_class_step=16;
 constexpr std::size_t block_cache_limit=256;
 constexpr std::size_t block_classes=block_cache_limit/block_class_step;
 constexpr std::uint32_t block_cache_depth=32;
+// The largest cached block. ZODIAC_STRING_BLOCK_CACHE_TOP is the bench study's override (tests/bench's ZODIAC_BENCH_STRING_CACHE_TOP);
+// no preset sets it.
+#if defined(ZODIAC_STRING_BLOCK_CACHE_TOP)
+constexpr std::size_t block_cache_top=ZODIAC_STRING_BLOCK_CACHE_TOP;
+#else
+// 4 KB (Task 5c fix round 2, placement-study 45582113234 and 45587237177): against 256, string_concat_append 0.94, string_replace 0.87
+// and the game loop's median frame 0.96 on Windows; 8 and 16 KB gained nothing more within the noise and hold 65 or 196 KB more per thread.
+constexpr std::size_t block_cache_top=4096;
+#endif
+static_assert(block_cache_top==block_cache_limit||(std::has_single_bit(block_cache_top)&&block_cache_top>block_cache_limit&&block_cache_top<=65536),
+"the top of String's block cache is 256 or a power of two from 512 to 65536");
+// Power-of-two classes above block_cache_limit: class j holds blocks of 2*block_cache_limit << j.
+constexpr std::size_t block_large_classes=static_cast<std::size_t>(std::bit_width(block_cache_top)-std::bit_width(block_cache_limit));
+constexpr std::uint32_t block_large_depth=8;
+// What one thread's cache can hold at most (the small classes full, then every large class full).
+constexpr std::size_t block_cache_bytes=[]{
+std::size_t bytes=0;
+for(std::size_t k=0;k<block_classes;++k)bytes+=block_cache_depth*(k+1)*block_class_step;
+for(std::size_t j=0;j<block_large_classes;++j)bytes+=block_large_depth*((2*block_cache_limit)<<j);
+return bytes;
+}();
 struct FreeBlock {
 FreeBlock* next;
 };
 struct BlockCache {
-FreeBlock* heads[block_classes];
-std::uint32_t counts[block_classes];
+FreeBlock* heads[block_classes+block_large_classes];
+std::uint32_t counts[block_classes+block_large_classes];
 ~BlockCache();
 };
 // Trivially destructible, so it stays usable after the cache is destroyed (strings freed by later destructors).
@@ -565,26 +604,37 @@ block_cache_closed=true;
 for(FreeBlock* head:heads){
 while(head){
 FreeBlock* next=head->next;
-::operator delete(static_cast<void*>(head));
+heap::delete_block(static_cast<void*>(head));
 head=next;
 }
 }
 }
-// The size class of a block of bytes bytes (bytes <= block_cache_limit): class k holds blocks of (k+1)*block_class_step.
+static_assert(block_cache_bytes<=1024*1024,"one thread's String block cache stays under 1 MB");
+// The size class of a block of bytes bytes (bytes <= block_cache_top): class k < block_classes holds blocks of
+// (k+1)*block_class_step bytes, class block_classes+j blocks of 2*block_cache_limit << j.
 inline std::size_t block_class(std::size_t bytes) noexcept
 {
-return (bytes-1)/block_class_step;
+if(bytes<=block_cache_limit)return (bytes-1)/block_class_step;
+return block_classes+static_cast<std::size_t>(std::bit_width(bytes-1)-std::bit_width(block_cache_limit));
+}
+inline std::size_t class_bytes(std::size_t k) noexcept
+{
+return k<block_classes?(k+1)*block_class_step:(2*block_cache_limit)<<(k-block_classes);
+}
+inline std::uint32_t class_depth(std::size_t k) noexcept
+{
+return k<block_classes?block_cache_depth:block_large_depth;
 }
 // A block for capacity bytes and the NUL; capacity is raised to all the block holds.
 char* allocate_block(std::uint32_t& capacity)
 {
 std::size_t bytes=sizeof(HeapHeader)+std::size_t{capacity}+1;
 void* block=nullptr;
-if(bytes<=block_cache_limit){
+if(bytes<=block_cache_top){
 const std::size_t k=block_class(bytes);
-bytes=(k+1)*block_class_step;
+bytes=class_bytes(k);
 capacity=static_cast<std::uint32_t>(bytes-sizeof(HeapHeader)-1);
-if(!block_cache_closed){
+if(block_cache_on&&!block_cache_closed){
 BlockCache& cache=block_cache;
 if(FreeBlock* head=cache.heads[k]){
 cache.heads[k]=head->next;
@@ -593,7 +643,7 @@ block=head;
 }
 }
 }
-if(!block)block=::operator new(bytes);
+if(!block)block=heap::new_block(bytes);
 auto* header=::new(block) HeapHeader{nullptr};
 return reinterpret_cast<char*>(header+1);
 }
@@ -601,21 +651,22 @@ inline HeapHeader* header_of(char* ptr) noexcept
 {
 return reinterpret_cast<HeapHeader*>(ptr)-1;
 }
-// Frees the block of ptr, allocated for capacity bytes (its index, if any, already freed or moved to another block).
+// Frees the block of ptr, allocated for capacity bytes (its index, if any, already freed or moved to another block). A cached size's
+// capacity was raised to its class's size, so bytes is that size exactly.
 void free_block(char* ptr,std::uint32_t capacity) noexcept
 {
 void* block=header_of(ptr);
 const std::size_t bytes=sizeof(HeapHeader)+std::size_t{capacity}+1;
-if(bytes<=block_cache_limit&&!block_cache_closed){
+if(block_cache_on&&bytes<=block_cache_top&&!block_cache_closed){
 BlockCache& cache=block_cache;
 const std::size_t k=block_class(bytes);
-if(cache.counts[k]<block_cache_depth){
+if(cache.counts[k]<class_depth(k)){
 cache.heads[k]=::new(block) FreeBlock{cache.heads[k]};
 ++cache.counts[k];
 return;
 }
 }
-::operator delete(block);
+heap::delete_block(block);
 }
 
 // Number parsing. Clinger's fast path is exact when the significand fits in 53 bits and the power of ten is exact.
@@ -1094,7 +1145,7 @@ rep_.meta=n==0?meta_ascii:meta;
 void String::release() noexcept
 {
 HeapHeader* header=header_of(rep_.storage.heap.ptr);
-if(header->index!=nullptr)::operator delete(header->index);
+if(header->index!=nullptr)heap::delete_block(header->index);
 free_block(rep_.storage.heap.ptr,rep_.storage.heap.capacity);
 }
 
@@ -1102,7 +1153,7 @@ void String::free_index() noexcept
 {
 HeapHeader* header=header_of(rep_.storage.heap.ptr);
 if(header->index!=nullptr){
-::operator delete(header->index);
+heap::delete_block(header->index);
 header->index=nullptr;
 }
 }
@@ -1273,9 +1324,9 @@ const std::uint32_t length=(entries-1)*step+count_chars(last,end,ascii);
 const std::uint32_t needed=(length-1)/step+1;
 if(needed>block[1]){
 const std::uint32_t capacity=std::max(needed,block[1]*2);
-auto* grown=static_cast<std::uint32_t*>(::operator new(sizeof(std::uint32_t)*(std::size_t{capacity}+2)));
+auto* grown=static_cast<std::uint32_t*>(heap::new_block(sizeof(std::uint32_t)*(std::size_t{capacity}+2)));
 std::memcpy(grown,block,sizeof(std::uint32_t)*(std::size_t{entries}+2));
-::operator delete(block);
+heap::delete_block(block);
 grown[1]=capacity;
 header->index=block=grown;
 }
@@ -1349,13 +1400,62 @@ return append_raw(buffer,size,size|meta_ascii);
 
 String String::concat(std::string_view a,std::uint32_t a_meta,std::string_view b,std::uint32_t b_meta)
 {
-if(a.size()+b.size()>max_size)too_long();
-String out=with_size(a.size()+b.size());
+const std::size_t size=a.size()+b.size();
+// An inline result (short words and names, the common case) is built in place: no capacity check, no heap test, each field stored
+// once (with_size, raw_reserve and raw_set_size test the storage kind three times).
+if(size<=static_cast<std::size_t>(inline_capacity))[[likely]]{
+String out;
+char* d=out.rep_.storage.buffer;
+copy_bytes(d,a.data(),a.size());
+copy_bytes(d+a.size(),b.data(),b.size());
+d[size]='\0';
+out.rep_.size=static_cast<std::uint32_t>(size);
+out.rep_.meta=size==0?meta_ascii:a.empty()?b_meta:joined_meta(a_meta,b_meta,b);
+return out;
+}
+if(size>max_size)too_long();
+String out=with_size(size);
 char* d=out.mutable_data();
 if(!a.empty())copy_bytes(d,a.data(),a.size());
 if(!b.empty())copy_bytes(d+a.size(),b.data(),b.size());
 if(!out.empty())out.rep_.meta=a.empty()?b_meta:joined_meta(a_meta,b_meta,b);
 return out;
+}
+
+// The raw sizes keep the heap bit, so their 64-bit sum is at most inline_capacity only when both operands are inline and the result
+// fits. Then every copy has a fixed width: a's whole 24-byte buffer, and 8, 16 or 24 bytes of b's buffer at a's end, which stay
+// inside out's 32 bytes (a's size plus the width is at most 31, since the two sizes add up to at most 23) and inside b's buffer.
+// Bytes past the text land in out's unused buffer or in its size and meta fields, which are written last. Nothing here calls out.
+String* String::script_add(String* out,const String& a,const String& b)
+{
+const std::uint32_t a_size=a.rep_.size;
+const std::uint32_t b_size=b.rep_.size;
+const std::uint64_t size=std::uint64_t{a_size}+b_size;
+if(size<=static_cast<std::uint64_t>(inline_capacity))[[likely]]{
+const char* const s=b.rep_.storage.buffer;
+char* const d=reinterpret_cast<char*>(::new(static_cast<void*>(out)) String(Unset{}));
+std::memcpy(d,a.rep_.storage.buffer,sizeof(Storage));
+const std::uint32_t a_meta=a.load_meta();
+const std::uint32_t b_meta=b.load_meta();
+if(b_size<=8){
+std::memcpy(d+a_size,s,8);
+}else if(b_size<=16){
+std::memcpy(d+a_size,s,16);
+}else{
+std::memcpy(d+a_size,s,16);
+std::memcpy(d+a_size+16,s+16,8);
+}
+// joined_meta without branches, once the copies are done, so the operands' registers serve it (Win64 has seven volatile ones; one more
+// would make the leaf save registers on every call). d[a_size] is b's first byte, or its NUL when b is empty, so it is a continuation
+// byte only when b starts with one. An empty operand's meta is meta_ascii (count 0), so the empty cases need no test of their own (an
+// empty a before a b that starts with a continuation byte gives meta_unknown, which is always valid: the count is rescanned on use).
+const bool unknown=a_meta==meta_unknown||b_meta==meta_unknown||is_continuation(static_cast<byte>(d[a_size]));
+d[size]='\0';
+out->rep_.size=static_cast<std::uint32_t>(size);
+out->rep_.meta=unknown?meta_unknown:((a_meta&meta_length)+(b_meta&meta_length))|(a_meta&b_meta&meta_ascii);
+return out;
+}
+[[clang::musttail]] return script_add_any(out,a,b);
 }
 
 String String::with_size(std::size_t size)
@@ -1402,7 +1502,7 @@ HeapHeader* header=header_of(ptr);
 std::uint32_t* block=__atomic_load_n(&header->index,__ATOMIC_ACQUIRE);
 if(block!=nullptr)return block+2;
 const std::uint32_t needed=((load_meta()&meta_length)-1)/step+1;
-auto* built=static_cast<std::uint32_t*>(::operator new(sizeof(std::uint32_t)*(std::size_t{needed}+2)));
+auto* built=static_cast<std::uint32_t*>(heap::new_block(sizeof(std::uint32_t)*(std::size_t{needed}+2)));
 built[0]=needed;
 built[1]=needed;
 built[2]=0;
@@ -1415,7 +1515,7 @@ built[2+k]=static_cast<std::uint32_t>(p-begin);
 }
 std::uint32_t* expected=nullptr;
 if(__atomic_compare_exchange_n(&header->index,&expected,built,false,__ATOMIC_RELEASE,__ATOMIC_ACQUIRE))return built+2;
-::operator delete(built);
+heap::delete_block(built);
 return expected+2;
 }
 

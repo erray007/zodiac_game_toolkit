@@ -16,6 +16,19 @@ endif()
 add_test(NAME test_angelscript_has_no_sample_addons COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "${ZODIAC_GAME_ARCHIVES}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_sample_addons.cmake")
 # The speed gate against the sample add-ons (spec 8.4): built with everything, run by CI on release presets, not by ctest.
 add_subdirectory(bench)
+# The test hooks (ZODIAC_TEST_HOOKS, platform/entropy.hpp) are in both cores and in the executables linking them iff the tree enables them:
+# absent from every normal tree (the debug and release presets, the kit), present in a hooks tree so the check is seen to work.
+if(ZODIAC_TEST_HOOKS)
+set(ZODIAC_HOOKS_EXPECTED ON)
+else()
+set(ZODIAC_HOOKS_EXPECTED OFF)
+endif()
+if(WIN32)
+set(ZODIAC_PRIVATE_HEAP_CHECKED ON)
+else()
+set(ZODIAC_PRIVATE_HEAP_CHECKED OFF)
+endif()
+add_test(NAME test_no_test_hooks COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DHOOKS=${ZODIAC_HOOKS_EXPECTED}" "-DPRIVATE_HEAP=${ZODIAC_PRIVATE_HEAP_CHECKED}" "-DARCHIVES=$<TARGET_FILE:zodiac_core>|$<TARGET_FILE:zodiac_core_release>" "-DBINARIES=$<TARGET_FILE:zodiac>|$<TARGET_FILE:bench_types>" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_test_hooks.cmake")
 add_library(test_plugin_header_c STATIC test_plugin_header_c.c)
 set_target_properties(test_plugin_header_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 zodiac_target_warnings(test_plugin_header_c)
@@ -78,6 +91,13 @@ zodiac_fixture_module(gpl_static LICENSE GPL-3.0-only)
 zodiac_add_module(no_entry SOURCES fixtures/modules/no_entry.cpp NO_STATIC OUTPUT_DIRECTORY "${ZODIAC_TEST_MODULE_DIR}")
 zodiac_add_module(ref_object SOURCES fixtures/modules/ref_object.cpp NO_STATIC OUTPUT_DIRECTORY "${ZODIAC_TEST_MODULE_DIR}")
 zodiac_add_module(cwd_probe SOURCES fixtures/modules/cwd_probe.cpp NO_STATIC OUTPUT_DIRECTORY "${ZODIAC_TEST_MODULE_DIR}")
+# The plugin VFS fixture, and the same source built as a module made before the VFS entries (an ABI v1 size info, no VFS use).
+zodiac_add_module(vfs_reader SOURCES fixtures/modules/vfs_reader.cpp NO_STATIC OUTPUT_DIRECTORY "${ZODIAC_TEST_MODULE_DIR}" DEFINITIONS "ZODIAC_FIXTURE_NAME=\"vfs_reader\"")
+target_link_libraries(zodiac_mod_vfs_reader PRIVATE Threads::Threads)
+zodiac_add_module(vfs_reader_old SOURCES fixtures/modules/vfs_reader.cpp NO_STATIC OUTPUT_DIRECTORY "${ZODIAC_TEST_MODULE_DIR}" DEFINITIONS "ZODIAC_FIXTURE_NAME=\"vfs_reader_old\"" ZODIAC_FIXTURE_OLD_ABI)
+zodiac_add_test(test_plugin_vfs SOURCES test_plugin_vfs.cpp script_fixture.hpp LIBRARIES zodiac_core)
+target_compile_definitions(test_plugin_vfs PRIVATE "ZODIAC_TEST_FIXTURE_DIR=\"${ZODIAC_TEST_MODULE_DIR}\"")
+add_dependencies(test_plugin_vfs zodiac_mod_vfs_reader zodiac_mod_vfs_reader_old)
 configure_file(fixtures/modules/corrupt_module.txt "${ZODIAC_TEST_MODULE_DIR}/zodiac_mod_corrupt${CMAKE_SHARED_LIBRARY_SUFFIX}" COPYONLY)
 if(WIN32)
 # Third-party DLLs of a dynamic module, in a folder of their own (zodiac build ships what sits next to a module DLL):
@@ -97,6 +117,8 @@ zodiac_add_module(vendor_direct SOURCES fixtures/modules/vendor_dep.cpp NO_STATI
 target_link_libraries(zodiac_mod_vendor_direct PRIVATE vendor_lib)
 endif()
 zodiac_add_test(test_project_file SOURCES test_project_file.cpp LIBRARIES zodiac_core)
+zodiac_add_test(test_vfs SOURCES test_vfs.cpp scoped_env.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_platform_file SOURCES test_platform_file.cpp scoped_env.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_text SOURCES test_text.cpp LIBRARIES zodiac_core)
 # NFC vectors are generated from the pinned NormalizationTest.txt by tools/gen_unicode.py and committed.
 zodiac_add_test(test_unicode SOURCES test_unicode.cpp LIBRARIES zodiac_core)
@@ -107,6 +129,22 @@ zodiac_add_test(test_string_allocation SOURCES test_string_allocation.cpp LIBRAR
 zodiac_add_test(test_string_binding SOURCES test_string_binding.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_array SOURCES test_array.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_dictionary SOURCES test_dictionary.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_nested_exceptions SOURCES test_nested_exceptions.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_math SOURCES test_math.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_random SOURCES test_random.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_time SOURCES test_time.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_files SOURCES test_files.cpp scoped_env.hpp script_fixture.hpp sparse_file.cpp sparse_file.hpp LIBRARIES zodiac_core)
+# The RFC 8439 vectors are transcribed by hand from the RFC into tests/fixtures/crypto/rfc8439.txt.
+zodiac_add_test(test_crypto SOURCES test_crypto.cpp LIBRARIES zodiac_core)
+target_compile_definitions(test_crypto PRIVATE "ZODIAC_TEST_CRYPTO_VECTORS=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/crypto/rfc8439.txt\"")
+# The nonce stress test inside needs a ZODIAC_TEST_HOOKS tree; CI builds test_pack in one too (ci.yml).
+zodiac_add_test(test_pack SOURCES test_pack.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_pack_mount SOURCES test_pack_mount.cpp script_fixture.hpp sparse_file.cpp sparse_file.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_release_pack SOURCES test_release_pack.cpp LIBRARIES zodiac_cli)
+zodiac_add_test(test_literal_paths SOURCES test_literal_paths.cpp LIBRARIES zodiac_cli)
+# Replaces the global operator new to see the largest allocation, so it is an executable of its own.
+zodiac_add_test(test_release_packing SOURCES test_release_packing.cpp sparse_file.cpp sparse_file.hpp LIBRARIES zodiac_cli)
+zodiac_add_test(test_script_literals SOURCES test_script_literals.cpp script_fixture.hpp LIBRARIES zodiac_core angelscript_literal_scanner)
 zodiac_add_test(test_module_registry SOURCES test_module_registry.cpp script_fixture.hpp LIBRARIES zodiac_core)
 target_compile_definitions(test_module_registry PRIVATE
 "ZODIAC_TEST_MODULE_DIR=\"${CMAKE_BINARY_DIR}/modules\""
@@ -121,10 +159,35 @@ target_compile_definitions(test_script_runtime PRIVATE
 "ZODIAC_TEST_FIXTURE_DIR=\"${ZODIAC_TEST_MODULE_DIR}\""
 )
 add_dependencies(test_script_runtime zodiac_mod_example zodiac_mod_ref_object)
+# The script API reference (docs/api) against the runtime as shipped: the core and every module the kit ships (modules/CMakeLists.txt,
+# zodiac_ship_module), joined with commas since a list's semicolons would split the definition.
+get_property(zodiac_api_docs_modules GLOBAL PROPERTY ZODIAC_SHIPPED_MODULES)
+list(JOIN zodiac_api_docs_modules "," zodiac_api_docs_module_text)
+zodiac_add_test(test_api_docs SOURCES test_api_docs.cpp LIBRARIES zodiac_core)
+target_compile_definitions(test_api_docs PRIVATE
+"ZODIAC_TEST_MODULE_DIR=\"${CMAKE_BINARY_DIR}/modules\""
+"ZODIAC_DOCS_API_DIR=\"${PROJECT_SOURCE_DIR}/docs/api\""
+"ZODIAC_SHIPPED_MODULES=\"${zodiac_api_docs_module_text}\""
+)
+foreach(name IN LISTS zodiac_api_docs_modules)
+add_dependencies(test_api_docs zodiac_mod_${name})
+endforeach()
 add_executable(echo_args fixtures/tools/echo_args.cpp)
 zodiac_target_warnings(echo_args)
 if(WIN32)
 target_link_options(echo_args PRIVATE -municode)
+endif()
+zodiac_add_test(test_elevation SOURCES test_elevation.cpp LIBRARIES zodiac_core)
+target_compile_definitions(test_elevation PRIVATE "ZODIAC_TEST_MODULE_DIR=\"${ZODIAC_TEST_MODULE_DIR}\"")
+add_dependencies(test_elevation zodiac_mod_ref_object)
+if(WIN32)
+# Holds a restart guard in a process of its own, and prints the arguments an elevated copy would get from its wide argv.
+add_executable(restart_guard_probe fixtures/tools/restart_guard_probe.cpp)
+target_link_libraries(restart_guard_probe PRIVATE zodiac_core)
+target_link_options(restart_guard_probe PRIVATE -municode)
+zodiac_target_warnings(restart_guard_probe)
+target_compile_definitions(test_elevation PRIVATE "ZODIAC_TEST_RESTART_GUARD_PROBE=\"$<TARGET_FILE:restart_guard_probe>\"")
+add_dependencies(test_elevation restart_guard_probe)
 endif()
 zodiac_add_test(test_process SOURCES test_process.cpp LIBRARIES zodiac_core)
 target_compile_definitions(test_process PRIVATE "ZODIAC_TEST_ECHO_ARGS=\"$<TARGET_FILE:echo_args>\"")
@@ -136,6 +199,15 @@ target_link_options(attach_probe PRIVATE -municode)
 zodiac_target_warnings(attach_probe)
 target_compile_definitions(test_process PRIVATE "ZODIAC_TEST_ATTACH_PROBE=\"$<TARGET_FILE:attach_probe>\"")
 add_dependencies(test_process attach_probe)
+# The shipped application manifest at run time: zodiac.exe's process heap is the Segment Heap on Windows 10 2004 and later (report-only on
+# older Windows). kit-clean-machine runs the same probe on the kit's zodiac.exe and on a built game.
+add_executable(heap_kind_probe fixtures/tools/heap_kind_probe.cpp)
+target_link_options(heap_kind_probe PRIVATE -municode)
+zodiac_target_warnings(heap_kind_probe)
+add_test(NAME test_segment_heap COMMAND heap_kind_probe --require-segment "$<TARGET_FILE:zodiac>" --version)
+# The probe's negative control: echo_args carries no manifest, so its process heap is the NT heap, and the probe must say so.
+add_test(NAME test_heap_probe_sees_the_nt_heap COMMAND heap_kind_probe "$<TARGET_FILE:echo_args>" probe)
+set_tests_properties(test_heap_probe_sees_the_nt_heap PROPERTIES PASS_REGULAR_EXPRESSION ": heap nt ffeeffee")
 endif()
 zodiac_add_test(test_build_report SOURCES test_build_report.cpp LIBRARIES zodiac_cli)
 zodiac_add_test(test_kit_layout SOURCES test_kit_layout.cpp LIBRARIES zodiac_core)
@@ -148,7 +220,7 @@ target_compile_definitions(test_pe_imports PRIVATE "ZODIAC_TEST_VENDOR_DEP=\"$<T
 add_dependencies(test_pe_imports zodiac_mod_vendor_dep)
 endif()
 # Portable: links the release stub's start-up path, not its Windows entry point (a separate archive member, see src/release/CMakeLists.txt).
-zodiac_add_test(test_release_stub SOURCES test_release_stub.cpp LIBRARIES zodiac_release_stub)
+zodiac_add_test(test_release_stub SOURCES test_release_stub.cpp scoped_env.hpp LIBRARIES zodiac_release_stub)
 target_compile_definitions(test_release_stub PRIVATE
 "ZODIAC_TEST_SCRIPT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/scripts\""
 "ZODIAC_TEST_MODULE_DIR=\"${CMAKE_BINARY_DIR}/modules\""
@@ -196,6 +268,38 @@ endif()
 find_package(Python3 3.9 COMPONENTS Interpreter)
 if(NOT Python3_FOUND)
 message(FATAL_ERROR "Python 3.9 or newer is required for the end-to-end tests: install Python 3.9+ and make it findable.")
+endif()
+# The user reference (docs/api): links, anchors, page shape and the Markdown subset, a heading for every zodiac.toml section and key of
+# project_file_keys (core/project_file.hpp), and the plugin page's quoted declarations against plugin.h and plugin.hpp (tools/check_docs.py
+# check); then the rendered manual (zodiac_docs_html): every page there, lang and title, every href and id (check-html). test_api_docs
+# checks the script declarations and examples, cli_e2e the help text.
+add_test(NAME docs_check COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/tools/check_docs.py" check "${PROJECT_SOURCE_DIR}/docs/api" --project-file "${PROJECT_SOURCE_DIR}/src/core/project_file.hpp" --plugin-headers "${PROJECT_SOURCE_DIR}/include/zodiac")
+add_test(NAME docs_html_check COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/tools/check_docs.py" check-html "${CMAKE_BINARY_DIR}/docs_html" --pages "${PROJECT_SOURCE_DIR}/docs/api")
+# The C and C++ examples of docs/api (the plugin page), extracted when CMake configures (a changed page configures again) and compiled
+# against the plugin headers with warnings as errors, so none can rot. Compile only: each one is a module's whole source file.
+file(GLOB zodiac_doc_pages CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/docs/api/*.md")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${zodiac_doc_pages} "${PROJECT_SOURCE_DIR}/tools/check_docs.py")
+execute_process(COMMAND ${Python3_EXECUTABLE} -I "${PROJECT_SOURCE_DIR}/tools/check_docs.py" extract "${PROJECT_SOURCE_DIR}/docs/api" "${CMAKE_CURRENT_BINARY_DIR}/doc_examples" RESULT_VARIABLE zodiac_doc_result OUTPUT_VARIABLE zodiac_doc_output ERROR_VARIABLE zodiac_doc_error)
+if(NOT zodiac_doc_result EQUAL 0)
+message(FATAL_ERROR "cannot extract the examples of docs/api: ${zodiac_doc_error}")
+endif()
+string(REGEX MATCHALL "[^\r\n]+" zodiac_doc_examples "${zodiac_doc_output}")
+set(zodiac_doc_c_examples ${zodiac_doc_examples})
+list(FILTER zodiac_doc_c_examples INCLUDE REGEX "\\.c$")
+set(zodiac_doc_cpp_examples ${zodiac_doc_examples})
+list(FILTER zodiac_doc_cpp_examples INCLUDE REGEX "\\.cpp$")
+if(zodiac_doc_cpp_examples)
+add_library(docs_cpp_examples OBJECT ${zodiac_doc_cpp_examples})
+target_link_libraries(docs_cpp_examples PRIVATE zodiac_plugin_abi)
+zodiac_target_warnings(docs_cpp_examples)
+target_compile_options(docs_cpp_examples PRIVATE -Werror)
+endif()
+if(zodiac_doc_c_examples)
+add_library(docs_c_examples OBJECT ${zodiac_doc_c_examples})
+set_target_properties(docs_c_examples PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_link_libraries(docs_c_examples PRIVATE zodiac_plugin_abi)
+zodiac_target_warnings(docs_c_examples)
+target_compile_options(docs_c_examples PRIVATE -Werror -pedantic-errors)
 endif()
 add_test(NAME cli_e2e COMMAND ${Python3_EXECUTABLE} -I -m unittest discover -v -s ${CMAKE_CURRENT_SOURCE_DIR}/e2e -p "test_cli.py")
 set_tests_properties(cli_e2e PROPERTIES ENVIRONMENT "ZODIAC_EXE=$<TARGET_FILE:zodiac>;ZODIAC_MODULE_DIR=${CMAKE_BINARY_DIR}/modules;ZODIAC_TEST_MODULE_DIR=${ZODIAC_TEST_MODULE_DIR};ZODIAC_VERSION=${PROJECT_VERSION};PYTHONIOENCODING=utf-8")

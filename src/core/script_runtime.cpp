@@ -3,9 +3,11 @@
 #include <core/path_utf8.hpp>
 #include <core/project_file.hpp>
 #include <core/text.hpp>
+#include <core/library/library.hpp>
 #include <core/types/array.hpp>
 #include <core/types/dictionary.hpp>
 #include <core/types/string_binding.hpp>
+#include <core/vfs/files.hpp>
 #include <angelscript.h>
 #include <scriptbuilder/scriptbuilder.h>
 #include <algorithm>
@@ -144,11 +146,29 @@ ScriptRuntime::ScriptRuntime(Diagnostics& diagnostics,ModuleSearchPaths search_p
 engine_->SetMessageCallback(asFUNCTION(RuntimeCallbacks::message),this,asCALL_CDECL);
 // Zodiac's array first: string's split and join use array<string>; the dictionary after both, since keys() returns
 // array<string>. The sample dictionary add-on is not registered (it keys on std::string; Zodiac's dictionary replaces it).
+// The random numbers right after the array: they add random_choice to array<T>, which the engine only allows before the
+// first instance (string's array<string>) exists. Then the rest of the library (the sample maths add-on is not registered
+// either; register_math replaces it), and the time library, whose date_time.to_string returns a string. The files come after
+// time: file_modified returns a date_time, and the lists array<string>.
 register_array(engine_);
+register_random(engine_);
 register_string(engine_);
 register_dictionary(engine_);
+register_math(engine_);
+register_time(engine_);
+register_files(engine_,vfs_);
+register_pack(engine_,vfs_);
+register_system(engine_,system_);
 register_exception_helpers(engine_);
 host_.set_log_handler([this](zodiac_log_level level,std::string_view message){diagnostics_.report(level,message);});
+// Plugins read the game's files through the same Vfs as scripts (plugin.h, VFS rules); vfs_ outlives host_.
+host_.set_vfs(&vfs_);
+vfs_.set_log([this](zodiac_log_level level,std::string_view message){diagnostics_.report(level,message);});
+}
+
+void ScriptRuntime::set_release_pack(std::shared_ptr<pack::PackStorage> storage,std::string name)
+{
+zodiac::set_release_pack(engine_,std::move(storage),std::move(name));
 }
 
 ScriptRuntime::~ScriptRuntime()
@@ -221,6 +241,8 @@ diagnostics_.report(ZODIAC_LOG_ERROR,line);
 return -1;
 }
 const std::string_view text=without_bom(*code);
+// Before the section is added: its #include directives are followed inside AddSectionFromMemory, so the list is depth first.
+script_files_.push_back({file,section});
 return builder.AddSectionFromMemory(section.c_str(),text.data(),static_cast<unsigned>(text.size()),0)<0?-1:0;
 }
 
@@ -260,6 +282,7 @@ int ScriptRuntime::prepare(const Project& project,std::span<const zodiac_module_
 {
 main_=nullptr;
 debug_info_stripped_=false;
+script_files_.clear();
 if(context_)context_->Unprepare();
 root_=project.root;
 if(const int modules=load_modules(project,linked,check))return modules;
@@ -421,6 +444,8 @@ return 1;
 const int state=context_->Execute();
 int result=1;
 if(state==asEXECUTION_FINISHED)result=main_->GetReturnTypeId()==asTYPEID_INT32?static_cast<int>(context_->GetReturnDWord()):0;
+// restart_as_admin started the elevated copy and stopped main(): this game ends normally, its copy carries on.
+else if(state==asEXECUTION_ABORTED&&system_.restarting)result=0;
 else if(state==asEXECUTION_EXCEPTION)report_exception();
 else{
 std::string line=main_section_;

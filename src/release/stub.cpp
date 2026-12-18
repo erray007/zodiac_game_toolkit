@@ -6,6 +6,8 @@
 #include <core/project_file.hpp>
 #include <core/script_runtime.hpp>
 #include <core/static_modules.hpp>
+#include <core/pack/release_pack.hpp>
+#include <platform/elevation.hpp>
 #include <zodiac/plugin.h>
 #include <algorithm>
 #include <cstddef>
@@ -60,6 +62,7 @@ return exit_start_error;
 }
 project.root=root;
 project.name=payload.game_name;
+project.data_folder=payload.data_folder;
 project.main_script=(root/path_from_utf8(main->section)).lexically_normal();
 for(const std::string& name:payload.requested){
 const PayloadModule* module=find_module(payload,name);
@@ -71,6 +74,7 @@ return exit_start_error;
 }
 project.core_exclude=payload.core_exclude;
 project.diagnostics=payload.diagnostics;
+project.files.host_paths=payload.host_paths;
 return 0;
 }
 
@@ -119,6 +123,9 @@ return exit_start_error;
 // sinks_ready is set once the sinks follow the payload's settings (or the console was added to report a damaged payload).
 int run_game(std::string_view payload_bytes,const fs::path& executable,Diagnostics& diagnostics,bool& sinks_ready)
 {
+// A copy restart_as_admin started waits until the process that started it has finished writing (platform/elevation.hpp), before
+// its log file, its folders or data:/ are touched.
+platform::wait_for_restart();
 auto payload=parse_payload(payload_bytes);
 if(!payload){
 // Without readable settings the console is the only place the reason can go.
@@ -146,6 +153,13 @@ std::vector<const zodiac_module_info*> linked;
 if(const int code=collect_modules(*payload,root,linked,diagnostics))return code;
 if(const int code=enter_root(root,diagnostics))return code;
 ScriptRuntime runtime(diagnostics,ModuleSearchPaths{{root}});
+// The same mounts as zodiac run, for the executable's folder, then the build pack over it at "/" (pack/release_pack.hpp), before
+// global initializers run: release mode, host paths as [files] host_paths was at build time. This must stay after
+// wait_for_restart above: the process that restarted this one may still hold a writable pack's lock and its data:/ files.
+std::shared_ptr<pack::PackStorage> writable_pack;
+if(const int code=pack::mount_release(runtime.vfs(),*payload,pack::payload_checksum(payload_bytes),root/executable.filename(),diagnostics,&writable_pack))return code;
+// A writable release pack is the one compact_release_pack compacts; its name in texts is the pack file's, as the start-up errors say.
+if(writable_pack)runtime.set_release_pack(std::move(writable_pack),payload->game_name+".zpk");
 const ScriptRuntime::ModuleCheck check=[&payload,&diagnostics](std::span<const zodiac_module_info* const> loaded){return check_modules(*payload,loaded,diagnostics);};
 if(const int code=runtime.load_bytecode(project,main->bytecode,linked,check))return code;
 return exit_code_of(runtime.run(),diagnostics);
@@ -185,7 +199,10 @@ return exit_script_error;
 
 int start(std::string_view payload_bytes,const std::filesystem::path& executable)
 {
-return guarded([payload_bytes,&executable](Diagnostics& diagnostics,bool& sinks_ready){return run_game(payload_bytes,executable,diagnostics,sinks_ready);});
+const int code=guarded([payload_bytes,&executable](Diagnostics& diagnostics,bool& sinks_ready){return run_game(payload_bytes,executable,diagnostics,sinks_ready);});
+// The game has shut down (its files committed, its pack flushed and unlocked): a copy restart_as_admin started stops waiting now.
+platform::release_held_restart_guard();
+return code;
 }
 
 int start_linked(const unsigned char* begin,const unsigned char* end,const std::filesystem::path& executable)

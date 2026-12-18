@@ -2,16 +2,24 @@
 // double, string and script class elements, initializer lists, the range rules with their exact error texts, that none of
 // the add-on's camelCase names is registered, the native fast paths of sort/sort_descending/find/contains/opEquals against
 // the script callback path on 1 000 random arrays per element type, callback sorts that fail or change the array,
-// join() on array<string>, and garbage collection of handle cycles through arrays (Review Focus 4).
+// join() on array<string>, and garbage collection of handle cycles through arrays (Review Focus 4). The SIMD find of
+// primitive elements (array_fast_paths.cpp) is checked in its SSE2 and AVX2 forms at every length up to 200 from every start,
+// on NaN and -0 at every path of the search (short ranges, the first unaligned vector, the steps and the tail), on a long byte
+// array, on an enum with an 8-bit underlying type, and against the hardware: AVX2 must be found wherever CI says the runner has
+// it (ZODIAC_EXPECT_AVX2) and, on Linux, wherever the compiler's own CPU check finds it.
 #include "script_fixture.hpp"
 #include <core/types/array.hpp>
 #include <core/types/string.hpp>
+#include <platform/cpu.hpp>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 using zodiac_test::ScriptFixture;
@@ -94,6 +102,109 @@ constexpr std::string_view random_source=
 "}\n"
 "return \"ok\";\n"
 "}\n";
+// ScriptArray::find of T elements (the SSE2 and AVX2 searches of array_fast_paths.cpp) on arrays of every length up to 200 (past a
+// first vector, a whole 128-byte AVX2 step and a tail for byte elements, from every start offset) filled with zero: one at every
+// position, searched from every start up to 33 (every offset of a 32-byte vector for byte elements), around it and from the end;
+// the first of two ones; no one; and zero from every start. search is how: Search::find is ScriptArray::find (the search this CPU
+// runs), sse2 and avx2 array_detail::find_primitive with that code. Returns how many finds were wrong.
+enum class Search{find,sse2,avx2};
+template<class T>
+int wrong_finds(asITypeInfo* type,T zero,T one,Search search)
+{
+int wrong=0;
+for(int length=0;length<=200;++length){
+zodiac::ScriptArray* values=zodiac::ScriptArray::create(type,length,&zero);
+REQUIRE(values!=nullptr);
+const std::byte* data=length>0?static_cast<const std::byte*>(values->at(0)):nullptr;
+auto set=[values](int index,T value){std::memcpy(values->at(index),&value,sizeof value);};
+auto find=[&](const T& value,int start){
+if(search==Search::find)return values->find(&value,start);
+return zodiac::array_detail::find_primitive(values->kind(),data,static_cast<std::uint32_t>(start),static_cast<std::uint32_t>(length),&value,search==Search::avx2);
+};
+for(int at=0;at<length;++at){
+set(at,one);
+for(int start=0;start<=length;++start){
+if(start>33&&(start<at-1||start>at+1)&&start!=length)continue;
+if(find(one,start)!=(start<=at?at:-1))++wrong;
+}
+if(at+1<length){
+set(length-1,one);
+if(find(one,0)!=at||find(one,at+1)!=length-1)++wrong;
+set(length-1,zero);
+}
+set(at,zero);
+}
+if(find(one,0)!=-1)++wrong;
+for(int start=0;start<length;++start){
+if(find(zero,start)!=start)++wrong;
+}
+values->release();
+}
+return wrong;
+}
+// find of value from start in values, as search says (see wrong_finds).
+template<class T>
+int find_with(zodiac::ScriptArray* values,const T& value,int start,Search search)
+{
+if(search==Search::find)return values->find(&value,start);
+const std::byte* data=values->length()>0?static_cast<const std::byte*>(values->at(0)):nullptr;
+return zodiac::array_detail::find_primitive(values->kind(),data,static_cast<std::uint32_t>(start),static_cast<std::uint32_t>(values->length()),&value,search==Search::avx2);
+}
+// Floating-point elements on arrays of every length up to 80 (short ranges searched element by element, the first unaligned
+// vector, whole SSE2 and AVX2 steps and the tail vector): 1 everywhere but a zero (+0, then -0) at every position, with a NaN just
+// before it. From starts 0, 1 and the zero's own: +0 and -0 both find the zero (from past it, nothing), and NaN finds nothing,
+// also in an array of NaN only. Returns how many finds were wrong.
+template<class T>
+int wrong_float_finds(asITypeInfo* type,Search search)
+{
+const T one=1;
+const T nan=std::numeric_limits<T>::quiet_NaN();
+const T plus_zero=0;
+const T minus_zero=-plus_zero;
+int wrong=0;
+for(int length=1;length<=80;++length){
+zodiac::ScriptArray* values=zodiac::ScriptArray::create(type,length,&one);
+REQUIRE(values!=nullptr);
+auto set=[values](int index,T value){std::memcpy(values->at(index),&value,sizeof value);};
+for(int at=0;at<length;++at){
+for(const T zero:{plus_zero,minus_zero}){
+set(at,zero);
+if(at>0)set(at-1,nan);
+for(const int start:{0,1,at}){
+if(start>length)continue;
+const int expected=start<=at?at:-1;
+if(find_with(values,plus_zero,start,search)!=expected)++wrong;
+if(find_with(values,minus_zero,start,search)!=expected)++wrong;
+if(find_with(values,nan,start,search)!=-1)++wrong;
+}
+}
+set(at,one);
+if(at>0)set(at-1,one);
+}
+for(int at=0;at<length;++at)set(at,nan);
+if(find_with(values,nan,0,search)!=-1)++wrong;
+values->release();
+}
+return wrong;
+}
+// A 600-byte array (four whole 128-byte AVX2 steps and more past any alignment): a 1 at every position among zeros, found from
+// the start, from itself, and not from past it. Returns how many finds were wrong.
+int wrong_long_byte_finds(asITypeInfo* type,Search search)
+{
+constexpr int length=600;
+const std::uint8_t zero=0;
+const std::uint8_t one=1;
+zodiac::ScriptArray* values=zodiac::ScriptArray::create(type,length,&zero);
+REQUIRE(values!=nullptr);
+int wrong=0;
+for(int at=0;at<length;++at){
+*static_cast<std::uint8_t*>(values->at(at))=one;
+if(find_with(values,one,0,search)!=at||find_with(values,one,at,search)!=at||find_with(values,one,at+1,search)!=-1)++wrong;
+*static_cast<std::uint8_t*>(values->at(at))=zero;
+}
+values->release();
+return wrong;
+}
 int g_destroyed=0;
 void node_destroyed()
 {
@@ -112,7 +223,7 @@ for(asUINT index=0;index<type->GetMethodCount();++index){
 const std::string name=type->GetMethodByIndex(index)->GetName();
 if(!name.starts_with("op"))names.insert(name);
 }
-const std::set<std::string> expected{"length","empty","resize","reserve","clear","insert_at","insert_last","remove_at","remove_last","remove_range","find","find_by_ref","contains","sort","sort_descending","reverse","slice","join"};
+const std::set<std::string> expected{"length","empty","resize","reserve","clear","insert_at","insert_last","remove_at","remove_last","remove_range","find","find_by_ref","contains","sort","sort_descending","reverse","slice","join","random_choice"};
 CHECK(names==expected);
 CHECK(compiles(fixture,"array<int> a;a.insert_last(1);int[] b={1};"));
 CHECK_FALSE(compiles(fixture,"array<int> a;a.insertLast(1);"));
@@ -413,6 +524,139 @@ CHECK(words->holds_strings());
 CHECK(static_cast<const zodiac::String*>(words->at(1))->bytes()=="kanka");
 CHECK(static_cast<const zodiac::String*>(words->at(0))->empty());
 words->release();
+}
+
+TEST_CASE("ScriptArray from C++: find of primitive elements at every length, position and start")
+{
+ScriptFixture fixture;
+auto type=[&fixture](const char* declaration){
+INFO(declaration);
+asITypeInfo* found=fixture.engine->GetTypeInfoByDecl(declaration);
+REQUIRE(found!=nullptr);
+return found;
+};
+std::vector<Search> searches{Search::find,Search::sse2};
+// The AVX2 code only where this CPU runs it (every CI runner does, which the next test case makes sure of).
+if(zodiac::array_detail::find_runs_avx2())searches.push_back(Search::avx2);
+for(const Search search:searches){
+INFO("search "<<static_cast<int>(search));
+CHECK(wrong_finds<bool>(type("array<bool>"),false,true,search)==0);
+CHECK(wrong_finds<std::int8_t>(type("array<int8>"),0,-1,search)==0);
+CHECK(wrong_finds<std::uint8_t>(type("array<uint8>"),0x7F,0xFF,search)==0);
+CHECK(wrong_finds<std::int16_t>(type("array<int16>"),0x0100,0x0000,search)==0);
+CHECK(wrong_finds<std::uint16_t>(type("array<uint16>"),0x00FF,0xFFFF,search)==0);
+CHECK(wrong_finds<std::int32_t>(type("array<int>"),3,-7,search)==0);
+CHECK(wrong_finds<std::uint32_t>(type("array<uint>"),0x00010000u,0u,search)==0);
+// 64-bit elements whose halves match the needle's one at a time: SSE2 compares them as two 32-bit halves.
+CHECK(wrong_finds<std::int64_t>(type("array<int64>"),std::int64_t{1}<<32,0,search)==0);
+CHECK(wrong_finds<std::uint64_t>(type("array<uint64>"),0x00000000FFFFFFFFull,0xFFFFFFFFFFFFFFFFull,search)==0);
+CHECK(wrong_finds<float>(type("array<float>"),1.0f,-2.5f,search)==0);
+CHECK(wrong_finds<double>(type("array<double>"),1.0,-2.5,search)==0);
+}
+// Floating point compares as numbers on every path of the search: NaN equals nothing (not even the NaN it is), -0 equals 0 both
+// ways. A byte array long enough for several 128-byte AVX2 steps, and an enum of 8-bit underlying type, which searches as uint8.
+REQUIRE(fixture.engine->RegisterEnum("SmallEnum","uint8")>=0);
+REQUIRE(fixture.engine->RegisterEnumValue("SmallEnum","small_low",0x7F)>=0);
+REQUIRE(fixture.engine->RegisterEnumValue("SmallEnum","small_high",0xFF)>=0);
+asITypeInfo* small_enums=type("array<SmallEnum>");
+for(const Search search:searches){
+INFO("search "<<static_cast<int>(search));
+CHECK(wrong_float_finds<float>(type("array<float>"),search)==0);
+CHECK(wrong_float_finds<double>(type("array<double>"),search)==0);
+CHECK(wrong_long_byte_finds(type("array<uint8>"),search)==0);
+CHECK(wrong_finds<std::uint8_t>(small_enums,0x7F,0xFF,search)==0);
+}
+const std::uint8_t low=0x7F;
+zodiac::ScriptArray* enums=zodiac::ScriptArray::create(small_enums,1,&low);
+REQUIRE(enums!=nullptr);
+CHECK(enums->kind()==zodiac::ScriptArray::Kind::uint8);
+enums->release();
+}
+
+TEST_CASE("find runs its AVX2 search wherever the CPU and the operating system run AVX2")
+{
+// The array search keeps the shared test's answer (platform/cpu.hpp), which pack/crypto.cpp's dispatches use too.
+#if defined(__SSE2__)&&(defined(__x86_64__)||defined(__i386__))
+CHECK(zodiac::array_detail::find_runs_avx2()==zodiac::platform::cpu_runs_avx2());
+#else
+CHECK_FALSE(zodiac::array_detail::find_runs_avx2());
+#endif
+#if defined(__linux__)&&(defined(__x86_64__)||defined(__i386__))
+// An independent check: the compiler runtime's own (libgcc or compiler-rt), which also needs the operating system to save YMM.
+__builtin_cpu_init();
+CHECK(zodiac::platform::cpu_runs_avx2()==(__builtin_cpu_supports("avx2")!=0));
+#endif
+// CI sets ZODIAC_EXPECT_AVX2=1 on its x86-64 runners, which all run AVX2: a detection that broke would otherwise turn the AVX2
+// search, and its tests above, off without failing anything.
+if(const char* expected=std::getenv("ZODIAC_EXPECT_AVX2");expected&&std::string_view(expected)=="1"){
+CHECK(zodiac::platform::cpu_runs_avx2());
+CHECK(zodiac::array_detail::find_runs_avx2());
+}
+}
+
+TEST_CASE("arrays made on one thread are freed on another, and a thread ends with a full block cache")
+{
+ScriptFixture fixture;
+asPrepareMultithread();
+asITypeInfo* strings=fixture.engine->GetTypeInfoByDecl("array<string>");
+asITypeInfo* ints=fixture.engine->GetTypeInfoByDecl("array<int>");
+REQUIRE(strings!=nullptr);
+REQUIRE(ints!=nullptr);
+zodiac::ArrayCache* cache=zodiac::ScriptArray::cache_for(strings);
+REQUIRE(cache!=nullptr);
+// More arrays than one thread's cache holds (32), so both the cache and the allocator take some of them.
+constexpr int count=80;
+std::vector<zodiac::ScriptArray*> made(count,nullptr);
+std::thread maker([&]{
+for(int i=0;i<count;++i){
+if(i%2==0){
+made[i]=zodiac::ScriptArray::create_strings(strings,2,cache);
+if(made[i]){
+made[i]->append_string(zodiac::String("kanka"));
+made[i]->append_string(zodiac::String(std::string(100,'x')));
+}
+}else{
+made[i]=zodiac::ScriptArray::create(ints,3);
+}
+}
+asThreadCleanup();
+});
+maker.join();
+for(int i=0;i<count;++i){
+REQUIRE(made[i]!=nullptr);
+CHECK(made[i]->length()==(i%2==0?2:3));
+if(i%2==0)CHECK(static_cast<const zodiac::String*>(made[i]->at(1))->byte_length()==100);
+}
+// Freed here, so they fill this thread's cache (and the rest go to the allocator).
+for(zodiac::ScriptArray* array:made)array->release();
+// A thread that fills its own cache and ends: its blocks are freed with it, and arrays it freed earlier are reused meanwhile.
+// A failed REQUIRE cannot leave a worker thread (it throws), so the thread counts failures and the test requires none after it.
+int failed=0;
+std::thread filler([&]{
+std::vector<zodiac::ScriptArray*> mine;
+for(int round=0;round<3;++round){
+for(int i=0;i<count;++i)mine.push_back(zodiac::ScriptArray::create(ints,1));
+for(zodiac::ScriptArray* array:mine){
+if(!array){
+++failed;
+continue;
+}
+array->release();
+}
+mine.clear();
+}
+asThreadCleanup();
+});
+filler.join();
+REQUIRE(failed==0);
+// This thread's cache still hands out usable arrays.
+for(int i=0;i<count;++i){
+zodiac::ScriptArray* array=zodiac::ScriptArray::create_strings(strings,1,cache);
+REQUIRE(array!=nullptr);
+CHECK(array->append_string(zodiac::String("x")));
+CHECK(array->length()==1);
+array->release();
+}
 }
 
 TEST_CASE("handle cycles through arrays are collected and the engine shuts down cleanly")

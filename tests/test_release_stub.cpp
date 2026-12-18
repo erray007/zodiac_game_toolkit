@@ -1,22 +1,33 @@
 // Calls zodiac::release::start directly with payloads made from fixture projects (build + save_bytecode), using a temporary folder as the executable's folder.
+// The release pack cases lay game.exe out as zodiac build does (filler for the linked image, the pack, its trailer) or put <game>.zpk beside it.
+// The patch cases put patch packs in patches/ beside it and in the data folder's patches/ (pack::mount_patches).
 // start() writes its diagnostics to the console sink, so standard error is redirected to a file while it runs.
+#include "scoped_env.hpp"
 #include <core/diagnostics.hpp>
 #include <core/module_registry.hpp>
+#include <core/pack/crypto.hpp>
+#include <core/pack/pack_storage.hpp>
+#include <core/pack/release_pack.hpp>
+#include <core/path_utf8.hpp>
 #include <core/payload.hpp>
 #include <core/project_file.hpp>
 #include <core/script_runtime.hpp>
 #include <doctest/doctest.h>
 #include <platform/console.hpp>
+#include <platform/file.hpp>
 #include <release/stub.hpp>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -25,6 +36,7 @@
 
 namespace {
 namespace fs=std::filesystem;
+using zodiac_test::ScopedEnv;
 // Runs before doctest starts so a failing module load can never raise a Windows modal dialog.
 const int g_dialogs_disabled=(zodiac::platform::disable_error_dialogs(),0);
 fs::path from_utf8(std::string_view text)
@@ -149,6 +161,8 @@ const bool is_static=std::ranges::find(project->static_modules,std::string_view(
 payload.modules.push_back({info->name,info->version,is_static?zodiac::LinkMode::static_link:zodiac::LinkMode::dynamic_link});
 }
 payload.core_exclude=project->core_exclude;
+payload.host_paths=project->files.host_paths;
+payload.data_folder=project->data_folder;
 payload.scripts.push_back({to_utf8(project->main_script.lexically_relative(project->root)),true,std::move(*bytecode)});
 return payload;
 }
@@ -188,6 +202,11 @@ std::string text;
 for(const std::string& line:lines)text.append(line).push_back('\n');
 return text;
 }
+#ifdef _WIN32
+constexpr const char* data_variable="APPDATA";
+#else
+constexpr const char* data_variable="XDG_DATA_HOME";
+#endif
 }
 
 TEST_CASE("start runs the payload's main")
@@ -385,4 +404,436 @@ const TempDir folder;
 const Started started=start_in(folder.dir(),source_payload("","int main(){return 256;}\n"));
 CHECK(started.code==1);
 CHECK(started.lines==std::vector<std::string>{"warning: main() returned 256; exit codes must be 0-255, using 1"});
+}
+
+TEST_CASE("start lets the script open host paths exactly when the payload says [files] host_paths")
+{
+const TempDir folder;
+const TempDir outside;
+write_file(outside.dir()/"host.txt","from the host");
+const std::string path="host:"+to_utf8(outside.dir()/"host.txt");
+const std::string script="int main(){if(!file_exists(\""+path+"\"))return 3;return read_file(\""+path+"\")==\"from the host\"?0:4;}\n";
+zodiac::GamePayload payload;
+{
+const TempDir source;
+write_file(source.dir()/"zodiac.toml","[game]\nmain = \"main.zs\"\n[files]\nhost_paths = true\n");
+write_file(source.dir()/"main.zs",script);
+payload=payload_of(source.dir());
+}
+CHECK(payload.host_paths);
+const Started allowed=start_in(folder.dir(),payload);
+INFO(join(allowed.lines));
+CHECK(allowed.code==0);
+CHECK(allowed.lines.empty());
+payload.host_paths=false;
+const Started refused=start_in(folder.dir(),payload);
+INFO(join(refused.lines));
+CHECK(refused.code==3);
+}
+
+TEST_CASE("start mounts the executable folder and data:/")
+{
+const TempDir folder;
+const TempDir user_data;
+const ScopedEnv data_home(data_variable,user_data.dir());
+write_file(folder.dir()/"a.txt","from the game folder");
+zodiac::GamePayload payload;
+{
+const TempDir source;
+write_file(source.dir()/"zodiac.toml","[game]\nname = \"stub_game\"\nmain = \"main.zs\"\n");
+write_file(source.dir()/"main.zs","int main(){string text=read_file(\"a.txt\"); if(!write_file(\"data:/s.txt\", text+\"!\"))return 3; return file_exists(\"data:/S.TXT\")?0:4;}\n");
+payload=payload_of(source.dir());
+}
+REQUIRE(payload.game_name=="stub_game");
+// Nothing is made in the data folder before the first write.
+CHECK_FALSE(fs::exists(user_data.dir()/"stub_game"));
+const Started started=start_in(folder.dir(),payload);
+INFO(join(started.lines));
+CHECK(started.code==0);
+CHECK(started.lines.empty());
+CHECK(read_file(user_data.dir()/"stub_game"/"s.txt")=="from the game folder!");
+}
+
+TEST_CASE("start puts data:/ in [game] data_folder, as zodiac run does, and host paths are on by default")
+{
+const TempDir folder;
+const TempDir user_data;
+const ScopedEnv data_home(data_variable,user_data.dir());
+zodiac::GamePayload payload;
+{
+const TempDir source;
+write_file(source.dir()/"zodiac.toml","[game]\nname = \"stub_game\"\nmain = \"main.zs\"\ndata_folder = \"Erray Games\\\\Stub Game\"\n");
+write_file(source.dir()/"main.zs","int main(){if(!write_file(\"data:/s.txt\", \"saved\"))return 3;string there=app_data_folder()+\"Erray Games/Stub Game/s.txt\";return read_file(there)==\"saved\"?0:4;}\n");
+payload=payload_of(source.dir());
+}
+CHECK(payload.data_folder=="Erray Games/Stub Game");
+CHECK(payload.host_paths);
+const Started started=start_in(folder.dir(),payload);
+INFO(join(started.lines));
+CHECK(started.code==0);
+CHECK(started.lines.empty());
+CHECK(read_file(user_data.dir()/"Erray Games"/"Stub Game"/"s.txt")=="saved");
+CHECK_FALSE(fs::exists(user_data.dir()/"stub_game"));
+}
+
+namespace {
+zodiac::crypto::Key release_key()
+{
+zodiac::crypto::Key key;
+for(std::size_t i=0;i<key.size();++i)key[i]=static_cast<std::uint8_t>(0x5Au^(i*29));
+return key;
+}
+constexpr const char* kBuildId="00112233445566778899aabbccddeeff";
+// A release pack holding entries (name, bytes) under key, as bytes, written by the build build_id (its metadata).
+std::string release_pack(const std::vector<std::pair<std::string,std::string>>& entries,const zodiac::crypto::Key& key,std::string_view build_id=kBuildId)
+{
+const TempDir dir;
+const fs::path path=dir.dir()/"build.zpk";
+{
+auto storage=zodiac::pack::PackStorage::open(path,zodiac::pack::KeySource(key),true);
+REQUIRE(storage);
+REQUIRE((*storage)->set_metadata("build="+std::string(build_id)));
+for(const auto& [name,data]:entries)REQUIRE((*storage)->add(name,std::as_bytes(std::span(data)),0));
+REQUIRE((*storage)->close());
+}
+return read_file(path);
+}
+// payload set up for a pack: the game name "packed", the mode, the key and writable.
+void set_pack(zodiac::GamePayload& payload,zodiac::PackMode mode,const zodiac::crypto::Key& key,bool writable=false)
+{
+payload.game_name="packed";
+payload.pack_mode=mode;
+payload.pack_writable=writable;
+payload.pack_key.assign(reinterpret_cast<const char*>(key.data()),key.size());
+payload.build_id=kBuildId;
+}
+// folder/game.exe as zodiac build lays out an embedded pack: 4096 bytes of filler (the linked image), the pack, alignment, the trailer.
+void write_embedded(const fs::path& folder,std::string_view pack_bytes,std::uint32_t payload_crc)
+{
+std::string image(4096,'\x90');
+image.append(pack_bytes);
+while((image.size()+zodiac::pack::kTrailerSize)%zodiac::pack::kTrailerAlignment)image.push_back('\0');
+image.append(zodiac::pack::trailer_bytes(4096,pack_bytes.size(),payload_crc));
+write_file(folder/"game.exe",image);
+}
+constexpr const char* kPackedScript="int main(){if(read_file(\"data/a.txt\")!=\"from the pack\")return 3;return file_exists(\"DATA/A.TXT\")?0:4;}\n";
+}
+
+TEST_CASE("start runs a game whose pack is embedded")
+{
+const TempDir folder;
+const zodiac::crypto::Key key=release_key();
+zodiac::GamePayload payload=source_payload("",kPackedScript);
+set_pack(payload,zodiac::PackMode::embedded,key);
+const std::string bytes=zodiac::serialize_payload(payload);
+const std::string pack_bytes=release_pack({{"data/a.txt","from the pack"}},key);
+write_embedded(folder.dir(),pack_bytes,zodiac::pack::payload_checksum(bytes));
+// The pack lies in its window at offset 4096 of the executable; the file around it is no pack.
+{
+auto file=zodiac::platform::File::open(folder.dir()/"game.exe",zodiac::platform::FileAccess::read);
+REQUIRE(file);
+const auto location=zodiac::pack::find_embedded_pack(*file,zodiac::pack::payload_checksum(bytes));
+REQUIRE(location);
+CHECK(location->offset==4096);
+CHECK(location->size==pack_bytes.size());
+}
+const Started started=start_in(folder.dir(),bytes);
+INFO(join(started.lines));
+CHECK(started.code==0);
+CHECK(started.lines.empty());
+// Nothing was unpacked into the game folder.
+CHECK_FALSE(fs::exists(folder.dir()/"data"));
+}
+
+TEST_CASE("start refuses an embedded pack of another build, of another key or with no trailer")
+{
+const TempDir folder;
+const zodiac::crypto::Key key=release_key();
+zodiac::GamePayload payload=source_payload("",kPackedScript);
+set_pack(payload,zodiac::PackMode::embedded,key);
+const std::string bytes=zodiac::serialize_payload(payload);
+const std::vector<std::string> damaged{"error: the game data is damaged (pack: wrong key or damaged pack)"};
+const std::string pack_bytes=release_pack({{"data/a.txt","from the pack"}},key);
+// Another build's payload.
+write_embedded(folder.dir(),pack_bytes,zodiac::pack::payload_checksum(bytes)^1u);
+Started started=start_in(folder.dir(),bytes);
+CHECK(started.code==2);
+CHECK(started.lines==damaged);
+// Another key.
+zodiac::crypto::Key other=key;
+other[0]^=0x01;
+write_embedded(folder.dir(),release_pack({{"data/a.txt","from the pack"}},other),zodiac::pack::payload_checksum(bytes));
+started=start_in(folder.dir(),bytes);
+CHECK(started.code==2);
+CHECK(started.lines==damaged);
+// No trailer at all.
+write_file(folder.dir()/"game.exe",std::string(4096,'\x90'));
+started=start_in(folder.dir(),bytes);
+CHECK(started.code==2);
+CHECK(started.lines==damaged);
+// A pack mode without a key, and writable without external, are contradictions no build writes.
+zodiac::GamePayload keyless=payload;
+keyless.pack_key.clear();
+started=start_in(folder.dir(),keyless);
+CHECK(started.code==2);
+CHECK(started.lines==std::vector<std::string>{"error: the game data is damaged (invalid pack key)"});
+zodiac::GamePayload writable=payload;
+writable.pack_writable=true;
+started=start_in(folder.dir(),writable);
+CHECK(started.code==2);
+CHECK(started.lines==std::vector<std::string>{"error: the game data is damaged (invalid pack or file setting)"});
+}
+
+TEST_CASE("start reads an external pack")
+{
+const TempDir folder;
+const zodiac::crypto::Key key=release_key();
+zodiac::GamePayload payload=source_payload("",kPackedScript);
+set_pack(payload,zodiac::PackMode::external,key);
+write_file(folder.dir()/"packed.zpk",release_pack({{"data/a.txt","from the pack"}},key));
+const Started started=start_in(folder.dir(),payload);
+INFO(join(started.lines));
+CHECK(started.code==0);
+CHECK(started.lines.empty());
+// Read only, so a script's write to a packed name fails with the read-only pack text, and the pack is unchanged.
+zodiac::GamePayload writing=source_payload("","int main(){if(write_file(\"data/a.txt\",\"x\"))return 3;return last_file_error()==\"\\\"data/a.txt\\\" is in a read-only pack; save files in data:/ instead\"?0:4;}\n");
+set_pack(writing,zodiac::PackMode::external,key);
+const std::string before=read_file(folder.dir()/"packed.zpk");
+const Started refused=start_in(folder.dir(),writing);
+INFO(join(refused.lines));
+CHECK(refused.code==0);
+CHECK(read_file(folder.dir()/"packed.zpk")==before);
+}
+
+TEST_CASE("start refuses an external pack of another build")
+{
+const TempDir folder;
+const zodiac::crypto::Key key=release_key();
+zodiac::GamePayload payload=source_payload("",kPackedScript);
+set_pack(payload,zodiac::PackMode::external,key);
+// The same key (one game), another build: an old game.zpk put back, or one whose rename failed.
+write_file(folder.dir()/"packed.zpk",release_pack({{"data/a.txt","from the pack"}},key,"ffeeddccbbaa99887766554433221100"));
+const std::vector<std::string> stale{"error: the game data is damaged (pack \"packed.zpk\" is from another build)"};
+Started started=start_in(folder.dir(),payload);
+CHECK(started.code==2);
+CHECK(started.lines==stale);
+payload.pack_writable=true;
+started=start_in(folder.dir(),payload);
+CHECK(started.code==2);
+CHECK(started.lines==stale);
+// No build id in the payload is a contradiction no build writes.
+payload.build_id.clear();
+started=start_in(folder.dir(),payload);
+CHECK(started.code==2);
+CHECK(started.lines==std::vector<std::string>{"error: the game data is damaged (invalid build id)"});
+}
+
+TEST_CASE("start refuses a missing external pack")
+{
+const TempDir folder;
+zodiac::GamePayload payload=source_payload("",kPackedScript);
+set_pack(payload,zodiac::PackMode::external,release_key());
+const Started started=start_in(folder.dir(),payload);
+CHECK(started.code==2);
+CHECK(started.lines==std::vector<std::string>{"error: the game data is damaged (pack \"packed.zpk\" is missing)"});
+// The writable one too.
+payload.pack_writable=true;
+const Started writable=start_in(folder.dir(),payload);
+CHECK(writable.code==2);
+CHECK(writable.lines==std::vector<std::string>{"error: the game data is damaged (pack \"packed.zpk\" is missing)"});
+}
+
+TEST_CASE("start mounts the pack before global initializers run")
+{
+const TempDir folder;
+const zodiac::crypto::Key key=release_key();
+// The build that makes the payload runs the initializer too, with nothing mounted: file_exists keeps it from throwing there.
+zodiac::GamePayload payload=source_payload("","string g=file_exists(\"data/a.txt\")?read_file(\"data/a.txt\"):\"\";\nint main(){return g==\"from the pack\"?0:3;}\n");
+set_pack(payload,zodiac::PackMode::external,key);
+write_file(folder.dir()/"packed.zpk",release_pack({{"data/a.txt","from the pack"}},key));
+const Started started=start_in(folder.dir(),payload);
+INFO(join(started.lines));
+CHECK(started.code==0);
+CHECK(started.lines.empty());
+}
+
+TEST_CASE("a writable release pack keeps a script's write across two starts")
+{
+const TempDir folder;
+const zodiac::crypto::Key key=release_key();
+zodiac::GamePayload payload=source_payload("","int main(){if(file_exists(\"save.txt\"))return read_file(\"save.txt\")==\"level 2\"?10:11;return write_file(\"save.txt\",\"level 2\")?0:12;}\n");
+set_pack(payload,zodiac::PackMode::external,key,true);
+write_file(folder.dir()/"packed.zpk",release_pack({{"data/a.txt","from the pack"}},key));
+const Started first=start_in(folder.dir(),payload);
+INFO(join(first.lines));
+CHECK(first.code==0);
+// The write went into the pack, not into the game folder.
+CHECK_FALSE(fs::exists(folder.dir()/"save.txt"));
+const Started second=start_in(folder.dir(),payload);
+INFO(join(second.lines));
+CHECK(second.code==10);
+CHECK(second.lines.empty());
+}
+
+TEST_CASE("compact_release_pack gives a writable release pack's wasted bytes back while it stays mounted and in use")
+{
+const TempDir folder;
+const zodiac::crypto::Key key=release_key();
+// Saves replaced again and again waste the old copies; a file object reads the pack across the compact, and writes go on after it.
+zodiac::GamePayload payload=source_payload("",
+"int main(){"
+"for(int i=0;i<20;++i)if(!write_file(\"save.txt\",\"level \"+i+\" \"+\"x\".repeat(4000)))return 3;"
+"if(release_pack_wasted_bytes()<20000)return 4;"
+"file f;if(!f.open(\"data/a.txt\",\"r\"))return 5;string head=f.read(5);"
+"if(!compact_release_pack())return 6;"
+"if(last_file_error()!=\"\")return 7;"
+"if(release_pack_wasted_bytes()!=0)return 8;"
+"if(head+f.read()!=\"from the pack\")return 9;"
+"if(read_file(\"save.txt\").substr(0,8)!=\"level 19\")return 10;"
+"if(!write_file(\"after.txt\",\"after\"))return 11;"
+"return 0;}\n");
+set_pack(payload,zodiac::PackMode::external,key,true);
+write_file(folder.dir()/"packed.zpk",release_pack({{"data/a.txt","from the pack"}},key));
+const Started compacted=start_in(folder.dir(),payload);
+INFO(join(compacted.lines));
+CHECK(compacted.code==0);
+CHECK(compacted.lines.empty());
+// The compacted pack holds what the game saw; no temporary file is left beside it.
+CHECK(fs::file_size(folder.dir()/"packed.zpk")<20000);
+CHECK_FALSE(fs::exists(folder.dir()/"packed.zpk.compact.tmp"));
+zodiac::GamePayload reading=source_payload("","int main(){return read_file(\"after.txt\")==\"after\"&&read_file(\"save.txt\").substr(0,8)==\"level 19\"?0:3;}\n");
+set_pack(reading,zodiac::PackMode::external,key,true);
+const Started again=start_in(folder.dir(),reading);
+INFO(join(again.lines));
+CHECK(again.code==0);
+// Without a writable release pack there is nothing to compact.
+zodiac::GamePayload none=source_payload("","int main(){if(compact_release_pack())return 3;if(release_pack_wasted_bytes()!=0)return 4;return last_file_error()==\"no writable release pack is mounted\"?0:5;}\n");
+set_pack(none,zodiac::PackMode::external,key);
+const Started read_only=start_in(folder.dir(),none);
+INFO(join(read_only.lines));
+CHECK(read_only.code==0);
+}
+
+namespace {
+// A patch pack at path as zodiac build --patch writes one: entries and deletion markers under key, metadata base_build and patch.
+void write_patch_pack(const fs::path& path,const std::vector<std::pair<std::string,std::string>>& entries,const std::vector<std::string>& markers,const zodiac::crypto::Key& key,std::uint64_t number,std::string_view base_build=kBuildId)
+{
+fs::create_directories(path.parent_path());
+auto storage=zodiac::pack::PackStorage::open(path,zodiac::pack::KeySource(key),true);
+REQUIRE(storage);
+REQUIRE((*storage)->set_metadata("base_build="+std::string(base_build)+"\npatch="+std::to_string(number)));
+for(const auto& [name,data]:entries)REQUIRE((*storage)->add(name,std::as_bytes(std::span(data)),0));
+for(const std::string& name:markers)REQUIRE((*storage)->add_deletion_marker(name));
+REQUIRE((*storage)->close());
+}
+// A game with an external build pack holding a.txt, b.txt and sub/c.txt, whose main returns 0 when a.txt reads a_bytes and its
+// other checks hold.
+zodiac::GamePayload patched_game(const fs::path& folder,const zodiac::crypto::Key& key,std::string_view checks)
+{
+zodiac::GamePayload payload=source_payload("","int main(){"+std::string(checks)+"return 0;}\n");
+set_pack(payload,zodiac::PackMode::external,key);
+write_file(folder/"packed.zpk",release_pack({{"a.txt","release a"},{"b.txt","release b"},{"sub/c.txt","c"}},key));
+return payload;
+}
+std::string quoted(const fs::path& path)
+{
+return "\""+zodiac::path_to_utf8(path)+"\"";
+}
+}
+
+TEST_CASE("patches mount by number, the newest in front: a deletion hides a file and its folder, and a later patch shows it again")
+{
+const TempDir folder;
+const TempDir user_data;
+const ScopedEnv data_home(data_variable,user_data.dir());
+const zodiac::crypto::Key key=release_key();
+const fs::path patches=folder.dir()/"patches";
+// patch_1 marks b.txt and the only file of sub, patch_2 changes a.txt again: the newest wins.
+write_patch_pack(patches/"patch_1.zpk",{{"a.txt","one"}},{"b.txt","sub/c.txt"},key,1);
+write_patch_pack(patches/"patch_2.zpk",{{"a.txt","two"}},{},key,2);
+const char* deleted=
+"if(read_file(\"a.txt\")!=\"two\")return 3;"
+"if(file_exists(\"b.txt\"))return 4;"
+"string e;try{read_file(\"b.txt\");}catch{e=exception_info();}"
+"if(e!=\"cannot read \\\"b.txt\\\": file not found\")return 5;"
+"array<string>@ files=list_files(\"\");"
+"if(files.length()!=2||files[0]!=\"a.txt\"||files[1]!=\"packed.zpk\")return 6;"
+"if(directory_exists(\"sub\")||file_exists(\"sub/c.txt\"))return 7;"
+"array<string>@ folders=list_directories(\"\");"
+"if(folders.length()!=1||folders[0]!=\"patches\")return 8;";
+Started started=start_in(folder.dir(),patched_game(folder.dir(),key,deleted));
+INFO(join(started.lines));
+CHECK(started.code==0);
+CHECK(started.lines.empty());
+// patch_3 gives b.txt again; patch_10 comes after patch_9 (by number, not by name), and the gap between 3 and 9 is fine.
+write_patch_pack(patches/"patch_3.zpk",{{"a.txt","three"},{"b.txt","back"}},{},key,3);
+// Named in another case: patch 9 all the same, on every system.
+write_patch_pack(patches/"Patch_9.ZPK",{{"a.txt","nine"},{"nine.txt","nine"}},{},key,9);
+write_patch_pack(patches/"patch_10.zpk",{{"a.txt","ten"}},{},key,10);
+started=start_in(folder.dir(),patched_game(folder.dir(),key,"if(read_file(\"a.txt\")!=\"ten\")return 3;if(read_file(\"b.txt\")!=\"back\")return 4;if(directory_exists(\"sub\"))return 5;if(read_file(\"nine.txt\")!=\"nine\")return 6;"));
+INFO(join(started.lines));
+CHECK(started.code==0);
+CHECK(started.lines.empty());
+// Two patches of one number: the data folder's is mounted after (in front of) the executable folder's.
+write_patch_pack(user_data.dir()/"packed"/"patches"/"patch_10.zpk",{{"a.txt","data ten"}},{},key,10);
+started=start_in(folder.dir(),patched_game(folder.dir(),key,"if(read_file(\"a.txt\")!=\"data ten\")return 3;if(read_file(\"b.txt\")!=\"back\")return 4;"));
+INFO(join(started.lines));
+CHECK(started.code==0);
+CHECK(started.lines.empty());
+}
+
+TEST_CASE("a patch of another key, of another release, or misnamed is not used, and the game goes on with the build pack")
+{
+const TempDir folder;
+const TempDir user_data;
+const ScopedEnv data_home(data_variable,user_data.dir());
+const zodiac::crypto::Key key=release_key();
+zodiac::crypto::Key other=key;
+other[3]^=0x40;
+const fs::path patches=folder.dir()/"patches";
+write_patch_pack(patches/"patch_1.zpk",{{"a.txt","foreign key"}},{"b.txt"},other,1);
+write_patch_pack(patches/"patch_2.zpk",{{"a.txt","old release"}},{},key,2,"ffeeddccbbaa99887766554433221100");
+// Named patch_3 but made as patch 4: renamed by hand, so it could override a newer patch.
+write_patch_pack(patches/"patch_3.zpk",{{"a.txt","renamed"}},{},key,4);
+write_patch_pack(patches/"patch_01.zpk",{{"a.txt","leading zero"}},{},key,1);
+write_patch_pack(patches/"patch_0.zpk",{{"a.txt","zero"}},{},key,0);
+write_file(patches/"notes.txt","not a patch");
+// A folder named like a patch is no patch: it gets the naming warning, not a failure to open it.
+fs::create_directories(patches/"patch_4.zpk");
+const Started started=start_in(folder.dir(),patched_game(folder.dir(),key,"if(read_file(\"a.txt\")!=\"release a\")return 3;if(read_file(\"b.txt\")!=\"release b\")return 4;"));
+INFO(join(started.lines));
+CHECK(started.code==0);
+const std::vector<std::string> expected{
+"warning: ignoring "+quoted(patches/"notes.txt")+": patch packs are named patch_<n>.zpk",
+"warning: ignoring "+quoted(patches/"patch_0.zpk")+": patch packs are named patch_<n>.zpk",
+"warning: ignoring "+quoted(patches/"patch_01.zpk")+": patch packs are named patch_<n>.zpk",
+"warning: ignoring "+quoted(patches/"patch_4.zpk")+": patch packs are named patch_<n>.zpk",
+"error: cannot use patch "+quoted(patches/"patch_1.zpk")+": wrong key or damaged pack",
+"warning: patch "+quoted(patches/"patch_2.zpk")+" belongs to another release of the game; it is not used",
+"warning: ignoring "+quoted(patches/"patch_3.zpk")+": it was made as another patch number"};
+CHECK(started.lines==expected);
+// A damaged patch is refused the same way.
+std::string bytes=read_file(patches/"patch_2.zpk");
+bytes[bytes.size()-20]=static_cast<char>(bytes[bytes.size()-20]^0x01);
+fs::remove_all(patches);
+fs::create_directories(patches);
+write_file(patches/"patch_5.zpk",bytes);
+const Started damaged=start_in(folder.dir(),patched_game(folder.dir(),key,"if(read_file(\"a.txt\")!=\"release a\")return 3;"));
+CHECK(damaged.code==0);
+CHECK(damaged.lines==std::vector<std::string>{"error: cannot use patch "+quoted(patches/"patch_5.zpk")+": wrong key or damaged pack"});
+}
+
+TEST_CASE("patch_number reads only patch_<n>.zpk, ASCII case-insensitively, with a decimal n from 1 without leading zeros")
+{
+CHECK(zodiac::pack::patch_number("patch_1.zpk")==1);
+CHECK(zodiac::pack::patch_number("patch_10.zpk")==10);
+// The same on every system, as the VFS finds names.
+CHECK(zodiac::pack::patch_number("patch_1.ZPK")==1);
+CHECK(zodiac::pack::patch_number("PATCH_7.Zpk")==7);
+CHECK(zodiac::pack::patch_number("patch_18446744073709551615.zpk")==UINT64_MAX);
+for(const char* name:{"patch_0.zpk","patch_01.zpk","patch_.zpk","patch_1.zpk.tmp","patch-1.zpk","patch_-1.zpk","patch_+1.zpk","patch_1a.zpk","patch_18446744073709551616.zpk"}){
+INFO(name);
+CHECK_FALSE(zodiac::pack::patch_number(name));
+}
+CHECK(zodiac::pack::patch_file_name(12)=="patch_12.zpk");
 }

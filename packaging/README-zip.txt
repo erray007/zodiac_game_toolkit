@@ -9,9 +9,13 @@ bin            zodiac.exe (the command line tool), zodiacw.exe (the same tool wi
 lib            The libraries zodiac build links your game with.
 modules        The modules your games can use.
 include        The header files for writing your own modules.
-docs           The manual.
+docs           The manual: open docs\index.html in your browser. The same pages are there as Markdown (.md) text files.
 examples       A small example project, examples\hello.
 LICENSE, THIRD_PARTY_LICENSES   The license of Zodiac and of the software it contains.
+
+Memory and Windows versions
+---------------------------
+Zodiac and every game it builds ask Windows for its Segment Heap, a memory allocator that stays fast in large games. Windows 10 version 2004 and later use it. Older Windows ignores the request and uses its classic heap, so games run there exactly as before.
 
 Adding Zodiac to your PATH
 --------------------------
