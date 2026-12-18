@@ -2,6 +2,7 @@
 // The release pack cases lay game.exe out as zodiac build does (filler for the linked image, the pack, its trailer) or put <game>.zpk beside it.
 // The patch cases put patch packs in patches/ beside it and in the data folder's patches/ (pack::mount_patches).
 // start() writes its diagnostics to the console sink, so standard error is redirected to a file while it runs.
+#include "scoped_env.hpp"
 #include <core/diagnostics.hpp>
 #include <core/module_registry.hpp>
 #include <core/pack/crypto.hpp>
@@ -21,7 +22,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -36,6 +36,7 @@
 
 namespace {
 namespace fs=std::filesystem;
+using zodiac_test::ScopedEnv;
 // Runs before doctest starts so a failing module load can never raise a Windows modal dialog.
 const int g_dialogs_disabled=(zodiac::platform::disable_error_dialogs(),0);
 fs::path from_utf8(std::string_view text)
@@ -201,37 +202,6 @@ std::string text;
 for(const std::string& line:lines)text.append(line).push_back('\n');
 return text;
 }
-// Sets an environment variable for the test's duration, restoring the old value.
-class ScopedEnv{
-public:
-ScopedEnv(const char* name,const fs::path& value):name_(name)
-{
-#ifdef _WIN32
-// The wide value: the narrow one is in the ANSI code page, which cannot hold every folder name.
-const std::wstring wide(name_.begin(),name_.end());
-if(const wchar_t* old=_wgetenv(wide.c_str()))old_=fs::path(old);
-_wputenv_s(wide.c_str(),value.c_str());
-#else
-if(const char* old=std::getenv(name))old_=fs::path(old);
-setenv(name,value.c_str(),1);
-#endif
-}
-~ScopedEnv()
-{
-#ifdef _WIN32
-const std::wstring wide(name_.begin(),name_.end());
-_wputenv_s(wide.c_str(),old_?old_->c_str():L"");
-#else
-if(old_)setenv(name_.c_str(),old_->c_str(),1);
-else unsetenv(name_.c_str());
-#endif
-}
-ScopedEnv(const ScopedEnv&)=delete;
-ScopedEnv& operator=(const ScopedEnv&)=delete;
-private:
-std::string name_;
-std::optional<fs::path> old_;
-};
 #ifdef _WIN32
 constexpr const char* data_variable="APPDATA";
 #else

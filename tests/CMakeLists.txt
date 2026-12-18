@@ -117,8 +117,8 @@ zodiac_add_module(vendor_direct SOURCES fixtures/modules/vendor_dep.cpp NO_STATI
 target_link_libraries(zodiac_mod_vendor_direct PRIVATE vendor_lib)
 endif()
 zodiac_add_test(test_project_file SOURCES test_project_file.cpp LIBRARIES zodiac_core)
-zodiac_add_test(test_vfs SOURCES test_vfs.cpp LIBRARIES zodiac_core)
-zodiac_add_test(test_platform_file SOURCES test_platform_file.cpp LIBRARIES zodiac_core)
+zodiac_add_test(test_vfs SOURCES test_vfs.cpp scoped_env.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_platform_file SOURCES test_platform_file.cpp scoped_env.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_text SOURCES test_text.cpp LIBRARIES zodiac_core)
 # NFC vectors are generated from the pinned NormalizationTest.txt by tools/gen_unicode.py and committed.
 zodiac_add_test(test_unicode SOURCES test_unicode.cpp LIBRARIES zodiac_core)
@@ -133,7 +133,7 @@ zodiac_add_test(test_nested_exceptions SOURCES test_nested_exceptions.cpp script
 zodiac_add_test(test_math SOURCES test_math.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_random SOURCES test_random.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_time SOURCES test_time.cpp script_fixture.hpp LIBRARIES zodiac_core)
-zodiac_add_test(test_files SOURCES test_files.cpp script_fixture.hpp sparse_file.cpp sparse_file.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_files SOURCES test_files.cpp scoped_env.hpp script_fixture.hpp sparse_file.cpp sparse_file.hpp LIBRARIES zodiac_core)
 # The RFC 8439 vectors are transcribed by hand from the RFC into tests/fixtures/crypto/rfc8439.txt.
 zodiac_add_test(test_crypto SOURCES test_crypto.cpp LIBRARIES zodiac_core)
 target_compile_definitions(test_crypto PRIVATE "ZODIAC_TEST_CRYPTO_VECTORS=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/crypto/rfc8439.txt\"")
@@ -220,7 +220,7 @@ target_compile_definitions(test_pe_imports PRIVATE "ZODIAC_TEST_VENDOR_DEP=\"$<T
 add_dependencies(test_pe_imports zodiac_mod_vendor_dep)
 endif()
 # Portable: links the release stub's start-up path, not its Windows entry point (a separate archive member, see src/release/CMakeLists.txt).
-zodiac_add_test(test_release_stub SOURCES test_release_stub.cpp LIBRARIES zodiac_release_stub)
+zodiac_add_test(test_release_stub SOURCES test_release_stub.cpp scoped_env.hpp LIBRARIES zodiac_release_stub)
 target_compile_definitions(test_release_stub PRIVATE
 "ZODIAC_TEST_SCRIPT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/scripts\""
 "ZODIAC_TEST_MODULE_DIR=\"${CMAKE_BINARY_DIR}/modules\""

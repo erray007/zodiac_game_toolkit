@@ -50,6 +50,21 @@ PackError system_failure(FileAction action,const std::error_code& error)
 {
 return PackError{action,Failure{vfs::detail::file_error(error),{}}};
 }
+// A new pack's temporary name taken by something no create makes (a folder, a link, a device): `"<temp>"` kCreateBlockedText.
+PackError create_blocked(const std::filesystem::path& temp)
+{
+std::string text(1,'"');
+text.append(one_line(path_to_utf8(temp))).push_back('"');
+text.append(kCreateBlockedText);
+return PackError{FileAction::write,Failure{FileError::access_denied,std::move(text)},false,true};
+}
+// Whether path is there and is no regular file: a link (path itself, never followed), a folder, a device, a FIFO or a socket.
+bool no_file_at(const std::filesystem::path& path)
+{
+if(platform::is_link(path))return true;
+const auto node=platform::stat_path(path);
+return node&&node->kind!=platform::NodeKind::file;
+}
 FileError file_error(const std::error_code& error) noexcept
 {
 return vfs::detail::file_error(error);
@@ -586,15 +601,25 @@ if(opened){
 made.emplace(std::move(*opened));
 break;
 }
-if(platform::error_kind(opened.error())!=platform::ErrorKind::exists)return std::unexpected(system_failure(FileAction::write,opened.error()));
-// A name that is there again round after round belongs to creates running now (a leftover is removed once): in use.
+if(platform::error_kind(opened.error())!=platform::ErrorKind::exists){
+// Windows refuses a create over a folder as access denied (File::open: EISDIR).
+if(no_file_at(temp))return std::unexpected(create_blocked(temp));
+return std::unexpected(system_failure(FileAction::write,opened.error()));
+}
+// A name that is there again round after round belongs to creates running now (a leftover is removed once), or, where deletes
+// are not POSIX-style (FAT), to a removed leftover that a create still holds open (File::remove_name): in use.
 if(round==kCreateRounds)return std::unexpected(in_use_error());
+// A create only ever makes a regular file there. Anything else is in the way and stays as it is, since a create removes only a
+// file whose lock it holds: a link is caught before the open, which would follow it and lock what it leads to, and a folder,
+// device, FIFO or socket by the open's refusal.
+if(platform::is_link(temp))return std::unexpected(create_blocked(temp));
 // A temporary file is there: another program creating the pack right now holds its lock; one no one holds is the leftover of a
 // create that crashed, removed here so it never blocks a create.
 auto leftover=platform::File::open(temp,platform::FileAccess::read);
 if(!leftover){
-// Gone meanwhile (removed by another create, or renamed into place): the next round looks again.
+// Gone meanwhile (removed by another create, renamed into place, or delete pending): the next round looks again.
 if(platform::error_kind(leftover.error())==platform::ErrorKind::not_found)continue;
+if(no_file_at(temp))return std::unexpected(create_blocked(temp));
 return std::unexpected(system_failure(FileAction::write,leftover.error()));
 }
 const auto locked=leftover->lock_exclusive();
@@ -606,8 +631,10 @@ if(const auto removed=leftover->remove_name(temp);!removed)return std::unexpecte
 // Locked before anything is written, so a create racing this one sees it in progress; the lock moves with the rename.
 if(auto locked=lock_file(*made);!locked)return std::unexpected(std::move(locked.error()));
 // Between the create and the lock, another create may have taken this file for a crash's leftover (it was not locked yet) and
-// removed its name, and may have made a temporary file of its own under it since. This one is then no name's file: writing it
-// would be lost, and the name, if any, is the other create's, not ours to rename or remove. That create is in progress: in use.
+// removed its name, and may have made a temporary file of its own under it since. This one is then no name's file (where deletes
+// are not POSIX-style, its name stays until this create closes it, delete pending, and leads to no file: file_at finds nothing):
+// writing it would be lost, and the name, if any, is the other create's, not ours to rename or remove. That create is in progress:
+// in use.
 // Once this check passes, the name leads to this file until this create renames or removes it, since no other create can take
 // the lock to remove it.
 const auto ours=file_at(*made,temp);

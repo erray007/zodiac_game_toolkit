@@ -7,6 +7,8 @@
 //   crash truncation (spec 8.3);
 // - the nonce rule: new ids for a replacement, a re-add and after a recovery, a fresh nonce for every index, and (in a
 //   ZODIAC_TEST_HOOKS tree) no (file key, nonce) pair sealed twice in a stress run;
+// - a create's temporary name: a crash's leftover, a create in progress, something that is no file, and (Windows) a name that
+//   is delete pending;
 // - the script pack object through ScriptFixture's Vfs.
 // The C++ tests use 64 KiB, 1 pass Argon2id or raw keys for speed; the script tests use the defaults, at most three key
 // derivations each.
@@ -43,6 +45,17 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace pack=zodiac::pack;
 namespace crypto=zodiac::crypto;
@@ -1236,6 +1249,129 @@ REQUIRE_FALSE(not_replaced);
 CHECK(not_replaced.error().failure.message==pack::kWrongKeyText);
 CHECK(fs::file_size(empty)==0);
 }
+
+namespace {
+// What a create at path reports when temp ("<path>.create.tmp") holds something that is no file: create_blocked with its own
+// text (never in use), with nothing made at path.
+void check_blocked(const fs::path& path,const fs::path& temp,const crypto::Key& key)
+{
+const auto blocked=pack::PackStorage::open(path,key,true,kFast);
+REQUIRE_FALSE(blocked);
+CHECK(blocked.error().create_blocked);
+CHECK_FALSE(blocked.error().in_use);
+CHECK(blocked.error().failure.message=="\""+zodiac::path_to_utf8(temp)+"\""+pack::kCreateBlockedText);
+CHECK_FALSE(fs::exists(fs::symlink_status(path)));
+}
+}
+
+TEST_CASE("something other than a file at the temporary name fails a create with its own text and is left there")
+{
+TempDir dir;
+const crypto::Key key=test_key(46);
+// A folder, with something in it: kept whole. Once it is gone, the create works.
+const fs::path path=dir.path/"folder.zpk";
+fs::path temp=path;
+temp+=".create.tmp";
+fs::create_directory(temp);
+put_bytes(temp/"kept.txt","kept");
+check_blocked(path,temp,key);
+CHECK(fs::is_directory(temp));
+CHECK(fs::exists(temp/"kept.txt"));
+fs::remove_all(temp);
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+REQUIRE(storage->flush());
+}
+CHECK_FALSE(fs::exists(temp));
+CHECK(read_ok(*reopen(path,key),"a")=="alpha");
+#ifndef _WIN32
+// A link to a file: the link stays, and the file it leads to is neither locked, nor removed, nor changed.
+const fs::path target=dir.path/"target.bin";
+put_bytes(target,"target");
+const fs::path linked=dir.path/"linked.zpk";
+fs::path link=linked;
+link+=".create.tmp";
+fs::create_symlink(target,link);
+check_blocked(linked,link,key);
+CHECK(fs::is_symlink(link));
+CHECK(fs::read_symlink(link)==target);
+auto target_file=zodiac::platform::File::open(target,zodiac::platform::FileAccess::read);
+REQUIRE(target_file);
+CHECK(*target_file->lock_exclusive());
+CHECK(target_file->size()==6);
+// A link that leads nowhere, and one to a folder.
+const fs::path dangling=dir.path/"dangling.zpk";
+fs::path nowhere=dangling;
+nowhere+=".create.tmp";
+fs::create_symlink(dir.path/"missing",nowhere);
+check_blocked(dangling,nowhere,key);
+CHECK(fs::is_symlink(fs::symlink_status(nowhere)));
+const fs::path to_folder=dir.path/"to_folder.zpk";
+fs::path folder_link=to_folder;
+folder_link+=".create.tmp";
+fs::create_directory_symlink(dir.path,folder_link);
+check_blocked(to_folder,folder_link,key);
+CHECK(fs::is_symlink(folder_link));
+// A FIFO, which the probe must neither block on nor remove.
+const fs::path piped=dir.path/"piped.zpk";
+fs::path fifo=piped;
+fifo+=".create.tmp";
+REQUIRE(::mkfifo(fifo.c_str(),0600)==0);
+check_blocked(piped,fifo,key);
+CHECK(fs::is_fifo(fifo));
+#endif
+}
+
+TEST_CASE("the script pack names its own temporary path when something other than a file blocks a create")
+{
+ScriptFixture fixture;
+fs::create_directories(fixture.root()/"saves"/"new.zpk.create.tmp");
+CHECK(text_of(fixture,"pack p; return p.open(\"saves/new.zpk\", \"k\", true)+\",\"+p.error;")=="false,\"saves/new.zpk.create.tmp\""+std::string(pack::kCreateBlockedText));
+CHECK(fs::is_directory(fixture.root()/"saves"/"new.zpk.create.tmp"));
+CHECK_FALSE(fs::exists(fixture.root()/"saves"/"new.zpk"));
+}
+
+#ifdef _WIN32
+TEST_CASE("a create that meets a removed temporary file still held open (delete pending) fails with in_use, then works")
+{
+// Where deletes are not POSIX-style (FAT, the first Windows 10 releases), a removed file keeps its name until its last handle
+// closes. A legacy FileDispositionInfo delete does the same on NTFS, so the case is made here: the losing create of a race holds
+// its file, whose name the winner removed. Win32 reports that name as access denied; the create must say in use instead.
+TempDir dir;
+const crypto::Key key=test_key(47);
+const fs::path path=dir.path/"pending.zpk";
+fs::path temp=path;
+temp+=".create.tmp";
+auto held=zodiac::platform::File::open(temp,zodiac::platform::FileAccess::create_new);
+REQUIRE(held);
+REQUIRE(*held->lock_exclusive());
+{
+const HANDLE marker=CreateFileW(temp.c_str(),DELETE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+REQUIRE(marker!=INVALID_HANDLE_VALUE);
+FILE_DISPOSITION_INFO marked{TRUE};
+const BOOL set=SetFileInformationByHandle(marker,FileDispositionInfo,&marked,sizeof marked);
+CloseHandle(marker);
+REQUIRE(set);
+}
+// The holder's own check, as the losing create makes it: its name leads to no file.
+const auto identity=zodiac::platform::file_identity(temp);
+REQUIRE_FALSE(identity);
+CHECK(zodiac::platform::error_kind(identity.error())==zodiac::platform::ErrorKind::not_found);
+const auto refused=pack::PackStorage::open(path,key,true,kFast);
+REQUIRE_FALSE(refused);
+CHECK(refused.error().in_use);
+CHECK_FALSE(fs::exists(path));
+held->close();
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+REQUIRE(storage->flush());
+}
+CHECK_FALSE(fs::exists(temp));
+CHECK(read_ok(*reopen(path,key),"a")=="alpha");
+}
+#endif
 
 TEST_CASE("a compact's leftover goes once the pack is locked")
 {

@@ -1,6 +1,7 @@
 // The platform file layer under the VFS (platform/file.hpp): replace_file over an existing and an open target, long Windows paths
-// (\\?\), positional reads from several threads on one File, File::remove_name's identity check, and the per-user data folder's
-// fallbacks.
+// (\\?\), positional reads from several threads on one File, File::remove_name's identity check, a Windows name that is delete
+// pending, and the per-user data folder's fallbacks.
+#include "scoped_env.hpp"
 #include <core/path_utf8.hpp>
 #include <core/vfs/folder_source.hpp>
 #include <platform/file.hpp>
@@ -34,6 +35,7 @@ namespace {
 namespace fs=std::filesystem;
 using zodiac::platform::File;
 using zodiac::platform::FileAccess;
+using zodiac_test::ScopedEnv;
 // A fresh folder under the system temp folder, removed (long paths included) on destruction.
 class TempDir{
 public:
@@ -68,37 +70,6 @@ REQUIRE(got>=0);
 text.resize(static_cast<std::size_t>(got));
 return text;
 }
-// Sets (or, with nullopt, removes) an environment variable for the test's duration, restoring the old value.
-class ScopedEnv{
-public:
-ScopedEnv(const char* name,const std::optional<fs::path>& value):name_(name)
-{
-#ifdef _WIN32
-// The wide value: the narrow one is in the ANSI code page, which cannot hold every folder name.
-const std::wstring wide(name_.begin(),name_.end());
-if(const wchar_t* old=_wgetenv(wide.c_str()))old_=fs::path(old);
-#else
-if(const char* old=std::getenv(name))old_=fs::path(old);
-#endif
-set(value);
-}
-~ScopedEnv(){set(old_);}
-ScopedEnv(const ScopedEnv&)=delete;
-ScopedEnv& operator=(const ScopedEnv&)=delete;
-private:
-void set(const std::optional<fs::path>& value)
-{
-#ifdef _WIN32
-const std::wstring wide(name_.begin(),name_.end());
-_wputenv_s(wide.c_str(),value?value->c_str():L"");
-#else
-if(value)setenv(name_.c_str(),value->c_str(),1);
-else unsetenv(name_.c_str());
-#endif
-}
-std::string name_;
-std::optional<fs::path> old_;
-};
 }
 
 TEST_CASE("replace_file replaces an existing target at once")
@@ -175,6 +146,52 @@ REQUIRE(own);
 CHECK(*own);
 CHECK_FALSE(fs::exists(name));
 }
+
+#ifdef _WIN32
+TEST_CASE("a name whose file is deleted but still open is taken to a create and no file to an open, unlike a real refusal")
+{
+// A legacy delete (FileDispositionInfo, what FAT and the first Windows 10 releases are left with) keeps the name, delete pending,
+// until the file's last handle closes. Win32 reports every open of it as access denied.
+using zodiac::platform::ErrorKind;
+using zodiac::platform::error_kind;
+const TempDir temp;
+const fs::path name=temp.dir()/"pending.bin";
+auto held=File::open(name,FileAccess::create_new);
+REQUIRE(held);
+{
+const HANDLE marker=CreateFileW(name.c_str(),DELETE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+REQUIRE(marker!=INVALID_HANDLE_VALUE);
+FILE_DISPOSITION_INFO marked{TRUE};
+const BOOL set=SetFileInformationByHandle(marker,FileDispositionInfo,&marked,sizeof marked);
+CloseHandle(marker);
+REQUIRE(set);
+}
+const auto created=File::open(name,FileAccess::create_new);
+REQUIRE_FALSE(created);
+CHECK(error_kind(created.error())==ErrorKind::exists);
+const auto read=File::open(name,FileAccess::read);
+REQUIRE_FALSE(read);
+CHECK(error_kind(read.error())==ErrorKind::not_found);
+const auto identity=zodiac::platform::file_identity(name);
+REQUIRE_FALSE(identity);
+CHECK(error_kind(identity.error())==ErrorKind::not_found);
+const auto removed=held->remove_name(name);
+REQUIRE(removed);
+CHECK_FALSE(*removed);
+// Once the last handle closes, the name is free.
+held->close();
+CHECK_FALSE(fs::exists(name));
+REQUIRE(File::open(name,FileAccess::create_new));
+// A real refusal stays access denied: a read-only file opened for writing.
+const fs::path locked=temp.dir()/"read only.bin";
+write_disk(locked,"x");
+REQUIRE(SetFileAttributesW(locked.c_str(),FILE_ATTRIBUTE_READONLY));
+const auto refused=File::open(locked,FileAccess::read_write);
+SetFileAttributesW(locked.c_str(),FILE_ATTRIBUTE_NORMAL);
+REQUIRE_FALSE(refused);
+CHECK(error_kind(refused.error())==ErrorKind::access_denied);
+}
+#endif
 
 TEST_CASE("create_secret makes a new file only its owner, SYSTEM and Administrators can open")
 {

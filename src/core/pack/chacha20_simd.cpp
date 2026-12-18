@@ -1,7 +1,8 @@
 // The vectorized ChaCha20 of crypto.hpp's detail namespace (x86-64, ZODIAC_CRYPTO_SIMD): chacha20_sse2 runs 4 blocks at a time in
 // SSE2 (every x86-64 CPU has it), chacha20_avx2 8 blocks at a time in AVX2 (compiled for AVX2 by target attribute, run only on
-// CPUs that have it, as platform::cpu_runs_avx2 tells crypto.cpp's dispatch once). Both give exactly Monocypher's crypto_chacha20_ietf output, including its
-// 64-bit counter that runs on into the first nonce word (test_crypto compares them on the RFC 8439 vectors and on random buffers).
+// CPUs that have it, as platform::cpu_runs_avx2 tells crypto.cpp's dispatch once). Both give exactly Monocypher's
+// crypto_chacha20_ietf output, including its 64-bit counter that runs on into the first nonce word (test_crypto compares them on
+// the RFC 8439 vectors and on random buffers).
 // Layout: one vector per state word, lane j holding block j's word ("vertical"), so a quarter round is 12 lane-wise operations
 // and the rows never need shuffling; after the rounds a 4 x 4 transpose of 32-bit lanes (within each 128-bit half in AVX2, then
 // one cross-half permute) turns the words back into consecutive block bytes, XORed with the input as they are stored.

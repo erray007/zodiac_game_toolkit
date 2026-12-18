@@ -162,6 +162,7 @@ Opens the pack file at a VFS path with a password. An open pack is closed first.
   - `unsupported pack (newer format)` for a pack made by a newer Zodiac;
   - `"<path>" is inside a pack; a pack file must be a plain file`;
   - `"<path>" is in use by another program`;
+  - `"<path>.create.tmp" is not a file, so the pack cannot be created; remove it` when `create` makes a new pack and a folder or a link sits at the name a new pack is written under first;
   - `cannot read "<path>": <reason>` or `cannot write "<path>": <reason>` for a failure of the system.
 
 ```angelscript

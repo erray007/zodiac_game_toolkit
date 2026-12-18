@@ -82,6 +82,20 @@ std::error_code last_error() noexcept
 {
 return errno_code(errno_of(GetLastError()));
 }
+// RtlGetLastNtStatus, from ntdll (loaded in every process): the NTSTATUS behind the thread's last Win32 error. Looked up once at
+// start-up, so no import library is linked; null (never expected) leaves every error as Win32 reports it.
+using LastNtStatus=LONG(WINAPI*)();
+const LastNtStatus last_nt_status=reinterpret_cast<LastNtStatus>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"RtlGetLastNtStatus")));
+constexpr LONG status_delete_pending=static_cast<LONG>(0xC0000056);
+// GetLastError for a CreateFileW that just failed: ERROR_DELETE_PENDING when the name leads to a file that is deleted but still
+// open somewhere (a delete without POSIX semantics: FAT, or a Windows 10 too old for them, keeps the name until the last handle
+// closes). Win32 reports that as access denied, like a real refusal; only the NTSTATUS tells the two apart.
+DWORD open_error() noexcept
+{
+const DWORD error=GetLastError();
+if(error==ERROR_ACCESS_DENIED&&last_nt_status&&last_nt_status()==status_delete_pending)return ERROR_DELETE_PENDING;
+return error;
+}
 // The identity of an open handle: FileIdInfo's volume serial number and 128-bit id, or, where the file system has none (FAT and
 // some network file systems refuse FileIdInfo), GetFileInformationByHandle's serial number and 64-bit index.
 std::expected<FileIdentity,std::error_code> identity_of(HANDLE handle) noexcept
@@ -203,13 +217,14 @@ attributes.lpSecurityDescriptor=descriptor;
 attributes.bInheritHandle=FALSE;
 }
 const HANDLE handle=CreateFileW(name.c_str(),desired,share_all,descriptor?&attributes:nullptr,disposition,FILE_ATTRIBUTE_NORMAL,nullptr);
-if(descriptor){
-const DWORD saved=GetLastError();
-LocalFree(descriptor);
-SetLastError(saved);
-}
+// Read before anything else can change the thread's last error or NTSTATUS.
+const DWORD error=handle==INVALID_HANDLE_VALUE?open_error():ERROR_SUCCESS;
+if(descriptor)LocalFree(descriptor);
 if(handle!=INVALID_HANDLE_VALUE)return File(reinterpret_cast<std::intptr_t>(handle));
-const DWORD error=GetLastError();
+// A name whose file is being deleted is still taken, but leads to no file that can be opened: the creates of a new file
+// (CREATE_NEW) find it taken (EEXIST), an open of an existing file finds nothing (ENOENT), and the creates that may reuse a file
+// stay refused (EACCES), as Windows reports.
+if(error==ERROR_DELETE_PENDING)return std::unexpected(errno_code(disposition==CREATE_NEW?EEXIST:disposition==OPEN_EXISTING?ENOENT:EACCES));
 // A folder cannot be opened without FILE_FLAG_BACKUP_SEMANTICS, which reports it as access denied.
 if(error==ERROR_ACCESS_DENIED){
 const DWORD attributes=GetFileAttributesW(name.c_str());
@@ -527,7 +542,8 @@ std::expected<FileIdentity,std::error_code> file_identity(const fs::path& path)
 const NativePath name(path);
 // No access rights: reading the id needs none, and a folder opens with FILE_FLAG_BACKUP_SEMANTICS.
 const HANDLE handle=CreateFileW(name.c_str(),0,share_all,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
-if(handle==INVALID_HANDLE_VALUE)return std::unexpected(last_error());
+// A name whose file is being deleted leads to no file (ERROR_DELETE_PENDING: ENOENT).
+if(handle==INVALID_HANDLE_VALUE)return std::unexpected(errno_code(errno_of(open_error())));
 const auto identity=identity_of(handle);
 CloseHandle(handle);
 return identity;
@@ -586,7 +602,8 @@ fail_reset.store(false,std::memory_order_relaxed);
 }
 
 namespace {
-// FILE_DISPOSITION_INFO_EX and its flags as Windows 10 (1709 and later) defines them, whatever the headers' target version.
+// FILE_DISPOSITION_INFO_EX and its flags as Windows 10 defines them (the read-only flag since 1809), whatever the headers' target
+// version.
 struct DispositionInfoEx{
 DWORD flags;
 };
@@ -602,7 +619,8 @@ const NativePath name(path);
 // The name itself (a link is not followed; a folder opens too, and then differs by identity), with the right to delete it.
 const OwnedHandle named{CreateFileW(name.c_str(),DELETE|FILE_READ_ATTRIBUTES|SYNCHRONIZE,share_all,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr)};
 if(named.handle==INVALID_HANDLE_VALUE){
-const std::error_code error=last_error();
+// A name whose file is being deleted already (ERROR_DELETE_PENDING: ENOENT) names no file.
+const std::error_code error=errno_code(errno_of(open_error()));
 if(error.value()==ENOENT||error.value()==ENOTDIR)return false;
 return std::unexpected(error);
 }
@@ -613,7 +631,14 @@ if(!there)return std::unexpected(there.error());
 if(*there!=*held)return false;
 DispositionInfoEx posix{disposition_delete|disposition_posix_semantics|disposition_ignore_readonly};
 if(SetFileInformationByHandle(named.handle,file_disposition_info_ex,&posix,sizeof posix))return true;
-// File systems and Windows versions without POSIX deletes (FAT, before 1709).
+// Windows 10 before 1809 lacks the read-only flag and refuses the request for it (invalid parameter): POSIX semantics alone,
+// where they exist.
+if(GetLastError()==ERROR_INVALID_PARAMETER){
+posix.flags=disposition_delete|disposition_posix_semantics;
+if(SetFileInformationByHandle(named.handle,file_disposition_info_ex,&posix,sizeof posix))return true;
+}
+// File systems and Windows versions without POSIX deletes (FAT, the first Windows 10 releases): the name then stays, delete
+// pending, until the file's last handle closes; until then a create finds it taken and an open finds no file (File::open).
 FILE_DISPOSITION_INFO marked{TRUE};
 if(SetFileInformationByHandle(named.handle,FileDispositionInfo,&marked,sizeof marked))return true;
 return std::unexpected(last_error());

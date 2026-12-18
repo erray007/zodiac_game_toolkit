@@ -6,7 +6,8 @@
 //   a writer, a rename or a delete (POSIX never blocks those). Long Windows paths (248 characters and more) get the \\?\ prefix.
 // - Errors: open, stat_path, list_directory and the folder functions report std::error_code values of std::generic_category (errno
 //   numbers; Windows maps its own codes to them), and read_at returns the negated errno number. error_kind() classifies any code,
-//   std::filesystem's system_category ones included.
+//   std::filesystem's system_category ones included. A Windows name whose file is deleted but still open somewhere (delete pending,
+//   which Win32 reports as access denied) is EEXIST to a create of a new file and ENOENT to an open or file_identity.
 // - stat_path follows links (on Windows a reparse point is opened to read its target). Times are nanoseconds since
 //   1970-01-01T00:00:00 UTC, clamped to the int64 range.
 // - replace_file: moves from over to, replacing it at once; readers of the old file keep reading it (POSIX rename semantics,
@@ -92,7 +93,8 @@ void unlock() noexcept;
 // something else, which is left as it is; the system's error otherwise. path itself is compared, never a link's target. Windows
 // opens path with DELETE access, compares that handle's identity with this one's and deletes through that very handle
 // (FileDispositionInfoEx with POSIX semantics, so the name goes at once; FileDispositionInfo where the file system lacks those,
-// and the name then goes when the file's last handle closes), so the name compared is the name removed. POSIX compares lstat(path)
+// and the name then goes when the file's last handle closes: meanwhile open with create_new finds it taken, EEXIST, an open of
+// an existing file and file_identity find nothing, ENOENT), so the name compared is the name removed. POSIX compares lstat(path)
 // with fstat, then unlinks path: nothing can give path to another file in between only while whoever removes or renames path does
 // so holding the lock of the file it names, and the caller holds this one's (pack_storage.cpp's create keeps to that).
 std::expected<bool,std::error_code> remove_name(const std::filesystem::path& path);

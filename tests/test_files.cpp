@@ -2,6 +2,7 @@
 // against ScriptFixture's Vfs: every mode, text and binary reads (line ends, the BOM, a line end cut by a count), read_line, the
 // misuse and failure texts, the helpers and last_file_error, copies and moves across "/" and "data:/", file_modified against
 // date_time::now(), reads at the 64 KiB buffer's edges, and a sparse file of more than 4 GiB read at its end (Review Focus 3).
+#include "scoped_env.hpp"
 #include "script_fixture.hpp"
 #include "sparse_file.hpp"
 #include <core/path_utf8.hpp>
@@ -44,6 +45,7 @@
 #include <unistd.h>
 #endif
 
+using zodiac_test::ScopedEnv;
 using zodiac_test::ScriptFixture;
 
 namespace {
@@ -111,37 +113,6 @@ fs::remove_all(path,ignored);
 }
 TempFolder(const TempFolder&)=delete;
 TempFolder& operator=(const TempFolder&)=delete;
-};
-// Sets (or, with nullopt, removes) an environment variable for its scope, restoring the old value.
-class ScopedVariable{
-public:
-ScopedVariable(const char* name,const std::optional<fs::path>& value):name_(name)
-{
-#ifdef _WIN32
-// The wide value: the narrow one is in the ANSI code page, which cannot hold every folder name.
-const std::wstring wide(name_.begin(),name_.end());
-if(const wchar_t* old=_wgetenv(wide.c_str()))old_=fs::path(old);
-#else
-if(const char* old=std::getenv(name))old_=fs::path(old);
-#endif
-set(value);
-}
-~ScopedVariable(){set(old_);}
-ScopedVariable(const ScopedVariable&)=delete;
-ScopedVariable& operator=(const ScopedVariable&)=delete;
-private:
-void set(const std::optional<fs::path>& value)
-{
-#ifdef _WIN32
-const std::wstring wide(name_.begin(),name_.end());
-_wputenv_s(wide.c_str(),value?value->c_str():L"");
-#else
-if(value)setenv(name_.c_str(),value->c_str(),1);
-else unsetenv(name_.c_str());
-#endif
-}
-std::string name_;
-std::optional<fs::path> old_;
 };
 // size bytes that differ at every offset of a 64 KiB block and from block to block.
 std::string pattern(std::size_t size)
@@ -455,9 +426,9 @@ TEST_CASE("app_data_folder is the per-user data folder as a host path ending in 
 // engine exists and restored after it is gone, so setenv never runs while a thread of it could read the environment.
 const TempFolder data;
 #ifdef _WIN32
-const ScopedVariable folder_variable("APPDATA",data.path);
+const ScopedEnv folder_variable("APPDATA",data.path);
 #else
-const ScopedVariable folder_variable("XDG_DATA_HOME",data.path);
+const ScopedEnv folder_variable("XDG_DATA_HOME",data.path);
 #endif
 {
 ScriptFixture fixture;
@@ -481,8 +452,8 @@ CHECK_FALSE(fs::exists(probe));
 #ifndef _WIN32
 // No folder at all (neither variable usable): "" and the reason.
 {
-const ScopedVariable no_data("XDG_DATA_HOME",std::nullopt);
-const ScopedVariable no_home("HOME",std::nullopt);
+const ScopedEnv no_data("XDG_DATA_HOME",std::nullopt);
+const ScopedEnv no_home("HOME",std::nullopt);
 ScriptFixture fixture;
 CHECK(text_of(fixture,"return \"[\"+app_data_folder()+\"]\"+last_file_error();")=="[]no per-user application data folder was found");
 }

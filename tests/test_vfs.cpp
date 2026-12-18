@@ -1,5 +1,6 @@
 // The virtual file system: path rules (Review Focus 2), case-insensitive folders (Review Focus 1), the mount table under concurrent
 // lookups, host paths and the start-up mounts. Every test mounts temporary folders explicitly; nothing outside them is written.
+#include "scoped_env.hpp"
 #include <core/path_utf8.hpp>
 #include <core/project_file.hpp>
 #include <core/text.hpp>
@@ -13,7 +14,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -28,9 +28,7 @@
 #include <tuple>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <stdlib.h>
-#else
+#ifndef _WIN32
 #include <sys/stat.h>
 #endif
 
@@ -43,6 +41,7 @@ using zodiac::vfs::FolderSource;
 using zodiac::vfs::ListKind;
 using zodiac::vfs::Vfs;
 using zodiac::vfs::WriteMode;
+using zodiac_test::ScopedEnv;
 // A fresh folder with a non-ASCII name under the system temp folder, removed on destruction.
 class TempDir{
 public:
@@ -111,37 +110,6 @@ return parsed.error();
 struct LogLines{
 std::vector<std::string> lines;
 void attach(Vfs& vfs){vfs.set_log([this](zodiac_log_level,std::string_view line){lines.emplace_back(line);});}
-};
-// Sets an environment variable for the test's duration, restoring the old value.
-class ScopedEnv{
-public:
-ScopedEnv(const char* name,const fs::path& value):name_(name)
-{
-#ifdef _WIN32
-// The wide value: the narrow one is in the ANSI code page, which cannot hold every folder name.
-const std::wstring wide(name_.begin(),name_.end());
-if(const wchar_t* old=_wgetenv(wide.c_str()))old_=fs::path(old);
-_wputenv_s(wide.c_str(),value.c_str());
-#else
-if(const char* old=std::getenv(name))old_=fs::path(old);
-setenv(name,value.c_str(),1);
-#endif
-}
-~ScopedEnv()
-{
-#ifdef _WIN32
-const std::wstring wide(name_.begin(),name_.end());
-_wputenv_s(wide.c_str(),old_?old_->c_str():L"");
-#else
-if(old_)setenv(name_.c_str(),old_->c_str(),1);
-else unsetenv(name_.c_str());
-#endif
-}
-ScopedEnv(const ScopedEnv&)=delete;
-ScopedEnv& operator=(const ScopedEnv&)=delete;
-private:
-std::string name_;
-std::optional<fs::path> old_;
 };
 #ifdef _WIN32
 constexpr const char* data_variable="APPDATA";

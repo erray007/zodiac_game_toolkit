@@ -149,6 +149,11 @@ auto storage=pack::PackStorage::open((*found)->path,pack::KeySource(std::in_plac
 if(missing)vfs_->forget(path);
 if(!storage){
 if(storage.error().in_use)return fail(quoted(path).append(pack::kInUseText));
+if(storage.error().create_blocked){
+std::string temp(path);
+temp.append(".create.tmp");
+return fail(quoted(std::string_view(temp)).append(pack::kCreateBlockedText));
+}
 return fail(vfs::failure_text(storage.error().action,path,storage.error().failure));
 }
 storage_=std::move(*storage);

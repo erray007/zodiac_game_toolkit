@@ -16,7 +16,12 @@
 //   Creates racing each other remove or rename the temporary name only while holding the lock of the file it names and having
 //   checked that it names that file, and a create goes on only once its own file is locked and still named: so (where the file
 //   system can lock) the pack's name only ever goes to a whole pack, and a create never succeeds with a file no name leads to; a
-//   create that loses such a race fails with in_use. An identity that cannot be read fails the open with the system's error.
+//   create that loses such a race fails with in_use. That holds where deletes are not POSIX-style too (FAT, the first Windows 10
+//   releases): a removed temporary file keeps its name, delete pending, while the losing create holds it open, and that name
+//   leads to no file for the loser (in_use) while a create meeting it finds it taken round after round (in_use as well, though
+//   it would have won once the loser let go). An identity that cannot be read fails the open with the system's error. Anything at
+//   the temporary name that is no regular file (a link, a folder, a device) is never removed, since no create made it: the open
+//   fails with PackError::create_blocked (text `"<host path>.create.tmp"` kCreateBlockedText; the script names its own path).
 // - An existing pack is opened for reading and writing, or for reading only when the system refuses writing (access denied, or
 //   a read-only file system: read_only() is then true). With window the pack lies at window->offset for window->size bytes of
 //   the file (a pack inside an executable): it is read only, every offset in it is relative to window->offset, and nothing
@@ -174,6 +179,8 @@ inline constexpr char kWrongKeyText[]="wrong key or damaged pack";
 inline constexpr char kNewerFormatText[]="unsupported pack (newer format)";
 // After `"<path>"`.
 inline constexpr char kInUseText[]=" is in use by another program";
+// After `"<path>.create.tmp"`: something that is no regular file there blocks creating the pack at <path>.
+inline constexpr char kCreateBlockedText[]=" is not a file, so the pack cannot be created; remove it";
 struct PackOptions{
 std::uint32_t kdf_kib=crypto::kDefaultKdfKib;
 std::uint32_t kdf_passes=crypto::kDefaultKdfPasses;
@@ -193,6 +200,8 @@ vfs::FileAction action=vfs::FileAction::read;
 vfs::Failure failure;
 // Another program holds the pack open for writing (failure.message names the host path).
 bool in_use=false;
+// A create found something that is no regular file at "<host path>.create.tmp" (failure.message names it); it is left there.
+bool create_blocked=false;
 };
 class PackStorage{
 public:
