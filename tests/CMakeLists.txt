@@ -173,6 +173,7 @@ target_compile_definitions(test_script_runtime PRIVATE
 "ZODIAC_TEST_FIXTURE_DIR=\"${ZODIAC_TEST_MODULE_DIR}\""
 )
 add_dependencies(test_script_runtime zodiac_mod_example zodiac_mod_ref_object)
+zodiac_add_test(test_loop SOURCES test_loop.cpp script_fixture.hpp LIBRARIES zodiac_core)
 # The script API reference (docs/api) against the runtime as shipped: the core and every module the kit ships (modules/CMakeLists.txt,
 # zodiac_ship_module), joined with commas since a list's semicolons would split the definition.
 get_property(zodiac_api_docs_modules GLOBAL PROPERTY ZODIAC_SHIPPED_MODULES)
