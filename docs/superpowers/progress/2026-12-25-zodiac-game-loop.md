@@ -41,5 +41,7 @@ Second review, of 58add42..2835abf: the eight findings are fixed at their cause,
 
 Second fix round for all four, not yet reviewed: 959ba00 (fixes and tests), dbffb54 (docs). When the engine gives a failed initializer's reason no place, the line now names the variable's own file and line. A message that does not fit in memory, or of 2 GiB and more, is cut short instead of crashing. The implementer reports 44 of 44 on the Linux preset and clean AddressSanitizer runs. Seen by reading and left as it is: the same kind of error inside `main()` names the main script first, and the call stack below it gives the real place.
 
-1. Wait for CI 51779673866 on dbffb54, then have 7a806eb..dbffb54 reviewed.
+CI 51779673866 on dbffb54 is green on every job. A 5 ms wait, median of 200: 5.061 ms on Windows (at most 5.622) and 5.065 ms on Linux (at most 5.087). Hello is 3 663 872 bytes, 6 656 more than main. The Windows gate passes on an EPYC 9V74, geometric mean 1.0004 against main. The Linux benchmark drew a Xeon 8573C and passed all 47 operations, the two string constructions included. The Windows gate has not drawn that Xeon in this branch.
+
+1. The review of 7a806eb..dbffb54 is running.
 2. Ask the owner before starting Task 2.
