@@ -129,7 +129,7 @@ Errors (exit code 2 unless noted):
 - `error: cannot use "<root>" as the working directory: <reason>`
 - A module error, such as `module "<name>" not found in: <folders>` or `module "<name>" failed to register: <reason>`.
 - Compile errors, exit code 1: `<script>:<line>:<column>: error: <message>`, and warnings the same way. `<script>: error: no main() function`, or `<script>:<line>:<column>: error: main() must be declared as "void main()" or "int main()"`.
-- An exception nobody caught, exit code 1: see [Exceptions](exceptions.md#about-exceptions).
+- An exception nobody caught in `main()`, exit code 1: see [Exceptions](exceptions.md#about-exceptions). In a [coroutine](loop.md#when-a-coroutine-crashes) it is reported too, but the game goes on and keeps its exit code.
 
 ```text
 zodiac run mygame

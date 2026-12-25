@@ -423,6 +423,7 @@ jobs:
       # - Task 16, the script callbacks: test_nested_exceptions (every nested-call path; a frame cleaned up twice before
       #   cmake/patches/angelscript-nested-exception.patch, a context the pool leaks), and test_array and test_dictionary, whose
       #   callbacks run nested.
+      # - test_loop, whose coroutines are started, cancelled and cleaned up from callbacks and destructors, also at random.
       # - The packs, the VFS and elevation, the branch's most concurrent code: test_pack, test_pack_mount, test_vfs, test_files and
       #   test_elevation. The tree has the test hooks (ZODIAC_TEST_HOOKS), so their hook-only cases run under the sanitizer too: the
       #   pack's forced open-while-closing and reader-snapshot cases, the seal log, the one-moment lookups and the scan hook.
@@ -436,8 +437,8 @@ jobs:
           deps="$PWD/.deps/linux-debug"
           lld=$(command -v ld.lld-18)
           .tools/cmake/bin/cmake --preset linux-debug -B build/asan -DZODIAC_TEST_HOOKS=ON "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
-          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload
-          for test in test_nested_exceptions test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload; do
+          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_loop test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload
+          for test in test_nested_exceptions test_loop test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload; do
             echo "== $test"
             build/asan/tests/$test | tee "asan-$test.txt"
             [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::$test failed under AddressSanitizer"; exit 1; }

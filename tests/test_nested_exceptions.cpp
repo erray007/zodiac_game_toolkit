@@ -8,7 +8,8 @@
 // dictionary.clone's phase two, opAssign run by array assignment, a constructor run by array resize, a destructor that throws,
 // and dictionary sort. AngelScript's CallScriptObjectMethod (script constructors of value type templates) is not reachable from
 // Zodiac's types. Also: an abort and a suspend in a callback run on a pooled context (the caller's context belongs to another
-// engine) reach the caller, and the context pool reuses its contexts.
+// engine) reach the caller, an abort outlasts the nested calls that follow it (cmake/patches/angelscript-pending-abort.patch), and
+// the context pool reuses its contexts.
 #include "script_fixture.hpp"
 #include <core/types/array.hpp>
 #include <core/types/dictionary.hpp>

@@ -1,6 +1,6 @@
 # The game loop
 
-Waiting without freezing the game, with `wait` and `yield`. Part of the [Zodiac reference](index.md).
+Waiting without freezing the game, with `wait` and `yield`, and side jobs that run next to `main()`, with `coroutine`. Part of the [Zodiac reference](index.md).
 
 ## Contents
 
@@ -8,6 +8,13 @@ Waiting without freezing the game, with `wait` and `yield`. Part of the [Zodiac 
 - [Waiting](#waiting)
   - [wait](#wait)
   - [yield](#yield)
+- [Coroutines](#coroutines)
+  - [class coroutine](#class-coroutine)
+  - [coroutine constructors](#coroutine-constructors)
+  - [coroutine.running](#coroutinerunning)
+  - [coroutine.error](#coroutineerror)
+  - [coroutine.cancel](#coroutinecancel)
+  - [When a coroutine crashes](#when-a-coroutine-crashes)
 - [Where waiting is impossible](#where-waiting-is-impossible)
 
 ## About the game loop
@@ -30,7 +37,7 @@ break;
 }
 ```
 
-While your script waits, Zodiac runs the rest of the game: it sleeps until something is due, so the wait uses almost no processor time, and it goes on with your script at the line after the `wait` when the time has come.
+While `main()` waits, Zodiac runs the rest of the game, such as your [coroutines](#coroutines). When nothing is due it sleeps, so waiting uses almost no processor time, and it goes on with your script at the line after the `wait` when the time has come.
 
 Loops can be nested. A menu can have a `while(true)` loop of its own, with its own `wait(5)`, in a function the game's loop calls; when the menu returns, the game's loop goes on.
 
@@ -96,6 +103,219 @@ yield();
 }
 }
 ```
+
+[Back to contents](#contents)
+
+## Coroutines
+
+A coroutine is a side job: a function that runs next to `main()` and waits on its own. A door that opens after three seconds, footsteps that come nearer or an enemy that thinks twice a second can each be one, and the loop in `main()` stays as it is:
+
+```angelscript
+bool door_open = false;
+void open_door()
+{
+wait(30);
+door_open = true;
+}
+void open_door_named(dictionary@ args)
+{
+wait(10);
+args.set("opened", "the " + string(args["name"]) + " door");
+}
+void main()
+{
+coroutine c(open_door);
+dictionary args = {{"name", "cellar"}};
+coroutine d(open_door_named, args);
+while(c.running || d.running)
+{
+wait(5);
+}
+bool open = door_open; // true
+string opened = string(args["opened"]); // "the cellar door"
+}
+```
+
+- Only one of them runs at any moment. Another one gets its turn only when the running one calls [wait](#wait) or [yield](#yield), or ends. Between two waits nothing changes behind your back, so coroutines can share global variables and objects freely.
+- For the same reason, a coroutine that works for a long time without waiting stops everything else, `main()` too.
+- A turn begins with `main()`, when its wait is over, and goes on with the coroutines whose waits are over, in the order you started them.
+- When `main()` ends, the game ends: every coroutine still running is cancelled, in the order they were started, as [cancel](#coroutinecancel) does it. A job that must be finished first needs a loop like the one above.
+- Starting many short coroutines is fine. One that has ended keeps nothing but its [error](#coroutineerror) text.
+
+[Back to contents](#contents)
+
+### class coroutine
+
+```declaration
+class coroutine
+funcdef void coroutine_function()
+funcdef void coroutine_args_function(dictionary@ args)
+```
+
+One side job. Pass it on and store it as a handle, `coroutine@`; two handles to one coroutine mean the same job. `coroutine_function` and `coroutine_args_function` are the two kinds of function it can run.
+
+- You need no handle to keep a job going: letting go of the last one does not stop it. `coroutine(play_intro);` alone on a line starts a job and forgets it.
+- To keep one in a global variable, declare only the handle there and start the job in `main()`, because no coroutine can start before the game does.
+
+```angelscript
+coroutine@ music;
+int beats = 0;
+void play()
+{
+while(true)
+{
+beats++;
+wait(10);
+}
+}
+void main()
+{
+@music = coroutine(play);
+wait(35);
+music.cancel();
+bool played = beats > 0; // true
+}
+```
+
+[Back to contents](#contents)
+
+### coroutine constructors
+
+```declaration
+coroutine@ coroutine(coroutine_function@ func)
+coroutine@ coroutine(coroutine_args_function@ func, dictionary@ args)
+```
+
+Starts a function as a coroutine. The function does not run inside this call. Its first turn is the next turn of the loop, so the lines after the call run first, up to the next `wait`. (After a `yield` too: `main()` comes first in every turn.)
+
+- Parameters: `func`, a function without parameters and without a result, or one that takes a dictionary; `args`, the dictionary it gets. It is the same dictionary, not a copy: what the coroutine changes in it, you see too. It may be `null`.
+- To run a method of an object, write `coroutine_function(object.method)`, or `coroutine_args_function(object.method)` for one that takes a dictionary. The job keeps the object alive while it runs.
+- Errors: `the function of the coroutine is null`; `coroutine() cannot be used before main() starts` in the first value of a global variable; `coroutine() cannot be used after main() has ended` in the destructor of an object that goes when the game ends.
+
+```angelscript
+class Door
+{
+string state = "closed";
+void open()
+{
+state = "opening";
+wait(10);
+state = "open";
+}
+}
+void main()
+{
+Door door;
+coroutine c(coroutine_function(door.open));
+string first = door.state; // "closed"
+wait(1);
+string second = door.state; // "opening"
+wait(100);
+string third = door.state; // "open"
+}
+```
+
+[Back to contents](#contents)
+
+### coroutine.running
+
+```declaration
+bool coroutine::get_running() const
+```
+
+The property `running`: `true` from the start until the coroutine has ended, also before its first turn. Read it as `c.running`. It has ended when its function has returned, when an exception nobody caught stopped it, or when it was cancelled.
+
+```angelscript
+void job()
+{
+wait(10);
+}
+void main()
+{
+coroutine c(job);
+bool at_first = c.running; // true
+wait(100);
+bool later = c.running; // false
+}
+```
+
+[Back to contents](#contents)
+
+### coroutine.error
+
+```declaration
+string coroutine::get_error() const
+```
+
+The property `error`: the text of the exception that ended the coroutine. It is empty while the coroutine runs, and when it returned or was cancelled. An exception with an empty text gives `unknown exception`, so an ended coroutine whose `error` is empty did not crash.
+
+```angelscript
+void load_map()
+{
+wait(5);
+throw("the map is damaged");
+}
+void main()
+{
+coroutine c(load_map);
+while(c.running)
+{
+wait(5);
+}
+string reason = c.error; // "the map is damaged"
+}
+```
+
+[Back to contents](#contents)
+
+### coroutine.cancel
+
+```declaration
+void coroutine::cancel()
+```
+
+Stops the coroutine where it waits. It never runs again, and its local variables and objects go as when a function ends, before `cancel` returns.
+
+- Cancelling a coroutine that has already ended does nothing. One that has not had its first turn yet never runs at all.
+- A coroutine may cancel itself, through a handle to itself. It stops at that call, and `try` cannot catch it. When a destructor makes the call, the coroutine stops once the cleaning up it belongs to is done.
+- The destructors of its objects run during the call. They may start and cancel other coroutines, but they cannot wait; see [Where waiting is impossible](#where-waiting-is-impossible).
+
+```angelscript
+int steps = 0;
+void walk()
+{
+while(true)
+{
+steps++;
+wait(10);
+}
+}
+void main()
+{
+coroutine c(walk);
+wait(35);
+c.cancel();
+int before = steps;
+wait(50);
+bool stopped = steps == before; // true
+bool running = c.running; // false
+}
+```
+
+[Back to contents](#contents)
+
+### When a coroutine crashes
+
+An exception nobody catches ends only the coroutine it happens in. `main()` and the other coroutines go on. The error is reported at that moment, with its file, its line and the functions that led there, whether or not your script ever looks at [error](#coroutineerror). So a job you started and forgot cannot fail without a trace. Reading the first line of an empty file might give:
+
+```text
+main.zs:5: runtime error: index out of range
+  at load_map (main.zs:5)
+```
+
+[zodiac run](command-line.md#zodiac-run) counts it as an error of the run and shows it again when the game has ended. The exit code is still the one of `main()`.
+
+An exception nobody catches in `main()` ends the game; see [About exceptions](exceptions.md#about-exceptions).
 
 [Back to contents](#contents)
 
