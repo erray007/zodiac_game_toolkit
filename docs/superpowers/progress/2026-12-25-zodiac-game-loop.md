@@ -18,5 +18,15 @@ Read this file first when you resume. Write down after every step worth keeping:
 
 CI 51762983532 on 422785b is green on every job (the release job is skipped on branches). Hello is 3 662 848 bytes, 5 632 more than main. All 47 benchmark operations are within their limits, with a geometric mean of 0.9983 against main, on an EPYC 7763. The sleeper's median is not in the CI logs, because ctest hides the output of a passing test, so the Windows figure Task 1 asks for is still missing.
 
-1. The review of 15a728b..422785b is running. Fix every finding, get the sleeper's median printed on CI, and review the fixes.
+First review of 15a728b..422785b: not ready, no critical finding. To fix:
+
+- Important: the sleeper's median is not printed on CI, on either system. A direct CI step must print it and fail when the line is missing.
+- Minor 1: an exception text of about 1000 characters or more in a global initializer crashes the process on Linux. It is older than this branch: `asCString::Format` reuses a consumed `va_list`. Needs an engine patch with `va_copy` and a test.
+- Minor 2: with stripped bytecode, a failed initializer's reason has no script name and no "(line unknown)".
+- Minor 3: no test sleeps past the sleeper's first one-second slice.
+- Minor 4: `loop.md` names too few of the places where waiting is impossible, the other text an array's constructor call gives, and the coarser timer of Windows 10 before 1803.
+- Minor 5: `restart_as_admin` after a `wait` has no test.
+- Nit 1: an empty exception text in an initializer prints nothing after "runtime error:". Nit 2: a lasting `ppoll` error would become a busy loop.
+
+1. The fix round is running. Then a green CI and a review of the fixes.
 2. Ask the owner before starting Task 2.
