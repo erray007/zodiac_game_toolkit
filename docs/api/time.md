@@ -33,7 +33,7 @@ Measuring time with `ticks` and `timer`, and working with calendar dates and clo
 
 ## About time
 
-Use `ticks` or a `timer` to measure how long something takes or to wait in a game loop. They count from a clock that only ever moves forward: changing the computer's clock, or a daylight saving change, never moves them. They keep counting while the computer sleeps.
+Use `ticks` or a `timer` to measure how long something takes; to wait, use [wait](loop.md#wait). They count from a clock that only ever moves forward: changing the computer's clock, or a daylight saving change, never moves them. They keep counting while the computer sleeps.
 
 Use `date_time` for calendar dates and the time of day, such as a save file's date. Never measure durations with `date_time::now()`: the wall clock jumps when its owner or the system changes it.
 

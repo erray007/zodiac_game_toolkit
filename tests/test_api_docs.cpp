@@ -14,9 +14,11 @@
 //   that name holds that value (with_value_check); free-text comments are not checked.
 // - Every fenced block whose info string is "angelscript" is a complete example script: it is compiled as a module of its own
 //   against the same engine (its messages name the page and the page's line) and must compile without an error or a warning;
-//   then its main() runs on a new context, with an empty folder of its own mounted read-write at "/" and another at "data:/", and
-//   must finish without an exception. restart_as_admin does nothing there: the test's context is not the runtime's main() context.
+//   then its main() runs in the runtime's game loop, on the real clock, with an empty folder of its own mounted read-write at "/" and
+//   another at "data:/", and must finish without an exception. restart_as_admin does nothing there: it acts only while
+//   ScriptRuntime::run runs main().
 #include <core/diagnostics.hpp>
+#include <core/loop/scheduler.hpp>
 #include <core/project_file.hpp>
 #include <core/script_runtime.hpp>
 #include <core/vfs/vfs.hpp>
@@ -418,8 +420,7 @@ CHECK(stale_count==0);
 SUBCASE("every example compiles without a message and runs to the end")
 {
 REQUIRE_FALSE(pages.examples.empty());
-asIScriptContext* context=engine->CreateContext();
-REQUIRE(context!=nullptr);
+zodiac::loop::Scheduler& loop=runtime.loop();
 // As a game runs by default ([files] host_paths on).
 runtime.vfs().set_host_paths(true);
 int index=0;
@@ -447,21 +448,21 @@ asIScriptFunction* entry=module->GetFunctionByDecl("void main()");
 if(!entry)entry=module->GetFunctionByDecl("int main()");
 if(!entry)FAIL_CHECK("the example at "<<section<<" has no void main() or int main()");
 else{
-REQUIRE(context->Prepare(entry)>=0);
-const int state=context->Execute();
-if(state==asEXECUTION_EXCEPTION){
+const zodiac::loop::MainEnd end=loop.run_main(entry);
+if(end==zodiac::loop::MainEnd::exception){
+asIScriptContext* const context=loop.main_context();
 const char* text=context->GetExceptionString();
 FAIL_CHECK("the example at "<<section<<" threw at line "<<context->GetExceptionLineNumber()<<": "<<std::string(text?text:""));
 }
-else if(state!=asEXECUTION_FINISHED)FAIL_CHECK("the example at "<<section<<" did not finish (execution state "<<state<<")");
-context->Unprepare();
+else if(end!=zodiac::loop::MainEnd::finished)FAIL_CHECK("the example at "<<section<<" did not finish (MainEnd "<<static_cast<int>(end)<<")");
 }
 }
+// Before its module goes; the next example is built as if nothing had run yet.
+loop.reset();
 module->Discard();
 engine->GarbageCollect(asGC_FULL_CYCLE);
 runtime.vfs().unmount(&owner);
 }
-context->Release();
 MESSAGE(pages.examples.size()<<" examples compiled and run, with "<<pages.value_checks<<" comment values checked");
 // The pages state many values in comments; none checked would mean the pattern no longer sees them.
 CHECK(pages.value_checks>100);

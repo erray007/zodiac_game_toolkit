@@ -18,6 +18,7 @@ The script library:
 - [Maths](math.md): `abs`, `min`, `max`, `clamp`, rounding, powers, logarithms, trigonometry and constants.
 - [Random numbers](random.md): `random`, `random_float`, `random_bool`, `random_choice` and seeded `random_generator`.
 - [Time](time.md): `ticks`, the `timer` stopwatch, and calendar dates with `date_time`.
+- [The game loop](loop.md): waiting without freezing the game, with `wait` and `yield`.
 - [Files](files.md): the virtual file system, paths, the data folder, host paths, the `file` object and the file helpers.
 - [Packs](packs.md): encrypted packs of files, mounting them, writable and read-only packs, deletion markers.
 - [Administrator rights](system.md): `is_admin` and `restart_as_admin`.

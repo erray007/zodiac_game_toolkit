@@ -31,6 +31,8 @@ string reason = exception_info(); // "index out of range"
 
 An exception nobody catches ends `main()`. The game then reports `<script>:<line>: runtime error: <text>`, followed by one line per function on the call stack, `  at <function> (<script>:<line>)`, and exits with code 1. A release built with `[build] strip_debug_info` cannot name lines: it reports ` (line unknown)` after the text.
 
+An exception nobody catches while a global variable gets its first value stops the game before `main()` starts. The report is `<script>:<line>:<column>: error: Failed to initialize global variable '<name>'`, then `<script>:<line>: runtime error: <text>` with the line that threw.
+
 [Back to contents](#contents)
 
 ## Exception functions
