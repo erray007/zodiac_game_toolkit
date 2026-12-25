@@ -59,5 +59,10 @@ For the owner to decide, both in `report_exception` and left as they are:
 
 CI 51787892380 on ba03d3e is green on every job, `test_engine_memory` included on both systems. A 5 ms wait, median of 200: 5.264 ms on Windows (at most 5.787) and 5.069 ms on Linux (at most 5.174). Hello is unchanged at 3 663 872 bytes. The Windows gate passes on an EPYC 9V45, geometric mean 0.9917 against main; the Linux benchmark passes all 47 operations on a Xeon 8573C.
 
-1. The review of 4c73b8e..ba03d3e is running.
+Fourth review, of 4c73b8e..ba03d3e: five of the six findings are fixed, but not ready. No critical or important finding. Open:
+
+- Minor 1: a failed initializer still names the wrong file and line when a class with a mixin from another file is copied and the generated copy constructor itself raises the exception. The cause is older than this branch: `asCCompiler::CompileMemberInitializationCopy` does not switch to the mixin's file, as `CompileMemberInitialization` does. The same happens inside `main()`. The reviewer tried a fix of a few lines for the initializer section patch: both cases then named the right place. It needs a copy case in the mixin test.
+- Nit 1: the test of a `vsnprintf` that always fails does not check that it failed; add `CHECK(refused==1);`.
+
+1. The owner decides: one more fix round for these two, or close Task 1 with them noted here.
 2. Ask the owner before starting Task 2.
