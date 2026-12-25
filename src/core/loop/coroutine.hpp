@@ -1,7 +1,7 @@
 // zodiac::loop::Coroutine: the object behind the script type coroutine, a job the Scheduler runs beside main().
 //
 // A coroutine is running from start() until it has ended, whether or not it has had its first turn. It ends when its function returns,
-// with an uncaught exception, by cancel(), or when main() ends (scheduler.hpp). Ended, it is only its error text: it has given up its
+// with an uncaught exception, by cancel(), or when the game ends (scheduler.hpp). Ended, it is only its error text: it has given up its
 // context, its function and its arguments, so nothing a script object holds can be reached through it any more.
 //
 // Reference cycles: while it runs, the scheduler holds a coroutine, and with it everything on its stack, so nothing there is garbage,

@@ -454,7 +454,8 @@ asIScriptContext* const context=loop.main_context();
 const char* text=context->GetExceptionString();
 FAIL_CHECK("the example at "<<section<<" threw at line "<<context->GetExceptionLineNumber()<<": "<<std::string(text?text:""));
 }
-else if(end!=zodiac::loop::MainEnd::finished)FAIL_CHECK("the example at "<<section<<" did not finish (MainEnd "<<static_cast<int>(end)<<")");
+// An example about exit() ends with it.
+else if(end!=zodiac::loop::MainEnd::finished&&!(end==zodiac::loop::MainEnd::exited&&example.code.contains("exit(")))FAIL_CHECK("the example at "<<section<<" did not finish (MainEnd "<<static_cast<int>(end)<<")");
 }
 }
 // Before its module goes; the next example is built as if nothing had run yet.

@@ -1,4 +1,4 @@
-// The script functions and types of the game loop (contract in scheduler.hpp and coroutine.hpp): wait, yield and coroutine. Native
+// The script functions and types of the game loop (contract in scheduler.hpp and coroutine.hpp): wait, yield, exit and coroutine. Native
 // functions, which find their scheduler through the engine's user data.
 #include <core/loop/coroutine.hpp>
 #include <core/loop/scheduler.hpp>
@@ -27,6 +27,10 @@ active_scheduler().wait(milliseconds,"wait");
 void yield() noexcept
 {
 active_scheduler().wait(0,"yield");
+}
+void exit(int code) noexcept
+{
+active_scheduler().exit(code);
 }
 
 struct Release{
@@ -87,6 +91,7 @@ void register_loop(asIScriptEngine* engine,Scheduler& scheduler)
 engine->SetUserData(&scheduler,scheduler_slot);
 check(engine->RegisterGlobalFunction("void wait(int ms)",asFUNCTION(wait),asCALL_CDECL),"void wait(int ms)");
 check(engine->RegisterGlobalFunction("void yield()",asFUNCTION(yield),asCALL_CDECL),"void yield()");
+check(engine->RegisterGlobalFunction("void exit(int code = 0)",asFUNCTION(exit),asCALL_CDECL),"void exit(int code = 0)");
 check(engine->RegisterFuncdef("void coroutine_function()"),"coroutine_function");
 check(engine->RegisterFuncdef("void coroutine_args_function(dictionary@ args)"),"coroutine_args_function");
 // Not garbage collected: an ended coroutine refers to nothing, and one that runs is no garbage (coroutine.hpp).

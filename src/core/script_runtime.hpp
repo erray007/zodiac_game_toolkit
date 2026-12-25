@@ -13,7 +13,8 @@
 // match the registered interface or is incomplete, such as a module replaced by one with the same version but another interface:
 // "error: the game data does not match the modules it was built with").
 // Never reads outside bytecode, which only has to stay alive during the call.
-// run(): executes "int main()" or "void main()" in the game loop (core/loop/scheduler.hpp) and returns its value (0 for void), or 1 on an uncaught exception of main()'s. Never exits the process.
+// run(): executes "int main()" or "void main()" in the game loop (core/loop/scheduler.hpp) and returns its value (0 for void), 1 on an uncaught exception of main()'s,
+// or the code a script gave exit(), as it is. Never exits the process.
 // The coroutines main() leaves behind are cancelled before it returns. An uncaught exception in one ends only that one, and is reported at once.
 // When main() ended through restart_as_admin starting the elevated copy (core/library/library.hpp), it returns 0 and reports nothing.
 // Runtime errors are reported identically from source and from bytecode with debug info; from stripped bytecode, a location without a line ends with " (line unknown)".
@@ -136,6 +137,6 @@ std::vector<HeldMessage>* held_messages_=nullptr;
 // Returns 0, or 2 after reporting "error: cannot use "<root>" as the working directory: <reason>".
 int enter_root(const std::filesystem::path& root,Diagnostics& diagnostics);
 // The process exit code for a value returned by run(): the value when it is 0-255 (a process status is 0-255 on every platform, POSIX masks it to 8 bits),
-// otherwise 1 after reporting "warning: main() returned <value>; exit codes must be 0-255, using 1".
+// otherwise 1 after reporting "warning: main() returned <value>; exit codes must be 0-255, using 1", also for a code from exit().
 int exit_code_of(int result,Diagnostics& diagnostics);
 }

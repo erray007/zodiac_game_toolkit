@@ -427,6 +427,45 @@ CHECK(zodiac::test_hook_restart_requests()==1);
 MESSAGE("elevation hook paths checked: started after a wait");
 }
 
+TEST_CASE("restart_as_admin through the elevation hook still ends the game with 0 beside coroutines, and does nothing from one")
+{
+const HookScope hook(zodiac::ElevationHook::started);
+// The coroutine's object calls exit() as it goes: the elevated copy has started, so this game's code stays 0.
+const Ran ran=run_script(
+"class ender{~ender(){exit(9);}}\nvoid job(){ender e;wait(100000);}\n"
+"int main(){coroutine(job);wait(1);restart_as_admin();return 5;}\n");
+INFO(joined_lines(ran.lines));
+REQUIRE(ran.build==0);
+CHECK(ran.run==0);
+CHECK(ran.lines.empty());
+CHECK(zodiac::test_hook_restart_requests()==1);
+// The same from an object the engine's garbage collection destroys right after main() was stopped, before the game counts as over. The
+// module's line shows that its destructor ran then. The collection works in steps, so whether it destroys one just then depends on how
+// many there are.
+int collected=0;
+for(int objects=1;objects<=60;++objects){
+zodiac::test_hook_elevation(zodiac::ElevationHook::started);
+const Ran behind=run_script(
+"bool g_armed=false;\nclass watch{watch@ me;watch(){@me=this;}~watch(){if(g_armed){g_armed=false;ref_thing();exit(9);}}}\n"
+"int main(){for(int i=0;i<"+std::to_string(objects)+";i++)watch();g_armed=true;restart_as_admin();return 5;}\n","[modules]\nstatic = [\"ref_object\"]\n");
+CAPTURE(objects);
+INFO(joined_lines(behind.lines));
+REQUIRE(behind.build==0);
+CHECK(behind.run==0);
+CHECK(zodiac::test_hook_restart_requests()==1);
+if(behind.lines_at_run_end>0)++collected;
+}
+CHECK(collected>0);
+zodiac::test_hook_elevation(zodiac::ElevationHook::started);
+const Ran beside=run_script("bool g_again=true;\nvoid job(){g_again=restart_as_admin();exit(g_again?1:7);}\nint main(){coroutine(job);wait(100000);return 5;}\n");
+INFO(joined_lines(beside.lines));
+REQUIRE(beside.build==0);
+CHECK(beside.run==7);
+CHECK(beside.lines.empty());
+CHECK(zodiac::test_hook_restart_requests()==0);
+MESSAGE("elevation hook paths checked: coroutines and exit");
+}
+
 TEST_CASE("restart_as_admin declined or failed through the elevation hook returns false and main goes on")
 {
 for(const zodiac::ElevationHook kind:{zodiac::ElevationHook::declined,zodiac::ElevationHook::failed,zodiac::ElevationHook::not_elevated}){

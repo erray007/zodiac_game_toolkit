@@ -70,6 +70,7 @@ return MainEnd::aborted;
 }
 entries_.assign(1,Entry{next_turn,nullptr});
 phase_=Phase::running;
+exited_=false;
 int state=asEXECUTION_SUSPENDED;
 for(;;){
 const std::int64_t now_us=host_.now_us();
@@ -82,7 +83,7 @@ ran=true;
 state=resume(main_index,*main_context_);
 }
 if(state==asEXECUTION_SUSPENDED){
-for(std::size_t index=main_index+1;index<count;++index){
+for(std::size_t index=main_index+1;index<count&&!exited_;++index){
 // An entry that ends during the walk is due never, which a turn at the clock's last moment reaches too.
 if(entries_[index].wake_us>now_us||!entries_[index].coroutine)continue;
 ran=true;
@@ -90,7 +91,7 @@ run_coroutine(index);
 }
 }
 host_.end_turn(ran);
-if(state!=asEXECUTION_SUSPENDED)break;
+if(state!=asEXECUTION_SUSPENDED||exited_)break;
 compact();
 std::int64_t wake_us=never;
 for(const Entry& entry:entries_)wake_us=std::min(wake_us,entry.wake_us);
@@ -100,13 +101,19 @@ main_state_=state;
 if(state==asEXECUTION_EXCEPTION)report(*main_context_);
 end_all();
 switch(state){
+// main()'s own end came first when it returned or crashed: an exit() then came from its clean-up or the garbage collection behind it.
 case asEXECUTION_FINISHED:
 return MainEnd::finished;
 case asEXECUTION_EXCEPTION:
 return MainEnd::exception;
+case asEXECUTION_SUSPENDED:
+// A coroutine exited while main() waited. Aborted, main()'s context can be unprepared like any other that has ended.
+main_context_->Abort();
+break;
 default:
-return MainEnd::aborted;
+break;
 }
+return exited_?MainEnd::exited:MainEnd::aborted;
 }
 
 void Scheduler::run_coroutine(std::size_t index)
@@ -132,7 +139,7 @@ catch(...){
 coroutine.error_="out of memory";
 }
 report(context);
-}else if(state!=asEXECUTION_FINISHED&&!coroutine.cancelled_){
+}else if(state!=asEXECUTION_FINISHED&&!coroutine.cancelled_&&!exited_){
 char what[64];
 std::snprintf(what,sizeof what,"did not finish (execution state %d)",state);
 const asUINT frames=context.GetCallstackSize();
@@ -262,6 +269,26 @@ current_context_->Abort();
 return;
 }
 end(coroutine);
+}
+
+void Scheduler::exit(int code) noexcept
+{
+if(phase_==Phase::before){
+raise_script_exception("exit() cannot be used before main() starts");
+return;
+}
+if(phase_==Phase::running){
+// run_main ends the game even when nothing executes below the caller, where the engine drops the request to stop: a destructor run
+// while an ended coroutine is cleaned up.
+phase_=Phase::over;
+exited_=true;
+exit_code_=code;
+}
+// The script that called stops here, and the engine passes the request on to those it interrupted, in its order with a crash (cancel()).
+asIScriptContext* const active=asGetActiveContext();
+active->Abort();
+// The coroutine's own context is told as well, for native code in between that ran a context of its own and does not pass an abort on.
+if(current_context_&&current_context_!=active)current_context_->Abort();
 }
 
 void Scheduler::wait(std::int64_t milliseconds,const char* name) noexcept

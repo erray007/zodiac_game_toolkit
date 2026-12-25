@@ -1,4 +1,4 @@
-// Tests the game loop (core/loop/scheduler.hpp, core/loop/coroutine.hpp and platform/sleeper.hpp): wait, yield and coroutine on a fake
+// Tests the game loop (core/loop/scheduler.hpp, core/loop/coroutine.hpp and platform/sleeper.hpp): wait, yield, exit and coroutine on a fake
 // LoopHost, whose clock moves only when the loop sleeps, so every deadline is exact and nothing takes real time; the same functions
 // through a ScriptRuntime on the real clock; and the real sleeper, whose median is printed (the machine may be shared, so only a
 // gross error fails).
@@ -788,7 +788,7 @@ CHECK(loop.number("g_thrown")==static_cast<int>(reported));
 CHECK(reported>100);
 // Some destructors did run between the crash and its report.
 CHECK(loop.number("g_late")>0);
-for(const char* request:{"abort_main();","abort_context();"}){
+for(const char* request:{"abort_main();","abort_context();","exit(0);"}){
 CAPTURE(request);
 LoopFixture ending;
 const std::string source=std::string("bool g_ending=false;int g_late=0;\nclass watch{watch@ me;watch(){@me=this;}~watch(){if(g_ending){g_late++;")+request+"}}}\n"
@@ -843,8 +843,9 @@ const Order orders[]={
 {"array<owner_and_crash> v(1);v.resize(0);throw(\"crash\");",true,false},
 {"{owner k;}throw(\"crash\");",true,false}};
 for(const bool in_main:{false,true}){
-for(const char* request:{"g_self.cancel();","abort_context();"}){
+for(const char* request:{"g_self.cancel();","abort_context();","exit(4);"}){
 const bool cancels=std::string_view(request).starts_with("g_self");
+const bool exits=std::string_view(request).starts_with("exit");
 // main() has no handle to cancel.
 if(in_main&&cancels)continue;
 for(const Path& path:paths){
@@ -878,7 +879,13 @@ const MainEnd end=loop.run((std::string(
 "void main(){"+(in_main?"job();":"@g_self=coroutine(job);wait(5);note(g_self.running?\"alive\":\"dead\");note(g_self.error);")+"}").c_str());
 const bool caught=guarded||path.inner;
 std::string expected;
-if(order.request&&(!order.crash_first||caught)){
+if(order.request&&exits){
+// Behind an uncaught crash the crash is told all the same; main()'s decides the end, a coroutine's does not.
+const bool crashed=order.crash_first&&!caught;
+CHECK(end==(crashed&&in_main?MainEnd::exception:MainEnd::exited));
+if(end==MainEnd::exited)CHECK(loop.scheduler.exit_code()==4);
+if(crashed)expected=std::string("!")+path.text+"! ";
+}else if(order.request&&(!order.crash_first||caught)){
 CHECK(end==(in_main?MainEnd::aborted:MainEnd::finished));
 if(!in_main)expected=cancels?"dead  ":"dead the coroutine did not finish (execution state 2) ";
 }else if(!caught){
@@ -915,7 +922,7 @@ CHECK(loop.number("g_kept")==200);
 CHECK(loop.noted.length()==200*std::string_view("!crash! ").length());
 CHECK(loop.number("g_late")>0);
 }
-for(const char* request:{"abort_main();","abort_context();"}){
+for(const char* request:{"abort_main();","abort_context();","exit(0);"}){
 CAPTURE(request);
 LoopFixture loop;
 CHECK(loop.run((std::string(prelude)+"void request(){"+request+"}void main(){g_crashed=false;job();}").c_str())==MainEnd::exception);
@@ -959,9 +966,11 @@ TEST_CASE("a request to stop reaches the script from any number of contexts belo
 {
 // Destructors run on contexts of their own while the stack below them is cleaned up. The request is made at the end of one, by the
 // clean-up behind an exception in it, or two and three contexts deep.
-constexpr std::string_view classes=
+for(const bool exits:{false,true}){
+CAPTURE(exits);
+const std::string classes=std::string(
 "class thing{~thing(){note(\"gone\");}}\n"
-"class k{~k(){note(\"in\");abort_context();note(\"still\");}}\n"
+"class k{~k(){note(\"in\");")+(exits?"exit(4);":"abort_context();")+"note(\"still\");}}\n"
 "class one{~one(){k x;throw(\"ignored\");}}\n"
 "class two{~two(){one x;throw(\"ignored\");}}\n"
 "class derived:one{~derived(){throw(\"ignored\");}}\n"
@@ -974,23 +983,24 @@ source.replace(source.find("TYPE"),4,type);
 INFO(source);
 {
 LoopFixture loop;
-CHECK(loop.run((std::string(classes)+"void job(){thing t;"+source+"note(\"after\");}\n"
-"void main(){coroutine c(job);wait(5);note(c.running?\"alive\":\"dead\");note(c.error);}").c_str())==MainEnd::finished);
-CHECK(loop.noted=="in gone dead the coroutine did not finish (execution state 2) ");
-CHECK(loop.lines.size()==1);
+CHECK(loop.run((classes+"void job(){thing t;"+source+"note(\"after\");}\n"
+"void main(){coroutine c(job);wait(5);note(c.running?\"alive\":\"dead\");note(c.error);}").c_str())==(exits?MainEnd::exited:MainEnd::finished));
+CHECK(loop.noted==(exits?"in gone ":"in gone dead the coroutine did not finish (execution state 2) "));
+CHECK(loop.lines.size()==(exits?0:1));
 }
 {
 LoopFixture loop;
-CHECK(loop.run((std::string(classes)+"void main(){"+source+"note(\"after\");}").c_str())==MainEnd::aborted);
+CHECK(loop.run((classes+"void main(){"+source+"note(\"after\");}").c_str())==(exits?MainEnd::exited:MainEnd::aborted));
 CHECK(loop.noted=="in ");
 }
 }
 // A coroutine that is cancelled cleans up on its own context: its objects can stop the one that cancels it.
 INFO(std::string(type));
 LoopFixture loop;
-CHECK(loop.run((std::string(classes)+"void job(){"+type+" a;wait(100);}\n"
-"void main(){coroutine c(job);wait(5);c.cancel();note(\"after\");}").c_str())==MainEnd::aborted);
+CHECK(loop.run((classes+"void job(){"+type+" a;wait(100);}\n"
+"void main(){coroutine c(job);wait(5);c.cancel();note(\"after\");}").c_str())==(exits?MainEnd::exited:MainEnd::aborted));
 CHECK(loop.noted=="in ");
+}
 }
 // The collection at the end of a destructor's own context.
 LoopFixture loop;
@@ -1116,11 +1126,11 @@ constexpr std::string_view prelude=
 "coroutine@ g_self;int g_target=0;int g_points=0;int g_how=0;bool g_hit=false;int g_objects=0;\n"
 "const string long_text=\"a text long enough to live on the heap, so that a leak or a second release shows\";\n"
 "bool g_behind=false;\n"
-"void stop(){g_hit=true;if(g_how==0)g_self.cancel();else if(g_how==1)abort_context();else throw(\"boom\");}\n"
+"void stop(){g_hit=true;if(g_how==0)g_self.cancel();else if(g_how==1)abort_context();else if(g_how==5)exit(7);else throw(\"boom\");}\n"
 "void point(){if(++g_points==g_target)stop();}\n"
 // AngelScript ignores an exception in a destructor. The first destructor behind an exception makes the request where g_how asks for it.
-"void point_in_destructor(){if(++g_points==g_target&&g_how<2)stop();\n"
-"if(g_hit&&g_how>2&&!g_behind){g_behind=true;if(g_how==3)g_self.cancel();else abort_context();}}\n"
+"void point_in_destructor(){if(++g_points==g_target&&(g_how<2||g_how==5))stop();\n"
+"if(g_hit&&g_how>2&&g_how!=5&&!g_behind){g_behind=true;if(g_how==3)g_self.cancel();else if(g_how==4)abort_context();else exit(7);}}\n"
 "class thing{string name;int n=0;thing(){g_objects++;name=long_text;point();}thing(int i){g_objects++;n=i;name=long_text;point();}\n"
 "thing(const thing&in o){g_objects++;name=o.name;n=o.n;point();}~thing(){g_objects--;point_in_destructor();}\n"
 "thing& opAssign(const thing&in o){string s=o.name+\"\";point();name=s;n=o.n;return this;}\n"
@@ -1206,18 +1216,21 @@ INFO(std::string(body));
 LoopFixture loop;
 std::string source(prelude);
 source.append("void job(){string first=long_text+\"0\";thing one;").append(body).append("used(1);}\n"
-"void main(){g_points=0;g_hit=g_behind=false;@g_self=coroutine(job);for(int i=0;i<8;i++)yield();@g_kept=null;collect();note(g_self.running?\"alive\":g_self.error);}\n");
+"void main(){g_points=0;g_hit=g_behind=false;@g_self=coroutine(job);for(int i=0;i<8;i++)yield();@g_kept=null;collect();note(g_self.running?\"alive\":g_self.error);}\n"
+"void forget(){@g_kept=null;collect();}\n");
 MainEnd end=loop.run(source.c_str());
 REQUIRE(end==MainEnd::finished);
+asIScriptFunction* const forget=loop.script.engine->GetModule("test")->GetFunctionByName("forget");
 asIScriptFunction* const main_function=loop.script.engine->GetModule("test")->GetFunctionByName("main");
 const bool* const hit=static_cast<const bool*>(loop.variable("g_hit"));
 const bool* const behind=static_cast<const bool*>(loop.variable("g_behind"));
 // Whether nothing in the body catches the exception or takes it to a second coroutine.
 const bool uncaught=!std::string_view(body).contains("try")&&!std::string_view(body).contains("coroutine c(");
-// 0 and 1: cancel and abort; 2: an exception; 3 and 4: an exception, and the first destructor behind it cancels or aborts.
-for(int how=0;how<5;++how){
+// 0 and 1: cancel and abort; 2: an exception; 3 and 4: an exception, and the first destructor behind it cancels or aborts; 5 and 6: as
+// 1 and 4 with exit().
+for(int how=0;how<7;++how){
 // A script may go on after an exception, in a catch block, but not after a request to stop.
-loop.stopped=how<2?hit:how==2?nullptr:behind;
+loop.stopped=how<2||how==5?hit:how==2?nullptr:behind;
 for(int target=1;;++target){
 CAPTURE(how);
 CAPTURE(target);
@@ -1227,7 +1240,24 @@ loop.noted.clear();
 loop.lines.clear();
 end=loop.scheduler.run_main(main_function);
 ++stops;
-if(how>1&&uncaught&&*hit)CHECK((loop.noted.starts_with("!boom! ")||loop.noted.starts_with("!An exception occurred in a nested call! ")));
+if(how>=5){
+// Nothing of main() runs after an exit(), so it has noted nothing, and what the script still holds goes here.
+const bool exited=how==5?*hit:*behind;
+CHECK(end==(exited?MainEnd::exited:MainEnd::finished));
+if(exited){
+CHECK(loop.scheduler.exit_code()==7);
+CHECK(loop.used_late==0);
+CHECK(loop.lines.empty());
+if(how==5)CHECK(loop.noted=="");
+else if(uncaught)CHECK((loop.noted=="!boom! "||loop.noted=="!An exception occurred in a nested call! "));
+loop.stopped=nullptr;
+REQUIRE(loop.scheduler.run_main(forget)==MainEnd::finished);
+loop.stopped=how==5?hit:behind;
+CHECK(loop.number("g_objects")==0);
+continue;
+}
+}
+if((how>1&&how!=5)&&uncaught&&*hit)CHECK((loop.noted.starts_with("!boom! ")||loop.noted.starts_with("!An exception occurred in a nested call! ")));
 // A destructor main()'s own garbage collection runs aborts main().
 if((how==1||how==4)&&end==MainEnd::aborted)continue;
 REQUIRE(end==MainEnd::finished);
@@ -1239,7 +1269,7 @@ CHECK(loop.noted==" ");
 CHECK(loop.lines.empty());
 }
 if(how==1||how==4)CHECK(loop.lines.size()<=1);
-if(how>1&&uncaught){
+if(how>1&&how!=5&&uncaught){
 const bool named=loop.noted=="!boom! boom "||loop.noted=="!An exception occurred in a nested call! An exception occurred in a nested call ";
 CHECK((*hit?named:loop.noted==" "));
 }
@@ -1404,9 +1434,9 @@ loop.script.engine->DiscardModule("test");
 CHECK(loop.noted=="end coroutine() cannot be used after main() has ended coroutine() cannot be used after main() has ended ");
 }
 
-TEST_CASE("when main ends, the other coroutines are cancelled in the order they were started")
+TEST_CASE("when main ends or exits, the other coroutines are cancelled in the order they were started")
 {
-for(const std::string end:{"return;","throw(\"stop\");","abort_context();"}){
+for(const std::string end:{"return;","throw(\"stop\");","abort_context();","exit(3);"}){
 CAPTURE(end);
 LoopFixture loop;
 const MainEnd ended=loop.run((
@@ -1415,10 +1445,300 @@ const MainEnd ended=loop.run((
 "void unstarted(){note(\"never\");}\n"
 // Both jobs are due in the turn main ends in.
 "void main(){coroutine(job,dictionary={{\"name\",\"a\"}});coroutine(job,dictionary={{\"name\",\"b\"}});wait(5);coroutine(unstarted);note(\"end\");"+end+"}").c_str());
-CHECK(ended==(end=="return;"?MainEnd::finished:end=="abort_context();"?MainEnd::aborted:MainEnd::exception));
+CHECK(ended==(end=="return;"?MainEnd::finished:end=="abort_context();"?MainEnd::aborted:end=="exit(3);"?MainEnd::exited:MainEnd::exception));
 // An exception of main's is reported before anything is cleaned up.
 CHECK(loop.noted==(end=="throw(\"stop\");"?"end !stop! ~a ~b ":"end ~a ~b "));
 }
+}
+
+TEST_CASE("exit ends the game from main, from a nested function and from a coroutine")
+{
+for(const std::string script:{
+"int main(){exit(3);return 4;}",
+"void deeper(int n){if(n==0)exit(3);deeper(n-1);}int main(){deeper(20);return 4;}",
+"void job(){wait(1);exit(3);}int main(){coroutine(job);while(true)wait(1);return 4;}",
+// After a wait of main()'s that is still going on, and before main() has waited at all.
+"void job(){exit(3);}int main(){coroutine(job);wait(100000);return 4;}",
+"funcdef void ender(int);int main(){ender@ f=exit;f(3);return 4;}"}){
+for(const From from:{From::source,From::bytecode,From::stripped}){
+CAPTURE(script);
+const Ran ran=run_project(script,1,from);
+INFO(joined(ran.lines));
+CHECK(ran.build==0);
+CHECK(ran.run==3);
+CHECK(ran.lines.empty());
+}
+}
+// The code is handed on as it is: exit_code_of checks it, as it does main()'s value.
+const std::pair<const char*,int> codes[]={{"exit();",0},{"exit(0);",0},{"exit(255);",255},{"exit(300);",300},{"exit(-1);",-1}};
+for(const auto& [call,code]:codes){
+const std::string script=std::string("int main(){")+call+"return 4;}";
+CAPTURE(script);
+const Ran ran=run_project(script);
+CHECK(ran.run==code);
+CHECK(ran.lines.empty());
+}
+}
+
+TEST_CASE("exit stops the game at the call wherever it is made, and only destructors run after it")
+{
+struct Case{
+std::string body;
+std::string expected;
+};
+const std::string once="in ";
+for(const Case& one:{
+Case{"end();",once},
+Case{"deeper(50);",once},
+Case{"ender_function@ f=exit;note(\"in\");g_in=true;f(3);",once},
+Case{"note(said(\"round\")&&gives()==1?\"late\":\"late\");","round in "},
+Case{"while(said(\"round\")){ender e;}","round in "},
+// No try catches it, around the call or deeper, and none begins its catch block.
+Case{"try{deeper(3);}catch{note(\"caught\");}",once},
+Case{"try{throw(\"x\");}catch{deeper(1);}",once},
+Case{"try{try{end();}catch{note(\"caught\");}}catch{note(\"caught\");}",once},
+// Functions native code calls, one inside the other, and what they leave to be destroyed.
+Case{"array<int> v={3,1,2};v.sort(less);",once},
+Case{"array<int> v={3,1,2};try{v.sort(less);}catch{note(\"caught\");}",once},
+Case{"array<int> v={3,1,2};v.sort(less_deep);",once},
+Case{"array<int> v={3,1,2};v.sort(less_late);",once},
+Case{"dictionary d={{\"a\",1},{\"b\",2}};d.sort(pair_less);",once},
+Case{"maker m;",once},
+Case{"array<maker> v(3);",once},
+Case{"array<same> v(3);v.find(same());",once},
+Case{"array<same> v(3);array<same> w(3);w=v;",once},
+Case{"array<deep> v(3);",once},
+// Destructors: at the end of a scope, of a function, of a handle, of an array, of a base class, and out of the garbage collection.
+Case{"{ender e;}",once},
+Case{"{nested n;}",once},
+Case{"scope();",once},
+Case{"ender@ e=ender();@e=null;",once},
+Case{"{array<ender> v(3);}","in in in "},
+Case{"{derived d;}","in base "},
+Case{"knot();collect();",once},
+// While the stack is unwound to a catch block: on a context of its own, also two and three deep and inside a callback.
+Case{"try{ender e;throw(\"x\");}catch{note(\"caught\");}",once},
+Case{"try{nested n;throw(\"x\");}catch{note(\"caught\");}",once},
+Case{"try{crashing c;throw(\"x\");}catch{note(\"caught\");}",once},
+Case{"try{array<ender> v(2);throw(\"x\");}catch{note(\"caught\");}","in in "},
+Case{"array<int> v={3,1,2};try{v.sort(function(a,b){nested n;throw(\"x\");return a<b;});}catch{note(\"caught\");}",once},
+// While another coroutine is cancelled, by this one or by a destructor of a third, which finishes first: the one it cancels is cleaned
+// up behind it. The other objects of the cancelled one still go.
+Case{"coroutine c(waiting);wait(1);c.cancel();","in kept "},
+Case{"@g_waiting=coroutine(waiting);wait(1);{canceller c;}","in kept "},
+Case{"@g_waiting=coroutine(waiting);coroutine c(cancelling);wait(1);c.cancel();","still in kept "},
+// On a context native code made for itself, whose end it does not look at.
+Case{"run_alone(end);",once}}){
+for(const bool in_main:{false,true}){
+CAPTURE(one.body);
+CAPTURE(in_main);
+LoopFixture loop;
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void run_alone(coroutine_function@ function)",asFUNCTION(+[](asIScriptFunction* function){
+asIScriptContext* const context=function->GetEngine()->CreateContext();
+CHECK(context->Prepare(function)>=0);
+CHECK(context->Execute()==asEXECUTION_ABORTED);
+context->Release();
+function->Release();
+}),asCALL_CDECL)>=0);
+CHECK(loop.run((std::string(
+"bool g_in=false;coroutine@ g_waiting;funcdef void ender_function(int);\n"
+"void end(){note(\"in\");g_in=true;exit(3);note(\"still\");}\n"
+"int gives(){end();return 1;}\n"
+"void deeper(int n){if(n==0)end();deeper(n-1);note(\"still\");}\n"
+"class thing{string s;thing(const string&in n){s=n;}~thing(){note(s);}}\n"
+"class ender{~ender(){end();note(\"still\");}}\n"
+"class nested{~nested(){ender e;}}\n"
+"class crashing{~crashing(){nested n;throw(\"ignored\");}}\n"
+"class base{~base(){note(\"base\");}}class derived:base{~derived(){end();}}\n"
+"class knot{knot@ me;knot(){@me=this;}~knot(){end();}}\n"
+"class canceller{~canceller(){g_waiting.cancel();note(\"still\");}}\n"
+"class maker{maker(){end();}}class deep{deep(){array<maker> v(2);note(\"still\");}}\n"
+"class same{bool opEquals(const same&in o)const{end();return false;}same& opAssign(const same&in o){end();return this;}}\n"
+"bool less(const int&in a,const int&in b){end();return a<b;}\n"
+"bool less_deep(const int&in a,const int&in b){array<int> v={2,1};try{v.sort(less);}catch{note(\"caught\");}note(\"still\");return a<b;}\n"
+"bool less_late(const int&in a,const int&in b){ender e;return a<b;}\n"
+"bool pair_less(const string&in a,const dictionary_value&in x,const string&in b,const dictionary_value&in y){end();return a<b;}\n"
+"void scope(){ender e;}\n"
+"void waiting(){ender e;thing t(\"kept\");wait(100);note(\"late\");}\n"
+"void cancelling(){canceller c;wait(100);note(\"late\");}\n"
+"void job(){thing t(\"gone\");")+one.body+"note(\"after\");}\n"
+// Its turn comes right after the job's.
+"void other(){while(true){if(g_in)note(\"turn\");wait(1);}}\n"
++(in_main?"void main(){coroutine(other);yield();job();note(\"after\");}":"void main(){coroutine(job);coroutine(other);while(true){wait(1);if(g_in)note(\"turn\");}}")).c_str())==MainEnd::exited);
+CHECK(loop.scheduler.exit_code()==3);
+loop.scheduler.release();
+CHECK(loop.noted==one.expected+"gone ");
+CHECK(loop.lines.empty());
+CHECK(loop.host.turns.size()==loop.host.turn_starts.size());
+}
+}
+}
+
+TEST_CASE("exit ends the game when nothing runs below it: while an ended coroutine is cleaned up")
+{
+// Its objects go when it is no longer executing, so there is nothing left the call could stop but its own destructor.
+for(const std::string body:{"ender e;throw(\"x\");","array<ender> v(1);array<int> none;none[1]=1;"}){
+CAPTURE(body);
+LoopFixture loop;
+CHECK(loop.run((
+"class ender{~ender(){note(\"in\");exit(4);note(\"still\");}}\n"
+"class thing{~thing(){note(\"gone\");}}\n"
+"void job(){thing t;"+body+"}void other(){note(\"turn\");}\n"
+"void main(){thing t;coroutine(job);coroutine(other);wait(100);note(\"late\");}").c_str())==MainEnd::exited);
+CHECK(loop.scheduler.exit_code()==4);
+CHECK(loop.host.sleeps.empty());
+loop.scheduler.release();
+// The crash is told all the same.
+CHECK(loop.noted==(body.starts_with("ender")?std::string("!x! "):std::string("!index out of range! "))+"gone in gone ");
+}
+}
+
+TEST_CASE("exit out of the garbage collection ends the game, but not one whose main has returned or crashed")
+{
+// The engine collects garbage right after an execution stopped, at the end of a coroutine, a callback or main() and at every wait.
+constexpr std::string_view prelude=
+"bool g_armed=false;bool g_hit=false;int g_late=0;int g_hits=0;\n"
+"class watch{watch@ me;watch(){@me=this;}~watch(){if(g_armed&&!g_hit){g_hit=true;g_hits++;exit(9);g_late++;}}}\n"
+"bool less(const int&in a,const int&in b){if(g_hit)g_late++;watch();return a<b;}\n"
+"void job(){for(int i=0;i<4;i++)watch();}\n"
+"void other(){while(true){if(g_hit)g_late++;yield();}}\n";
+for(const std::string body:{"while(true){watch();yield();if(g_hit)g_late++;}","while(true){coroutine(job);yield();if(g_hit)g_late++;}",
+"array<int> v={3,1,2};while(true){v.sort(less);if(g_hit)g_late++;}"}){
+CAPTURE(body);
+LoopFixture loop;
+CHECK(loop.run((std::string(prelude)+"void main(){coroutine(other);yield();g_armed=true;"+body+"}").c_str())==MainEnd::exited);
+CHECK(loop.scheduler.exit_code()==9);
+CHECK(loop.number("g_hits")==1);
+CHECK(loop.number("g_late")==0);
+}
+// main() ended first: its value and its crash stand.
+for(const bool crash:{false,true}){
+CAPTURE(crash);
+LoopFixture loop;
+MainEnd end=loop.run((std::string(prelude)+"int main(){g_armed=g_hit=false;for(int i=0;i<30;i++)watch();g_armed=true;"+(crash?"throw(\"crash\");":"")+"return 5;}").c_str());
+for(int i=0;i<100;++i){
+CHECK(end==(crash?MainEnd::exception:MainEnd::finished));
+if(!crash)CHECK(loop.returned()==5);
+end=loop.scheduler.run_main(loop.script.engine->GetModule("test")->GetFunctionByName("main"));
+}
+CHECK(loop.number("g_hits")>0);
+CHECK(loop.number("g_late")==0);
+}
+}
+
+TEST_CASE("the first exit decides the code, and a later one only stops the destructor that calls it")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"class later{int code;later(int c){code=c;}~later(){note(\"in\");exit(code);note(\"still\");}}\n"
+"class thing{~thing(){note(\"gone\");}}\n"
+"later@ g_kept=later(8);\n"
+// In the coroutine that exits, in another one, in main() and in a global variable.
+"void job(){thing t;later l(5);exit(3);}\n"
+"void other(){thing t;later l(6);wait(100);}\n"
+"void main(){thing t;later l(7);coroutine(other);coroutine(job);wait(100);note(\"late\");}")==MainEnd::exited);
+CHECK(loop.scheduler.exit_code()==3);
+CHECK(loop.noted=="gone in gone in ");
+loop.scheduler.release();
+loop.script.engine->DiscardModule("test");
+CHECK(loop.noted=="gone in gone in gone in in ");
+CHECK(loop.scheduler.exit_code()==3);
+// Two objects of one function, as it returns.
+LoopFixture twice;
+CHECK(twice.run("class later{int code;later(int c){code=c;}~later(){note(\"\"+code);exit(code);}}\nvoid main(){later a(5);later b(6);}")==MainEnd::exited);
+CHECK(twice.scheduler.exit_code()==6);
+twice.scheduler.release();
+CHECK(twice.noted=="6 5 ");
+CHECK(twice.scheduler.exit_code()==6);
+}
+
+TEST_CASE("exit in a destructor at the end of a game changes nothing")
+{
+// main() returned: its value is the code, however its clean-up ends.
+const std::string classes="class ender{~ender(){exit(9);example++;}}int example=0;ender@ g_kept=ender();\nvoid waiting(){ender e;wait(100);}\n";
+const Ran returned=run_project(classes+"int main(){coroutine(waiting);wait(1);return 5;}\n");
+CHECK(returned.run==5);
+CHECK(returned.lines.empty());
+// An object of main()'s own goes before main() has returned.
+const Ran local=run_project(classes+"int main(){ender e;return 5;}\n");
+CHECK(local.run==9);
+CHECK(local.lines.empty());
+}
+
+TEST_CASE("an exit in the clean-up behind a crash never hides the crash")
+{
+const std::string classes=
+"class ender{~ender(){exit(0);}}\n"
+"bool less(const int&in a,const int&in b){ender e;throw(\"crash\");return a<b;}\n"
+"void sorting(){array<int> v={2,1};v.sort(less);}\nvoid plain(){ender e;throw(\"crash\");}\nvoid waiting(){ender e;wait(100);}\n";
+// main()'s crash ends the game with 1, whether the exit comes while main() still runs, as its stack goes or as a coroutine goes.
+for(const std::string body:{"sorting();","plain();","coroutine(waiting);wait(1);throw(\"crash\");"}){
+CAPTURE(body);
+const Ran ran=run_project(classes+"void main(){"+body+"}\n");
+INFO(joined(ran.lines));
+CHECK(ran.run==1);
+REQUIRE_FALSE(ran.lines.empty());
+CHECK(ran.lines[0].ends_with(": runtime error: crash"));
+CHECK(std::ranges::count_if(ran.lines,[](const std::string& line){return line.contains("runtime error");})==1);
+}
+// A coroutine's crash does not end the game, so the exit behind it does, with its own code.
+for(const std::string job:{"sorting","plain"}){
+CAPTURE(job);
+const Ran ran=run_project(classes+"int main(){coroutine("+job+");wait(100000);return 5;}\n");
+INFO(joined(ran.lines));
+CHECK(ran.run==0);
+REQUIRE_FALSE(ran.lines.empty());
+CHECK(ran.lines[0].ends_with(": runtime error: crash"));
+}
+}
+
+TEST_CASE("exit in a global initializer raises the before-main text")
+{
+const Ran ran=run_project("int early(){exit(3);return 1;}\nint g_code=early();\nvoid main(){}\n");
+INFO(joined(ran.lines));
+CHECK(ran.build==1);
+REQUIRE(ran.lines.size()==2);
+CHECK(ran.lines[0]=="main.zs:2:5: error: Failed to initialize global variable 'g_code'");
+CHECK(ran.lines[1]=="main.zs:1: runtime error: exit() cannot be used before main() starts");
+// It can be caught there, and again when the runtime builds after a game that exited.
+const Ran twice=run_project("string g_text=early();\nstring early(){try{exit(3);}catch{return exception_info();}return \"exited\";}\nint main(){exit(g_text==\"exit() cannot be used before main() starts\"?7:3);return 1;}\n",2);
+INFO(joined(twice.lines));
+CHECK(twice.run==7);
+CHECK(twice.lines.empty());
+}
+
+TEST_CASE("after an exit no coroutine can be started and nothing can wait")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"class starter{~starter(){try{coroutine(job);note(\"never\");}catch{note(exception_info());}try{wait(5);note(\"never\");}catch{note(exception_info());}}}\n"
+"void job(){note(\"never\");}\n"
+// In the stack of the coroutine that exits, and of one that goes later.
+"void ending(){starter s;exit(3);}void waiting(){starter s;wait(100);}\n"
+"void main(){coroutine(waiting);coroutine(ending);wait(100);}")==MainEnd::exited);
+const std::string texts="coroutine() cannot be used after main() has ended wait() cannot be used inside a callback called by native code ";
+CHECK(loop.noted==texts+texts);
+CHECK(loop.host.sleeps.empty());
+}
+
+TEST_CASE("a script runs again after an exit, whatever main was doing")
+{
+LoopFixture loop;
+const std::string source=
+"int g_run=0;int g_alive=0;class thing{thing(){g_alive++;}~thing(){g_alive--;}}\n"
+"void ending(){thing t;yield();exit(g_run);}\n"
+"int main(){thing t;g_run++;if(g_run==4)return 40;coroutine(ending);if(g_run==2)wait(100);while(true)yield();return 1;}";
+CHECK(loop.run(source.c_str())==MainEnd::exited);
+asIScriptFunction* const main_function=loop.script.engine->GetModule("test")->GetFunctionByName("main");
+for(int run=1;run<4;++run){
+CHECK(loop.scheduler.exit_code()==run);
+// Only main()'s own object is left, and its context can be given up.
+CHECK(loop.number("g_alive")==1);
+CHECK(loop.scheduler.main_context()->Unprepare()>=0);
+CHECK(loop.number("g_alive")==0);
+CHECK(loop.scheduler.run_main(main_function)==(run==3?MainEnd::finished:MainEnd::exited));
+}
+CHECK(loop.returned()==40);
 }
 
 TEST_CASE("a script runs again after its coroutines were cancelled at the end")
@@ -1474,13 +1794,15 @@ TEST_CASE("jobs, callbacks and destructors that start, cancel, wait and throw at
 {
 // Under AddressSanitizer this looks for a context, function, delegate or dictionary released twice or used after its release. Half of
 // the things are garbage only a collection can find, so their destructors also run in the engine's own collections, at the end of any
-// turn and while other objects are created.
-for(int seed=1;seed<=8;++seed){
+// turn and while other objects are created. From the ninth seed on, the game exits at some moment, wherever it is.
+for(int seed=1;seed<=68;++seed){
 CAPTURE(seed);
+const int exit_at=seed<=8?0:(seed-8)*(seed-8)*3;
 LoopFixture loop;
 const asUINT before=loop.collected_objects();
 CHECK(loop.run((std::string(
-"int g_alive=0;int g_turns=0;int g_started=0;int g_stopped=0;array<coroutine@> g_jobs(20);random_generator g_random(")+std::to_string(seed)+");\n"
+"int g_exit_at=")+std::to_string(exit_at)+";bool g_exited=false;int g_late=0;\n"
+"int g_alive=0;int g_turns=0;int g_started=0;int g_stopped=0;array<coroutine@> g_jobs(20);random_generator g_random("+std::to_string(seed)+");\n"
 "int dice(int sides){return g_random.random(1,sides);}\n"
 // A constructor that is to run when its coroutine has just been cancelled does not get to its body, but the destructor runs.
 "class thing{thing@ self;coroutine@ job;bool made=false;thing(){made=true;g_alive++;if(dice(2)==1)@self=this;}\n"
@@ -1493,6 +1815,7 @@ CHECK(loop.run((std::string(
 "case 3:@job=coroutine(coroutine_function(t.run));break;default:@job=coroutine(coroutine_args_function(t.run_with),args);}\n"
 "@args[\"job\"]=job;@t.job=job;if(dice(4)!=1)@g_jobs[dice(20)-1]=job;}\n"
 "void act(int depth){\n"
+"if(g_exit_at>0&&--g_exit_at==0){g_exited=true;exit(7);g_late++;}\n"
 "switch(dice(9)){\n"
 "case 1:case 2:{coroutine@ job=g_jobs[dice(20)-1];if(job !is null){job.cancel();g_stopped++;}break;}\n"
 "case 3:@g_jobs[dice(20)-1]=null;break;\n"
@@ -1502,8 +1825,8 @@ CHECK(loop.run((std::string(
 "case 7:{array<int> v={3,1,2};v.sort(less);break;}\n"
 "case 8:{array<thing> many(2);break;}\n"
 "default:if(depth<4){thing t;act(depth+1);}}}\n"
-"void work(dictionary@ args){thing t;for(int i=dice(20);i>0;i--){if(dice(6)==1){try{act(1);}catch{thing u;act(1);}}else act(1);if(dice(2)==1)wait(dice(4)-1);}}\n"
-"void main(){while(g_turns<2000){g_turns++;for(int i=0;i<2;i++)start();try{act(1);}catch{}wait(dice(3)-1);}}").c_str())==MainEnd::finished);
+"void work(dictionary@ args){thing t;for(int i=dice(20);i>0;i--){if(g_exited)g_late++;if(dice(6)==1){try{act(1);}catch{thing u;act(1);}}else act(1);if(dice(2)==1)wait(dice(4)-1);}}\n"
+"void main(){while(g_turns<2000){g_turns++;if(g_exited)g_late++;for(int i=0;i<2;i++)start();try{act(1);}catch{}wait(dice(3)-1);}}").c_str())==(exit_at?MainEnd::exited:MainEnd::finished));
 loop.scheduler.release();
 // The destructors a collection runs make new garbage, on average less than they were. What twenty collections in a row leave as it is
 // has leaked.
@@ -1516,8 +1839,11 @@ after=next;
 // The handles in g_jobs are still there, but nothing hangs on them any more.
 CHECK(after==before);
 CHECK(loop.number("g_alive")==0);
+CHECK(loop.number("g_late")==0);
+if(!exit_at){
 CHECK(loop.number("g_started")>4000);
 CHECK(loop.number("g_stopped")>1000);
+}
 // Every line is one the scheduler wrote about an ended job; a job stopped by anything but an exception or cancel would write one.
 CHECK(loop.lines.empty());
 }

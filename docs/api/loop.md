@@ -1,6 +1,6 @@
 # The game loop
 
-Waiting without freezing the game, with `wait` and `yield`, and side jobs that run next to `main()`, with `coroutine`. Part of the [Zodiac reference](index.md).
+Waiting without freezing the game, with `wait` and `yield`, side jobs that run next to `main()`, with `coroutine`, and ending the game from anywhere, with `exit`. Part of the [Zodiac reference](index.md).
 
 ## Contents
 
@@ -15,6 +15,10 @@ Waiting without freezing the game, with `wait` and `yield`, and side jobs that r
   - [coroutine.error](#coroutineerror)
   - [coroutine.cancel](#coroutinecancel)
   - [When a coroutine crashes](#when-a-coroutine-crashes)
+- [Ending the game](#ending-the-game)
+  - [exit](#exit)
+  - [The exit code of a game](#the-exit-code-of-a-game)
+  - [What happens at the end of a game](#what-happens-at-the-end-of-a-game)
 - [Where waiting is impossible](#where-waiting-is-impossible)
 
 ## About the game loop
@@ -139,7 +143,7 @@ string opened = string(args["opened"]); // "the cellar door"
 - Only one of them runs at any moment. Another one gets its turn only when the running one calls [wait](#wait) or [yield](#yield), or ends. Between two waits nothing changes behind your back, so coroutines can share global variables and objects freely.
 - For the same reason, a coroutine that works for a long time without waiting stops everything else, `main()` too.
 - A turn begins with `main()`, when its wait is over, and goes on with the coroutines whose waits are over, in the order you started them.
-- When `main()` ends, the game ends: every coroutine still running is cancelled, in the order they were started, as [cancel](#coroutinecancel) does it. A job that must be finished first needs a loop like the one above.
+- When `main()` ends, or your script calls [exit](#exit), the game ends: every coroutine still running is cancelled, in the order they were started, as [cancel](#coroutinecancel) does it. A job that must be finished first needs a loop like the one above.
 - Starting many short coroutines is fine. One that has ended keeps nothing but its [error](#coroutineerror) text.
 
 [Back to contents](#contents)
@@ -190,7 +194,7 @@ Starts a function as a coroutine. The function does not run inside this call. It
 
 - Parameters: `func`, a function without parameters and without a result, or one that takes a dictionary; `args`, the dictionary it gets. It is the same dictionary, not a copy: what the coroutine changes in it, you see too. It may be `null`.
 - To run a method of an object, write `coroutine_function(object.method)`, or `coroutine_args_function(object.method)` for one that takes a dictionary. The job keeps the object alive while it runs.
-- Errors: `the function of the coroutine is null`; `coroutine() cannot be used before main() starts` in the first value of a global variable; `coroutine() cannot be used after main() has ended` in the destructor of an object that goes when the game ends.
+- Errors: `the function of the coroutine is null`; `coroutine() cannot be used before main() starts` in the first value of a global variable; `coroutine() cannot be used after main() has ended` in the destructor of an object that goes when the game ends, after [exit](#exit) too.
 
 ```angelscript
 class Door
@@ -314,9 +318,137 @@ main.zs:5: runtime error: index out of range
   at load_map (main.zs:5)
 ```
 
-[zodiac run](command-line.md#zodiac-run) counts it as an error of the run and shows it again when the game has ended. The exit code is still the one of `main()`.
+[zodiac run](command-line.md#zodiac-run) counts it as an error of the run and shows it again when the game has ended. It does not change the [exit code](#the-exit-code-of-a-game).
 
 An exception nobody catches in `main()` ends the game; see [About exceptions](exceptions.md#about-exceptions).
+
+[Back to contents](#contents)
+
+## Ending the game
+
+A game ends when `main()` returns. With [exit](#exit) you can end it from anywhere else, for example from the one place that asks "Do you want to quit?", however deep in your menus that is.
+
+[Back to contents](#contents)
+
+### exit
+
+```declaration
+void exit(int code = 0)
+```
+
+Ends the game at once. The call never returns: nothing after it runs, in this function or in the ones that called it.
+
+- Parameters: `code`, the game's [exit code](#the-exit-code-of-a-game), 0 when you leave it out. 0 says that all went well.
+- It works everywhere while the game runs: in `main()`, in a function called deep inside others, in a [coroutine](#coroutines), in the compare function you give to an array's `sort`, and in a destructor.
+- `try` cannot catch it, and no `catch` block begins because of it. The coroutines get no further turn either. Only the destructors of your objects still run; see [What happens at the end of a game](#what-happens-at-the-end-of-a-game).
+- Errors: `exit() cannot be used before main() starts` in the first value of a global variable. It is an exception like any other there, and the game does not end by the call.
+
+```angelscript
+void quit_game()
+{
+exit();
+}
+void menu(string choice)
+{
+if(choice == "quit")
+{
+quit_game();
+}
+}
+void main()
+{
+while(true)
+{
+wait(5);
+menu("quit");
+}
+}
+```
+
+From a coroutine, with a code of your own, while `main()` waits:
+
+```angelscript
+void time_limit()
+{
+wait(20);
+exit(3);
+}
+void main()
+{
+coroutine(time_limit);
+while(true)
+{
+wait(5);
+}
+}
+```
+
+[Back to contents](#contents)
+
+### The exit code of a game
+
+A program leaves a number behind when it ends, which the program that started it, such as a script of yours, can read. The first of these that happens decides it:
+
+- `main()` returns: the value of an `int main()`, and 0 for a `void main()`.
+- Your script calls [exit](#exit): the code you gave.
+- An exception nobody catches ends `main()`: 1. That stays so when the destructor of an object that goes because of the exception calls `exit(0)`: a crash is always reported and never looks like a normal end.
+
+What comes later changes nothing. A second `exit`, in the destructor of an object that goes when the game ends, only stops that destructor.
+
+- A code must be from 0 to 255. Any other gives 1 and a warning, which names `main()` also when the code came from `exit`: `warning: main() returned 300; exit codes must be 0-255, using 1`.
+- An exception nobody catches in a [coroutine](#when-a-coroutine-crashes) does not end the game and has no exit code. When a destructor that runs because of it calls `exit`, the exception is reported and the game ends with that code.
+- [zodiac run](command-line.md#exit-codes) itself uses 1 and 2 when a game cannot start.
+
+```angelscript
+int main()
+{
+int errors = 0;
+wait(10);
+if(errors > 0)
+{
+exit(4);
+}
+return 0;
+}
+```
+
+[Back to contents](#contents)
+
+### What happens at the end of a game
+
+However a game ends, it cleans up in this order:
+
+- When `main()` returns, its local objects go first, as in any function.
+- Every coroutine still running is cancelled, in the order they were started, and its objects go.
+- When `main()` was stopped by [exit](#exit) or by an exception, its local objects go now.
+- The objects in global variables go, and what is left besides.
+- The modules shut down, and the log is written to the end.
+
+The destructors of these objects run, so an object can save what it holds in its destructor. They cannot wait and cannot start a coroutine any more, and `exit` stops only the destructor that calls it.
+
+```angelscript
+class Session
+{
+~Session()
+{
+write_file("data:/last_session.txt", "ended normally");
+}
+}
+void play()
+{
+Session session;
+while(true)
+{
+wait(5);
+}
+}
+void main()
+{
+coroutine(play);
+wait(20);
+exit();
+}
+```
 
 [Back to contents](#contents)
 

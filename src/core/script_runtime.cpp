@@ -496,6 +496,9 @@ case loop::MainEnd::exception:
 // report_exception has had it, before the coroutines were cancelled.
 break;
 case loop::MainEnd::exited:
+// restart_as_admin stopped main() first when the garbage collection right behind it destroyed an object that calls exit().
+result=system_.restarting?0:loop_.exit_code();
+break;
 case loop::MainEnd::aborted:
 // Never prepared: the scheduler has reported why.
 if(!context||context->GetState()==asEXECUTION_UNINITIALIZED)return 1;

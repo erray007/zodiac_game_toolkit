@@ -1,6 +1,6 @@
 // zodiac::loop::Scheduler runs main() and the coroutines beside it turn by turn, so a script can wait without holding up the rest of
-// the game, and register_loop gives scripts wait, yield and the type coroutine. It knows no clock, no sleep and no window: a LoopHost
-// supplies them, so tests drive it with a fake one.
+// the game, and register_loop gives scripts wait, yield, exit and the type coroutine. It knows no clock, no sleep and no window: a
+// LoopHost supplies them, so tests drive it with a fake one.
 //
 // One turn: read the host's clock, begin_turn, resume main() and then, in the order they were started, every coroutine whose time had
 // come at the start of the turn, end_turn; then, unless something is due again at once, sleep_until the next deadline. A sleep may end
@@ -15,8 +15,16 @@
 // Cleaning up runs script destructors, which may start and cancel coroutines, throw, or try to wait, at any of these moments. So the
 // list may grow, and its entries may end, while it is walked; it only gets shorter between two turns.
 //
-// The end: once main() has ended, no other coroutine runs again. An exception of main()'s goes to the exception report first; then the
-// others are cancelled in the order they were started, and starting one is refused from then on.
+// The end: once main() has ended, or a script has called exit(), no other coroutine runs again. An exception of main()'s goes to the
+// exception report first; then the others are cancelled in the order they were started, and starting one is refused from then on.
+//
+// exit(code) ends the game from any script call, main()'s, a coroutine's, a callback's or a destructor's: what called it stops at that
+// call, and so does everything that called it, as by an abort, which no try catches and behind which no catch block begins. From then on
+// only destructors run. The first thing that ends the game decides how it ended:
+// - main() returned, or crashed: that stands. An exit() out of the clean-up or the garbage collection behind it changes nothing.
+// - exit(): its code. A later one, from a destructor, only stops that destructor.
+// A coroutine that crashes does not end the game, so an exit() from the clean-up behind its crash does; the crash is reported as ever.
+// One that exits itself has no error, like a cancelled one.
 //
 // wait(milliseconds, name) suspends the coroutine that calls it, main() included, until milliseconds after the call; 0 or less makes it
 // due on the next turn, without a sleep. Where the caller cannot be suspended, it raises a script exception and nothing waits:
@@ -26,9 +34,10 @@
 //   up, or after main() has ended).
 //
 // Results: run_main leaves main()'s context as it stopped, so its return value or its exception and call stack can be read from
-// main_context() until the caller unprepares it, or release(), reset() or the next run_main. A main() that cannot be prepared is
-// reported here ("error: cannot prepare main() for execution"); run_main then returns MainEnd::aborted and main_context() is null or
-// in the state asEXECUTION_UNINITIALIZED.
+// main_context() until the caller unprepares it, or release(), reset() or the next run_main. Its objects go then, after those of the
+// coroutines. A main() that was waiting when a coroutine exited is aborted. A main() that cannot be prepared is reported here ("error:
+// cannot prepare main() for execution"); run_main then returns MainEnd::aborted and main_context() is null or in the state
+// asEXECUTION_UNINITIALIZED.
 //
 // Lifetime: the scheduler must outlive every script call of its engine (a destructor may call wait), but release() must be called
 // before the script module is discarded. Threads: the game's thread only, except LoopHost::wake.
@@ -64,7 +73,7 @@ virtual void sleep_until(std::int64_t deadline_us) noexcept=0;
 // From any thread: ends the current or the next sleep.
 virtual void wake() noexcept=0;
 };
-// How main() ended: it returned, an exception nobody caught, exit() (which no script can call yet), or anything else that stopped it.
+// How the game ended: main() returned, an exception of main()'s nobody caught, exit(), or anything else that stopped main().
 enum class MainEnd{finished,exception,exited,aborted};
 class Scheduler{
 public:
@@ -76,7 +85,7 @@ Scheduler(const Scheduler&)=delete;
 Scheduler& operator=(const Scheduler&)=delete;
 // Without a report, an exception is only in the coroutine's error and in main()'s context.
 void set_exception_report(ExceptionReport report) noexcept{report_=std::move(report);}
-// Runs main_function as the first coroutine until it ends, then cancels all others. Not from a script call.
+// Runs main_function as the first coroutine until it ends or a script exits, then cancels all others. Not from a script call.
 MainEnd run_main(asIScriptFunction* main_function);
 // main()'s context; null before the first run_main and after release() or reset().
 asIScriptContext* main_context() const noexcept{return main_context_;}
@@ -92,6 +101,11 @@ void release() noexcept;
 void reset() noexcept;
 // The script functions wait and yield; name is the one in the error text.
 void wait(std::int64_t milliseconds,const char* name) noexcept;
+// The script function exit (see above). Before run_main it raises "exit() cannot be used before main() starts" and ends nothing. Only
+// from a script call.
+void exit(int code) noexcept;
+// The code of the exit() that ended the last run_main; only meaningful after MainEnd::exited.
+int exit_code() const noexcept{return exit_code_;}
 // Null while a coroutine can be started, otherwise the text of the exception that says why not:
 // "coroutine() cannot be used before main() starts" or "coroutine() cannot be used after main() has ended".
 const char* start_refusal() const noexcept;
@@ -109,7 +123,7 @@ static constexpr std::int64_t next_turn=std::numeric_limits<std::int64_t>::min()
 static constexpr std::int64_t never=std::numeric_limits<std::int64_t>::max();
 static constexpr std::size_t main_index=0;
 static constexpr std::size_t nobody=std::numeric_limits<std::size_t>::max();
-// Before main() starts, while it runs, and after it has ended.
+// Before main() starts, while it runs, and after it has ended or a script has exited.
 enum class Phase{before,running,over};
 // What a turn looks at for each coroutine, side by side in memory.
 struct Entry{
@@ -141,6 +155,9 @@ LoopHost& host_;
 ExceptionReport report_;
 asIScriptContext* main_context_=nullptr;
 int main_state_=0;
+// Whether a script exited in the running or the last run_main while the game still ran, and the code it gave.
+bool exited_=false;
+int exit_code_=0;
 // While run_main runs: main() first, then the others in the order they were started.
 std::vector<Entry> entries_;
 // How many entries belong to ended coroutines.
@@ -152,8 +169,8 @@ asIScriptContext* current_context_=nullptr;
 Coroutine* last_to_clean_=nullptr;
 Phase phase_=Phase::before;
 };
-// Registers void wait(int ms), void yield(), the funcdefs coroutine_function and coroutine_args_function and the type coroutine on
-// scheduler, which must be the engine's only one. After the string and the dictionary. Throws std::runtime_error naming the declaration
-// when the engine refuses one.
+// Registers void wait(int ms), void yield(), void exit(int code = 0), the funcdefs coroutine_function and coroutine_args_function and the
+// type coroutine on scheduler, which must be the engine's only one. After the string and the dictionary. Throws std::runtime_error naming
+// the declaration when the engine refuses one.
 void register_loop(asIScriptEngine* engine,Scheduler& scheduler);
 }
