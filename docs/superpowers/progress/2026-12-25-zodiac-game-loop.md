@@ -64,5 +64,7 @@ Fourth review, of 4c73b8e..ba03d3e: five of the six findings are fixed, but not 
 - Minor 1: a failed initializer still names the wrong file and line when a class with a mixin from another file is copied and the generated copy constructor itself raises the exception. The cause is older than this branch: `asCCompiler::CompileMemberInitializationCopy` does not switch to the mixin's file, as `CompileMemberInitialization` does. The same happens inside `main()`. The reviewer tried a fix of a few lines for the initializer section patch: both cases then named the right place. It needs a copy case in the mixin test.
 - Nit 1: the test of a `vsnprintf` that always fails does not check that it failed; add `CHECK(refused==1);`.
 
-1. The owner decides: one more fix round for these two, or close Task 1 with them noted here.
+2026-12-25, the owner's decision: fix these two, then go on through the tasks of this plan without asking before each one, until the game loop and the window are finished. Every task still needs a green CI and a clean review before the next one starts. The merge to main, and decisions about how the engine behaves for a game developer, still go to the owner.
+
+1. The fourth fix round is running. Then a green CI, a review of it, and Task 2.
 2. Ask the owner before starting Task 2.
