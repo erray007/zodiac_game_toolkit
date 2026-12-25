@@ -538,17 +538,32 @@ CHECK(lines[1].level==ZODIAC_LOG_ERROR);
 
 TEST_CASE("a failed global initializer names the file of the line that threw, also when that line is a mixin's in another file")
 {
-// The constructor of thing is declared in main.zs and runs the initializer that stands in lib.zs, a line main.zs does not have.
+struct Case{
+const char* main;
+const char* lib;
+std::vector<std::string> expected;
+};
+// The constructor of thing is declared in main.zs and runs the member's code that stands in lib.zs, on a line main.zs does not have:
+// its initializer, and in the copy constructor the engine generates, its copy.
+const Case cases[]{
+{"#include \"lib.zs\"\nclass thing:part{}\nthing g_thing;\nvoid main(){}\n",
+"mixin class part\n{\nint first=0;\n\n\n\n\n\nint second=1/(file_exists(\"fail\")?0:1);\n}\n",
+{"main.zs:3:7: error: Failed to initialize global variable 'g_thing'","lib.zs:9: runtime error: Divide by zero"}},
+{"#include \"lib.zs\"\nclass thing:part{}\nthing g_first;\nthing g_second(g_first);\nvoid main(){}\n",
+"class bad\n{\nbad&opAssign(const bad&in o){if(file_exists(\"fail\"))throw(\"stop\");return this;}\n}\nmixin class part\n{\n\narray<bad> b(1);\n}\n",
+{"main.zs:4:7: error: Failed to initialize global variable 'g_second'","lib.zs:8: runtime error: An exception occurred in a nested call"}}};
+for(const Case& one:cases){
+const std::vector<std::string>& expected=one.expected;
+CAPTURE(expected[1]);
 const TempDir folder;
 fs::create_directories(folder.dir()/"flags");
 std::ofstream(folder.dir()/"flags"/"fail").put('x');
-std::ofstream(folder.dir()/"main.zs",std::ios::binary)<<"#include \"lib.zs\"\nclass thing:part{}\nthing g_thing;\nvoid main(){}\n";
-std::ofstream(folder.dir()/"lib.zs",std::ios::binary)<<"mixin class part\n{\nint first=0;\n\n\n\n\n\nint second=1/(file_exists(\"fail\")?0:1);\n}\n";
+std::ofstream(folder.dir()/"main.zs",std::ios::binary)<<one.main;
+std::ofstream(folder.dir()/"lib.zs",std::ios::binary)<<one.lib;
 zodiac::Project project;
 project.root=folder.dir();
 project.main_script=folder.dir()/"main.zs";
 project.name="mixed";
-const std::vector<std::string> expected{"main.zs:3:7: error: Failed to initialize global variable 'g_thing'","lib.zs:9: runtime error: Divide by zero"};
 std::vector<Line> lines;
 zodiac::Diagnostics diagnostics;
 diagnostics.add_sink(std::make_unique<MemorySink>(lines));
@@ -574,8 +589,59 @@ REQUIRE(runtime.vfs().mount_folder("/",folder.dir()/"flags",false));
 CHECK(runtime.load_bytecode(project,bytecode,{})==1);
 INFO(join(lines));
 REQUIRE(lines.size()==2);
-if(strip)CHECK(lines[1].text=="main.zs: runtime error: Divide by zero (line unknown)");
+if(strip)CHECK(lines[1].text=="main.zs"+expected[1].substr(expected[1].find(": "))+" (line unknown)");
 else CHECK(texts(lines)==expected);
+}
+}
+}
+
+TEST_CASE("an exception in main() names file and line together in its first line and call stack, with a mixin from another file")
+{
+struct Case{
+std::string what;
+const char* main;
+const char* lib;
+std::vector<std::string> expected;
+};
+const std::string nested="An exception occurred in a nested call";
+constexpr const char* numbers="\n\n\n\n\n\n\nmixin class part\n{\nint first=5;\nint second;\n}\n";
+const Case cases[]{
+{"the generated copy constructor copies a mixin's member",
+"#include \"lib.zs\"\nclass thing:part{}\nvoid main()\n{\nthing a;\nthing b(a);\n}\n",
+"class bad\n{\nbad&opAssign(const bad&in o){throw(\"stop\");return this;}\n}\nmixin class part\n{\n\narray<bad> b(1);\n}\n",
+{"lib.zs:8: runtime error: "+nested,"  at thing::thing (lib.zs:8)","  at thing (main.zs)","  at main (main.zs:6)"}},
+// The base class's constructor is called from the class itself, whatever members of the mixin come before or after the call.
+{"the generated constructor calls the base class's",
+"#include \"lib.zs\"\nclass base{base(){throw(\"stop\");}}\nclass thing:base,part{}\nvoid main()\n{\nthing a;\n}\n",numbers,
+{"main.zs:2: runtime error: stop","  at base::base (main.zs:2)","  at thing::thing (main.zs:3)","  at thing (main.zs)","  at main (main.zs:6)"}},
+{"the generated constructor calls the base class's before its first line",
+"#include \"lib.zs\"\nclass base{base(){throw(\"stop\");}}\nclass thing:base,part{}\nvoid main()\n{\nthing a;\n}\n",
+"\n\n\n\n\n\n\nmixin class part\n{\nint first=5;\n}\n",
+{"main.zs:2: runtime error: stop","  at base::base (main.zs:2)","  at thing::thing (main.zs:3)","  at thing (main.zs)","  at main (main.zs:6)"}},
+{"a written constructor calls the base class's before its first line",
+"#include \"lib.zs\"\nclass base{base(){throw(\"stop\");}}\nclass thing:base,part\n{\nthing()\n{\n}\n}\nvoid main()\n{\nthing a;\n}\n",
+"\n\n\n\n\n\n\nmixin class part\n{\nint first=5;\n}\n",
+{"main.zs:2: runtime error: stop","  at base::base (main.zs:2)","  at thing::thing (main.zs:6)","  at thing (main.zs)","  at main (main.zs:11)"}},
+{"the generated copy constructor calls the base class's",
+"#include \"lib.zs\"\nclass base{base(){}base(const base&in o){throw(\"stop\");}}\nclass thing:base,part{}\nvoid main()\n{\nthing a;\nthing b(a);\n}\n",numbers,
+{"main.zs:2: runtime error: stop","  at base::base (main.zs:2)","  at thing::thing (main.zs:3)","  at thing (main.zs)","  at main (main.zs:7)"}}};
+for(const Case& one:cases){
+CAPTURE(one.what);
+const TempDir folder;
+std::ofstream(folder.dir()/"main.zs",std::ios::binary)<<one.main;
+std::ofstream(folder.dir()/"lib.zs",std::ios::binary)<<one.lib;
+zodiac::Project project;
+project.root=folder.dir();
+project.main_script=folder.dir()/"main.zs";
+project.name="mixed";
+std::vector<Line> lines;
+zodiac::Diagnostics diagnostics;
+diagnostics.add_sink(std::make_unique<MemorySink>(lines));
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.build(project)==0);
+CHECK(runtime.run()==1);
+INFO(join(lines));
+CHECK(texts(lines)==one.expected);
 }
 }
 

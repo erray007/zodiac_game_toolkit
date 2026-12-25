@@ -1,12 +1,91 @@
 Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
 Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-long-format.patch.
 
-When an exception ends a global variable's initializer, asCModule::InitGlobalProp writes the message "Exception '<text>' in
-'<function>'" with the row the exception was raised at, but with the section its function is declared in. These can belong to
-different files: the constructor of a class that includes a mixin class also runs the mixin's member initializers, which stand in
-the mixin's file. The message then named a line of the wrong file. Section and row now both come from GetExceptionLineNumber. As
-before, a function the engine generates to create an array's objects, and stripped bytecode, have no section.
+The constructor of a class that includes a mixin class also runs the code of the mixin's members, which stand in the mixin's file.
+Three places joined a line of one file with the name of another:
+- When an exception ends a global variable's initializer, asCModule::InitGlobalProp writes the message "Exception '<text>' in
+  '<function>'" with the row the exception was raised at, but with the section its function is declared in. Section and row now
+  both come from GetExceptionLineNumber. As before, a function the engine generates to create an array's objects, and stripped
+  bytecode, have no section.
+- The copy constructor the engine generates turned a mixin member's position into a line with the line table of the class's file.
+  asCCompiler::CompileMemberInitializationCopy now switches to the member's script, as CompileMemberInitialization does.
+- The call of the base class's constructor (or copy constructor) that the compiler adds to a constructor had no line. When it came
+  first, it got the line of the first member after it with the class's file; otherwise it got the place of the member before it.
+  It now has a line of its own: the class's declaration, or the start of the body of a constructor the script declares.
 
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -172,6 +172,8 @@ int asCCompiler::CompileDefaultCopyConstructor(asCBuilder* in_builder, asCScript
+ 	// If the class is derived from another, then the base class' copy constructor must be called
+ 	if (outFunc->objectType->derivedFrom)
+ 	{
++// Zodiac (altered source): the call has a line of its own, the class's. Without it, it took that of a neighbouring member.
++		LineInstr(&byteCode, in_node->tokenPos);
+ 		if (outFunc->objectType->derivedFrom->beh.copyconstruct)
+ 		{
+ 			asCExprContext ctx(engine);
+@@ -297,6 +299,8 @@ int asCCompiler::CompileDefaultConstructor(asCBuilder *in_builder, asCScriptCode
+ 			Error(TXT_BASE_DOESNT_HAVE_DEF_CONSTR, in_node);
+
+ 		// Call the base class' default constructor
++// Zodiac (altered source): with a line of its own, as in CompileDefaultCopyConstructor.
++		LineInstr(&byteCode, in_node->tokenPos);
+ 		byteCode.InstrSHORT(asBC_PSF, 0);
+ 		byteCode.Instr(asBC_RDSPtr);
+ 		byteCode.Call(asBC_CALL, outFunc->objectType->derivedFrom->beh.construct, AS_PTR_SIZE, 0);
+@@ -595,11 +599,13 @@ void asCCompiler::CompileMemberInitializationCopy(asCByteCode* bc)
+
+ 		// Check if the property is inherited
+ 		asCScriptNode* declNode = 0;
++		asCScriptCode* declScript = 0;
+ 		for (asUINT m = 0; m < m_classDecl->propInits.GetLength(); m++)
+ 		{
+ 			if (m_classDecl->propInits[m].name == prop->name)
+ 			{
+ 				declNode = m_classDecl->propInits[m].declNode;
++				declScript = m_classDecl->propInits[m].file;
+ 				break;
+ 			}
+ 		}
+@@ -607,6 +613,10 @@ void asCCompiler::CompileMemberInitializationCopy(asCByteCode* bc)
+ 		// If declNode is null then the property was inherited
+ 		if (declNode)
+ 		{
++// Zodiac (altered source): the member of a mixin class is declared in the mixin's script, as in CompileMemberInitialization.
++			asCScriptCode* origScript = script;
++			script = declScript;
++
+ 			// Add a line instruction with the position of the declaration
+ 			LineInstr(bc, declNode->tokenPos);
+
+@@ -653,6 +663,8 @@ void asCCompiler::CompileMemberInitializationCopy(asCByteCode* bc)
+
+ 			ctx.bc.OptimizeLocally(tempVariableOffsets);
+ 			bc->AddCode(&ctx.bc);
++
++			script = origScript;
+ 		}
+ 	}
+ }
+@@ -838,6 +850,8 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
+ 				if (outFunc->objectType->derivedFrom->beh.construct)
+ 				{
+ 					// Call base class' constructor
++// Zodiac (altered source): with a line of its own, as in CompileDefaultCopyConstructor.
++					LineInstr(&byteCode, blockBegin->tokenPos);
+ 					asCByteCode tmpBC(engine);
+ 					tmpBC.InstrSHORT(asBC_PSF, 0);
+ 					tmpBC.Instr(asBC_RDSPtr);
+@@ -881,6 +895,8 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
+ 						CompileMemberInitialization(&byteCode, true);
+
+ 						// Call base class' constructor
++// Zodiac (altered source): with a line of its own, as in CompileDefaultCopyConstructor.
++						LineInstr(&byteCode, blockBegin->tokenPos);
+ 						asCByteCode tmpBC(engine);
+ 						tmpBC.InstrSHORT(asBC_PSF, 0);
+ 						tmpBC.Instr(asBC_RDSPtr);
 diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
 --- a/angelscript/source/as_module.cpp
 +++ b/angelscript/source/as_module.cpp
