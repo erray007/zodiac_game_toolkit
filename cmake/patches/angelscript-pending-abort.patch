@@ -11,6 +11,8 @@ When a request to abort and an exception meet:
   begins. An exception that a try around it would have caught ends there, and the execution ends as aborted. Any other goes on through
   the native functions and nested calls around it, and the execution ends with it, so that it can be reported.
 - An exception out of a destructor is ignored, as ever; the request that came with it is not.
+- A destructor a native function runs between a call that crashed and passing the exception on does not change the order of a request
+  that came behind that crash.
 RequestAbort keeps the order next to the request, and so does the marker of a nested call.
 
 Lost requests:
@@ -435,7 +437,7 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
 --- a/angelscript/source/as_context.h
 +++ b/angelscript/source/as_context.h
-@@ -174,6 +174,15 @@ public:
+@@ -174,6 +174,16 @@ public:
  	void CallScriptFunction(asCScriptFunction *func);
  	void CallInterfaceMethod(asCScriptFunction *func);
  	void PrepareScriptFunction();
@@ -445,13 +447,14 @@ diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
 +	int  RequestAbort(bool behindException);
 +	void PassOnAbort();
 +	bool IsAbortRequested() const { return m_doAbort; }
++	bool IsAbortBehindException() const { return m_doAbort && m_abortBehindException; }
 +// Zodiac (altered source): whether the execution is about to stop, so a native function that assigns object after object has no more
 +// opAssign to call. The result of an assignment does not reach it.
 +	bool IsStopping() const { return m_doAbort || m_status == asEXECUTION_EXCEPTION; }
 
  	void SetProgramPointer();
 
-@@ -196,6 +205,7 @@ public:
+@@ -196,6 +206,7 @@ public:
  	asEContextState m_status;
  	bool            m_doSuspend;
  	bool            m_doAbort;
@@ -470,14 +473,33 @@ diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scri
  #include "as_texts.h"
 
  BEGIN_AS_NAMESPACE
-@@ -740,13 +741,20 @@ void asCScriptObject::CallDestructor()
+@@ -667,6 +668,7 @@ void asCScriptObject::CallDestructor()
+ 	asIScriptContext *ctx = 0;
+ 	bool isNested = false;
+ 	bool doAbort = false;
++	bool behind = false; // Zodiac (altered source): whether the interrupted execution already had a request behind an exception
+
+ 	// Make sure the destructor is called once only, even if the
+ 	// reference count is increased and then decreased again
+@@ -686,6 +688,8 @@ void asCScriptObject::CallDestructor()
+ 				ctx = asGetActiveContext();
+ 				if( ctx )
+ 				{
++// Zodiac (altered source): asked before PushState, as the nested call takes the request off the context.
++					behind = static_cast<asCContext*>(ctx)->IsAbortBehindException();
+ 					if( ctx->GetEngine() == objType->GetEngine() && ctx->PushState() == asSUCCESS )
+ 						isNested = true;
+ 					else
+@@ -740,13 +744,21 @@ void asCScriptObject::CallDestructor()
  			ctx->PopState();
 
  			// Forward any request to abort the execution to the outer call
 -			if( doAbort )
-+// Zodiac (altered source): also one that came behind an exception. The exception ends here, so the request is no longer behind it.
+-				ctx->Abort();
++// Zodiac (altered source): also one that came behind an exception. The destructor's own exception ends here, so a request out of its
++// clean up is no longer behind it; one the interrupted execution already had keeps its order, as its exception may still be on its way.
 +			if( doAbort || static_cast<asCContext*>(ctx)->IsAbortRequested() )
- 				ctx->Abort();
++				static_cast<asCContext*>(ctx)->RequestAbort(behind);
  		}
  		else
  		{
@@ -492,7 +514,7 @@ diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scri
  		}
  	}
  }
-@@ -967,6 +975,9 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+@@ -967,6 +979,9 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
  			bool isNested = false;
 
  			ctx = asGetActiveContext();

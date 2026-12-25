@@ -110,7 +110,9 @@ REQUIRE(script.engine->RegisterGlobalFunction("void suspend_context()",asFUNCTIO
 REQUIRE(script.engine->RegisterGlobalFunction("bool said(const string&in text)",asMETHOD(LoopFixture,said),asCALL_THISCALL_ASGLOBAL,this)>=0);
 REQUIRE(script.engine->RegisterGlobalFunction("int used(int n)",asMETHOD(LoopFixture,used),asCALL_THISCALL_ASGLOBAL,this)>=0);
 REQUIRE(script.engine->RegisterGlobalFunction("string used_text()",asMETHOD(LoopFixture,used_text),asCALL_THISCALL_ASGLOBAL,this)>=0);
+REQUIRE(script.engine->RegisterObjectMethod("string","string used_method() const",asMETHOD(LoopFixture,used_method),asCALL_THISCALL_OBJFIRST,this)>=0);
 REQUIRE(script.engine->RegisterGlobalFunction("void abort_main()",asMETHOD(LoopFixture,abort_main),asCALL_THISCALL_ASGLOBAL,this)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("void call_and_destroy(coroutine_function@ function)",asMETHOD(LoopFixture,call_and_destroy),asCALL_THISCALL_ASGLOBAL,this)>=0);
 REQUIRE(script.engine->RegisterGlobalFunction("string abort_and_fail()",asFUNCTION(abort_and_fail),asCALL_CDECL)>=0);
 REQUIRE(script.engine->RegisterGlobalFunction("string suspend_and_fail()",asFUNCTION(suspend_and_fail),asCALL_CDECL)>=0);
 REQUIRE(script.engine->RegisterGlobalFunction("void collect()",asMETHOD(LoopFixture,collected_objects),asCALL_THISCALL_ASGLOBAL,this)>=0);
@@ -142,9 +144,34 @@ zodiac::String used_text()
 used(0);
 return zodiac::String("used");
 }
+// A native method of string that is not its destructor.
+zodiac::String used_method(const zodiac::String* text)
+{
+used(0);
+return *text;
+}
 void abort_main()
 {
 if(scheduler.main_context())scheduler.main_context()->Abort();
+}
+// Calls function, which fails, on the active context. When that call is over it destroys an object of the script's class bystander, whose
+// destructor is one more call on that context, and only then raises the exception again. Without a function, it raises one of its own.
+void call_and_destroy(asIScriptFunction* function)
+{
+auto* const object=static_cast<asIScriptObject*>(script.engine->CreateScriptObject(script.engine->GetModule("test")->GetTypeInfoByName("bystander")));
+REQUIRE(object!=nullptr);
+std::string text="failed";
+if(function){
+asIScriptContext* const context=asGetActiveContext();
+REQUIRE(context->PushState()>=0);
+REQUIRE(context->Prepare(function)>=0);
+CHECK(context->Execute()==asEXECUTION_EXCEPTION);
+text=context->GetExceptionString();
+CHECK(context->PopState()>=0);
+function->Release();
+}
+object->Release();
+zodiac::raise_script_exception(text.c_str());
 }
 // The objects the garbage collector knows, after a full collection.
 asUINT collected_objects()
@@ -895,6 +922,36 @@ CHECK(loop.number("g_late")>0);
 }
 }
 
+TEST_CASE("a crash is kept when the native function around it destroys an object before it passes the exception on")
+{
+// The destructor is a call of its own on the context that holds the request to stop, and must not make it look older than the crash. One
+// that asks to stop itself comes behind the crash as well.
+constexpr std::string_view prelude=
+"coroutine@ g_self;\n"
+"class owner{~owner(){note(\"owner\");request();}}\n"
+"void crash(){owner k;throw(\"crash\");}\n";
+for(const std::string request:{"g_self.cancel();","abort_context();"}){
+for(const std::string bystander:{"class bystander{~bystander(){note(\"bystander\");}}\n","class bystander{~bystander(){owner k;}}\n","class base{~base(){owner k;}}class bystander:base{~bystander(){owner k;throw(\"ignored\");}}\n"}){
+CAPTURE(request);
+CAPTURE(bystander);
+const std::string source=std::string(prelude)+bystander+"void request(){"+request+"}\n";
+LoopFixture loop;
+CHECK(loop.run((source+"void job(){call_and_destroy(crash);note(\"never\");}\n"
+"void main(){@g_self=coroutine(job);wait(5);note(g_self.running?\"alive\":g_self.error);}").c_str())==MainEnd::finished);
+CHECK(loop.noted.starts_with("owner "));
+CHECK(loop.noted.ends_with(" !crash! crash "));
+if(request.starts_with("g_self"))continue;
+LoopFixture ending;
+CHECK(ending.run((source+"void main(){call_and_destroy(crash);note(\"never\");}").c_str())==MainEnd::exception);
+CHECK(ending.noted.ends_with(" !crash! "));
+}
+}
+// The other way round: the request comes out of the destructor, and the exception only then.
+LoopFixture loop;
+CHECK(loop.run("class bystander{~bystander(){abort_context();}}\nvoid main(){call_and_destroy(null);note(\"never\");}")==MainEnd::aborted);
+CHECK(loop.noted=="");
+}
+
 TEST_CASE("a request to stop reaches the script from any number of contexts below it")
 {
 // Destructors run on contexts of their own while the stack below them is cleaned up. The request is made at the end of one, by the
@@ -1068,6 +1125,8 @@ constexpr std::string_view prelude=
 "thing@ replace(const thing&in a){end e;return thing(9);}\n"
 "string busy(){if(yes()&&used(1)==1)used(1);int i=0;while(used(1)==1){end e;if(++i>1)break;}return long_text+\"4\";}\n"
 "string marked(){return text()+used_text();}\n"
+// A native call right before the return that looks like the destructors there: no arguments, on a value of the function's own.
+"string last(){return text().used_method();}\n"
 "thing@ g_kept;funcdef void sizer(int);\n"
 "bool less(const int&in a,const int&in b){end e;return a<b;}\n"
 "bool pair_less(const string&in a,const dictionary_value&in x,const string&in b,const dictionary_value&in y){end e;string s=a+b;return a<b;}\n"
@@ -1107,6 +1166,7 @@ for(const char* const body:{
 "counter c;c.p=c[1]+used(1);used(c.p);c.p+=used(1);",
 "if(exchange(handle())!is null&&used(1)==1)used(1);if(replace(thing(1))!is null&&used(1)==1)used(1);exchange(thing(1)).number();used(1);",
 "string s=busy()+marked();used(1);",
+"string s=last();used(1);",
 "array<thing> v;sizer@ f=sizer(v.resize);int i=0;while(used(1)==1&&i<3){i++;f(i);}used(1);",
 "used(exchange(handle()).n);thing@ t=handle();thing@ u=handle();used((@t=u).n);@g_kept=handle();used((@g_kept=u).n);",
 "@g_kept=handle();used(1);bool b=(@g_kept=null)is null&&used(1)==1;thing@ t=handle();b=(@t=null)is null&&used(1)==1;used(1);",

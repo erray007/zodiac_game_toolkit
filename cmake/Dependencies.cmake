@@ -4,8 +4,8 @@ set(FETCHCONTENT_QUIET ON)
 # nearest double or float, an exception in a nested call is no longer cleaned up twice (heap corruption) when an outer frame is in a try
 # block, an engine message longer than about 1000 characters no longer crashes, an exception in a global variable's initializer or in a
 # class's constructor is reported with the file its line is in, and a request to abort a running script stops it at that call, whatever is
-# being called, and never takes the place of an exception. The hashes of the patches and of the script that applies them are on the
-# command line (the script ignores them) so that FetchContent applies the patches again when one changes.
+# being called, and does not hide an uncaught exception that came before it. The hashes of the patches and of the script that applies them
+# are on the command line (the script ignores them) so that FetchContent applies the patches again when one changes.
 find_package(Git REQUIRED)
 set(ZODIAC_AS_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-exact-literals.patch")
 set(ZODIAC_AS_NESTED_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-nested-exception.patch")
