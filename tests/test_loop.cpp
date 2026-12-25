@@ -1,11 +1,13 @@
-// Tests the game loop (core/loop/scheduler.hpp and platform/sleeper.hpp): wait and yield on a fake LoopHost, whose clock moves only
-// when the loop sleeps, so every deadline is exact and nothing takes real time; the same functions through a ScriptRuntime on the
-// real clock; and the real sleeper, whose median is printed (the machine may be shared, so only a gross error fails).
+// Tests the game loop (core/loop/scheduler.hpp, core/loop/coroutine.hpp and platform/sleeper.hpp): wait, yield and coroutine on a fake
+// LoopHost, whose clock moves only when the loop sleeps, so every deadline is exact and nothing takes real time; the same functions
+// through a ScriptRuntime on the real clock; and the real sleeper, whose median is printed (the machine may be shared, so only a
+// gross error fails).
 #include "script_fixture.hpp"
 #include <core/diagnostics.hpp>
 #include <core/loop/scheduler.hpp>
 #include <core/project_file.hpp>
 #include <core/script_runtime.hpp>
+#include <core/types/script_calls.hpp>
 #include <platform/clock.hpp>
 #include <platform/sleeper.hpp>
 #include <algorithm>
@@ -63,8 +65,19 @@ clock_us=std::max(clock_us,deadline_us-early);
 void wake() noexcept override{}
 };
 
-// A script engine with the loop's functions on a fake host. advance(ms) in a script moves the fake clock, as work would.
+void abort_active()
+{
+asGetActiveContext()->Abort();
+}
+void suspend_active()
+{
+asGetActiveContext()->Suspend();
+}
+// A script engine with the loop's functions on a fake host. advance(ms) in a script moves the fake clock, as work would; note(text)
+// adds text to noted; collect() runs a full garbage collection; abort_context() and suspend_context() stop the running script as a
+// plugin could. The uncaught exceptions the scheduler hands over are noted too, as "!<text>! ".
 struct LoopFixture{
+std::string noted;
 zodiac_test::ScriptFixture script;
 std::vector<std::string> lines;
 zodiac::Diagnostics diagnostics;
@@ -74,7 +87,12 @@ LoopFixture():scheduler(script.engine,diagnostics,host)
 {
 diagnostics.add_sink(std::make_unique<MemorySink>(lines));
 zodiac::loop::register_loop(script.engine,scheduler);
+scheduler.set_exception_report([this](asIScriptContext& context){noted.append("!").append(context.GetExceptionString()).append("! ");});
 REQUIRE(script.engine->RegisterGlobalFunction("void advance(int ms)",asMETHOD(LoopFixture,advance_clock),asCALL_THISCALL_ASGLOBAL,this)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("void note(const string&in text)",asMETHOD(LoopFixture,note),asCALL_THISCALL_ASGLOBAL,this)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("void abort_context()",asFUNCTION(abort_active),asCALL_CDECL)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("void suspend_context()",asFUNCTION(suspend_active),asCALL_CDECL)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("void collect()",asMETHOD(LoopFixture,collected_objects),asCALL_THISCALL_ASGLOBAL,this)>=0);
 }
 ~LoopFixture()
 {
@@ -84,6 +102,15 @@ script.engine->DiscardModule("test");
 script.engine->GarbageCollect(asGC_FULL_CYCLE);
 }
 void advance_clock(int ms){host.clock_us+=std::int64_t{ms}*1000;}
+void note(const zodiac::String& text){noted.append(text.bytes()).push_back(' ');}
+// The objects the garbage collector knows, after a full collection.
+asUINT collected_objects()
+{
+script.engine->GarbageCollect(asGC_FULL_CYCLE);
+asUINT count=0;
+script.engine->GetGCStatistics(&count);
+return count;
+}
 MainEnd run(const char* source)
 {
 asIScriptModule* module=script.engine->GetModule("test",asGM_ALWAYS_CREATE);
@@ -107,13 +134,15 @@ return std::string(static_cast<const zodiac::String*>(module->GetAddressOfGlobal
 }
 };
 
-// Builds and runs script as a project of its own through a ScriptRuntime, on the real clock.
+// Builds and runs script as a project of its own through a ScriptRuntime, on the real clock. From bytecode, it is built first and then
+// loaded and run by another runtime, as zodiac build and a release do.
 struct Ran{
 int build=-1;
 int run=-1;
 std::vector<std::string> lines;
 };
-Ran run_project(std::string_view script,int times=1)
+enum class From{source,bytecode,stripped};
+Ran run_project(std::string_view script,int times=1,From from=From::source)
 {
 const fs::path folder=zodiac_test::unique_temp_folder();
 fs::create_directories(folder);
@@ -130,9 +159,17 @@ project.main_script=folder/"main.zs";
 project.name="loop_test";
 zodiac::Diagnostics diagnostics;
 diagnostics.add_sink(std::make_unique<MemorySink>(ran.lines));
+std::string bytecode;
+if(from!=From::source){
+zodiac::ScriptRuntime builder(diagnostics,{});
+REQUIRE(builder.build(project)==0);
+auto saved=builder.save_bytecode(from==From::stripped);
+REQUIRE(saved.has_value());
+bytecode=std::move(*saved);
+}
 zodiac::ScriptRuntime runtime(diagnostics,{});
 for(int i=0;i<times;++i){
-ran.build=runtime.build(project);
+ran.build=from==From::source?runtime.build(project):runtime.load_bytecode(project,bytecode,{});
 if(ran.build==0)ran.run=runtime.run();
 }
 }
@@ -385,6 +422,478 @@ INFO(joined(ran.lines));
 REQUIRE(ran.build==0);
 CHECK(ran.run==7);
 CHECK(ran.lines.empty());
+}
+
+TEST_CASE("a coroutine first runs on the next turn, then interleaves with main")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"void job(){note(\"c1\");wait(5);note(\"c2\");}\n"
+"void main(){coroutine c(job);note(c.running?\"m1\":\"dead\");wait(5);note(\"m2\");wait(5);note(c.running?\"alive\":\"m3\");}")==MainEnd::finished);
+CHECK(loop.noted=="m1 c1 m2 c2 m3 ");
+// The new coroutine's first turn comes at once, without a sleep.
+CHECK(loop.host.turn_starts==std::vector<std::int64_t>{start_us,start_us,start_us+5000,start_us+10000});
+CHECK(loop.host.sleeps==std::vector<std::int64_t>{start_us+5000,start_us+10000});
+}
+
+TEST_CASE("coroutines run in the order they were started, main first")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"void a(){note(\"a\");yield();note(\"a\");}\n"
+"void late(){note(\"late\");yield();note(\"late\");}\n"
+"void b(){note(\"b\");coroutine(late);yield();note(\"b\");}\n"
+"void c(){note(\"c\");yield();note(\"c\");}\n"
+"void main(){coroutine(a);coroutine(b);coroutine(c);for(int i=0;i<4;i++){note(\"main\");yield();}}")==MainEnd::finished);
+CHECK(loop.noted=="main main a b c main a b c late main late ");
+}
+
+TEST_CASE("each coroutine keeps its own deadline, also when a sleep ends early")
+{
+LoopFixture loop;
+loop.host.early_us={2000};
+CHECK(loop.run(
+"void quick(){wait(3);note(\"quick\");}\n"
+"void slow(){wait(7);note(\"slow\");}\n"
+"void main(){coroutine(slow);coroutine(quick);wait(10);}")==MainEnd::finished);
+CHECK(loop.noted=="quick slow ");
+CHECK(loop.host.sleeps==std::vector<std::int64_t>{start_us+3000,start_us+3000,start_us+7000,start_us+10000});
+// The first turn runs main, the second both others, the third (after the short sleep) nobody.
+CHECK(loop.host.turns==std::vector<bool>{true,true,false,true,true,true});
+}
+
+TEST_CASE("the dictionary reaches the function, and a method works through a delegate")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"class door{\n"
+"string name;\n"
+"door(const string&in n){name=n;}\n"
+"void open(){wait(1);note(name);}\n"
+"void open_for(dictionary@ args){wait(1);note(name+\"-\"+string(args[\"who\"]));args.set(\"done\",true);}\n"
+"}\n"
+"interface opener{void open();}\n"
+"class gate:opener{void open(){note(\"gate\");}}\n"
+"void greet(dictionary@ args){note(string(args[\"who\"]));args.set(\"done\",true);}\n"
+"void nothing(dictionary@ args){note(args is null?\"null\":\"some\");}\n"
+"int main(){\n"
+"dictionary greeting={{\"who\",\"ada\"}};\n"
+"coroutine(greet,greeting);\n"
+// The delegates and their objects live only in the coroutines; the last dictionary too.
+"coroutine(coroutine_function(door(\"oak\").open));\n"
+"dictionary visit={{\"who\",\"bob\"}};\n"
+"coroutine(coroutine_args_function(door(\"elm\").open_for),visit);\n"
+"opener@ way=gate();\n"
+"coroutine(coroutine_function(way.open));\n"
+"@way=null;\n"
+"coroutine(greet,dictionary={{\"who\",\"eve\"}});\n"
+"coroutine(nothing,null);\n"
+"wait(5);\n"
+"return greeting.exists(\"done\")&&visit.exists(\"done\")?1:0;}")==MainEnd::finished);
+CHECK(loop.noted=="ada gate eve null oak elm-bob ");
+CHECK(loop.returned()==1);
+}
+
+TEST_CASE("an uncaught exception ends only its coroutine")
+{
+constexpr std::string_view script=
+"void deeper()\n{\nwait(1);\narray<int> none;\nnone[3]=1;\n}\n"
+"void job()\n{\ndeeper();\n}\n"
+"int main()\n{\ncoroutine c(job);\nif(c.error!=\"\")return 1;\nwait(20);\nif(c.running)return 2;\nif(c.error!=\"index out of range\")return 3;\nreturn 7;\n}\n";
+struct Case{
+From from;
+std::vector<std::string> expected;
+};
+for(const Case& one:{
+Case{From::source,{"main.zs:5: runtime error: index out of range","  at deeper (main.zs:5)","  at job (main.zs:9)"}},
+Case{From::bytecode,{"main.zs:5: runtime error: index out of range","  at deeper (main.zs:5)","  at job (main.zs:9)"}},
+Case{From::stripped,{"main.zs: runtime error: index out of range (line unknown)","  at deeper","  at job"}}}){
+CAPTURE(static_cast<int>(one.from));
+const Ran ran=run_project(script,1,one.from);
+INFO(joined(ran.lines));
+CHECK(ran.run==7);
+CHECK(ran.lines==one.expected);
+}
+}
+
+TEST_CASE("an exception nobody reads is still reported, at once")
+{
+LoopFixture loop;
+CHECK(loop.run("void job(){note(\"job\");throw(\"lost\");}\nvoid next(){note(\"next\");}\nvoid main(){coroutine(job);coroutine(next);wait(5);note(\"end\");}")==MainEnd::finished);
+CHECK(loop.noted=="job !lost! next end ");
+}
+
+TEST_CASE("an exception without a text still leaves an error")
+{
+LoopFixture loop;
+CHECK(loop.run("string g_error;\nvoid job(){throw(\"\");}\nvoid main(){coroutine c(job);wait(5);g_error=c.error;}")==MainEnd::finished);
+CHECK(loop.text("g_error")=="unknown exception");
+}
+
+TEST_CASE("an exception out of a native function's callback ends the coroutine with its text")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"class thing{~thing(){note(\"gone\");}}\n"
+"bool bad(const int&in a,const int&in b){thing t;throw(\"in less\");return a<b;}\n"
+"void job(){thing t;array<int> v={3,1,2};v.sort(bad);note(\"not here\");}\n"
+"void main(){coroutine c(job);wait(5);note(c.error);}")==MainEnd::finished);
+CHECK(loop.noted=="gone !in less! gone in less ");
+}
+
+TEST_CASE("a native function can be a coroutine, and its exception names the main script and no line")
+{
+LoopFixture loop;
+CHECK(loop.run("int main(){coroutine c(yield);array<int> v={3,1,2};coroutine d(coroutine_function(v.sort));wait(5);return !c.running&&c.error==\"\"&&!d.running&&v[0]==1?1:0;}")==MainEnd::finished);
+CHECK(loop.returned()==1);
+// The engine would file such an exception under the first script it ever met, and has none at all from stripped bytecode.
+constexpr std::string_view script="int main()\n{\narray<int> none;\ncoroutine c(coroutine_function(none.remove_last));\nwait(5);\nreturn c.error==\"index out of range\"?7:3;\n}\n";
+for(const From from:{From::source,From::bytecode,From::stripped}){
+CAPTURE(static_cast<int>(from));
+const Ran ran=run_project(script,1,from);
+INFO(joined(ran.lines));
+CHECK(ran.run==7);
+CHECK(ran.lines==std::vector<std::string>{from==From::stripped?"main.zs: runtime error: index out of range (line unknown)":"main.zs: runtime error: index out of range","  at array::remove_last"});
+}
+}
+
+TEST_CASE("cancel destroys the local objects and never resumes")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"class thing{string name;thing(const string&in n){name=n;}~thing(){note(\"~\"+name);}}\n"
+"void inner(dictionary@ args){thing two(\"two\");wait(5);note(\"never\");}\n"
+"void job(dictionary@ args){thing one(\"one\");inner(args);note(\"never\");}\n"
+// A dictionary goes when the garbage collector has seen that nobody holds it any more, so collect() stands behind the cancel.
+"void main(){dictionary@ args={{\"x\",thing(\"three\")}};coroutine c(job,args);@args=null;wait(1);collect();note(\"cancel\");c.cancel();note(c.running?\"alive\":\"dead\");note(c.error==\"\"?\"clean\":\"error\");collect();wait(20);note(\"end\");}")==MainEnd::finished);
+CHECK(loop.noted=="cancel ~two ~one dead clean ~three end ");
+CHECK(loop.lines.empty());
+// Nothing was left to wait for but main.
+CHECK(loop.host.sleeps==std::vector<std::int64_t>{start_us+1000,start_us+21000});
+}
+
+TEST_CASE("a coroutine cancelled before its first turn never runs, and gives up its function and arguments")
+{
+LoopFixture loop;
+const asUINT before=loop.collected_objects();
+CHECK(loop.run(
+"class thing{~thing(){note(\"gone\");}void job(){note(\"never\");}}\n"
+"void job(dictionary@ args){note(\"never\");}\n"
+"void main(){\n"
+"coroutine c(job,dictionary={{\"x\",thing()}});collect();note(\"cancel\");c.cancel();note(c.running?\"alive\":\"dead\");collect();\n"
+"coroutine d(coroutine_function(thing().job));collect();note(\"again\");d.cancel();collect();wait(5);note(\"end\");}")==MainEnd::finished);
+// Each thing goes while its coroutine's handle is still there.
+CHECK(loop.noted=="cancel dead gone again gone end ");
+loop.scheduler.release();
+CHECK(loop.collected_objects()==before);
+}
+
+TEST_CASE("cancel twice, on an ended one, on itself, and on one due later in the same turn")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"class thing{string name;thing(const string&in n){name=n;}~thing(){note(\"~\"+name);}}\n"
+"coroutine@ g_self;coroutine@ g_first;coroutine@ g_later;\n"
+"void self(){thing t(\"self\");note(\"self\");try{g_self.cancel();note(\"never\");}catch{note(\"never\");}note(\"never\");}\n"
+"void first(){while(true){note(\"first\");wait(1);}}\n"
+"void killer(){wait(1);note(\"kill\");g_first.cancel();g_later.cancel();}\n"
+"void later(){thing t(\"later\");while(true){note(\"later\");wait(1);}}\n"
+"void last(){while(true){note(\"last\");wait(1);}}\n"
+"void brief(){}\n"
+"void main(){\n"
+"@g_self=coroutine(self);coroutine ended(brief);wait(1);\n"
+"note(g_self.running||ended.running?\"alive\":\"dead\");g_self.cancel();ended.cancel();ended.cancel();\n"
+"note(\"/\");@g_first=coroutine(first);coroutine(killer);@g_later=coroutine(later);coroutine(last);\n"
+"wait(1);wait(1);note(\"end\");}")==MainEnd::finished);
+CHECK(loop.noted=="self ~self dead / first later last first kill ~later last end ");
+CHECK(loop.lines.empty());
+}
+
+TEST_CASE("a coroutine that cancels the other jobs one by one skips and resumes none")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"array<coroutine@> g_jobs;int g_ran=0;\n"
+"void job(){while(true){g_ran++;yield();}}\n"
+"void main(){\n"
+"for(int i=0;i<10;i++)g_jobs.insert_last(coroutine(job));\n"
+"yield();g_ran=0;\n"
+// Each turn one job goes, from the middle, the front and the back in turn; every other one runs exactly once.
+"for(int left=10;left>0;left--){g_ran=0;int at=left%3==0?0:left%3==1?left-1:left/2;yield();if(g_ran!=left)note(\"wrong\");g_jobs[at].cancel();g_jobs.remove_at(at);}\n"
+"g_ran=0;yield();yield();if(g_ran!=0)note(\"wrong\");}")==MainEnd::finished);
+CHECK(loop.noted=="");
+}
+
+TEST_CASE("a coroutine that cancels itself inside a callback, a destructor or a constructor ends as a whole")
+{
+struct Case{
+const char* body;
+std::string expected;
+};
+for(const Case& one:{
+Case{"array<int> v={3,1,2};try{v.sort(killing);}catch{note(\"caught\");}","in "},
+Case{"{killer k;}","in "},
+Case{"try{array<maker> v(2);}catch{note(\"caught\");}","in "},
+Case{"maker m;","in "},
+// The stack is being cleaned up for the catch block: that goes on to its end. The catch block may get as far as its first call,
+// because the engine enters it just behind the instruction that would stop it.
+Case{"try{killer k;throw(\"x\");}catch{note(\"caught\");note(\"more\");}","in still caught "}}){
+CAPTURE(one.body);
+LoopFixture loop;
+CHECK(loop.run((std::string(
+"coroutine@ g_self;\n"
+"class thing{~thing(){note(\"gone\");}}\n"
+"bool killing(const int&in a,const int&in b){note(\"in\");g_self.cancel();note(\"still\");return a<b;}\n"
+"class killer{~killer(){note(\"in\");g_self.cancel();note(\"still\");}}\n"
+"class maker{maker(){note(\"in\");g_self.cancel();note(\"still\");}}\n"
+"void job(){thing t;")+one.body+"note(\"after\");}\n"
+"void main(){@g_self=coroutine(job);wait(5);note(g_self.running?\"alive\":\"dead\");note(g_self.error);}").c_str())==MainEnd::finished);
+CHECK(loop.noted==one.expected+"gone dead  ");
+CHECK(loop.lines.empty());
+}
+}
+
+TEST_CASE("a coroutine is cancelled from a callback of another one")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"coroutine@ g_other;\n"
+"class thing{~thing(){note(\"gone\");}}\n"
+"bool less(const int&in a,const int&in b){g_other.cancel();return a<b;}\n"
+"void job(){thing t;wait(100);note(\"never\");}\n"
+"int main(){@g_other=coroutine(job);wait(1);array<int> v={3,1,2};v.sort(less);return v[0]*100+v[1]*10+v[2];}")==MainEnd::finished);
+CHECK(loop.returned()==123);
+CHECK(loop.noted=="gone ");
+}
+
+TEST_CASE("a destructor that waits raises the callback text and the cleanup finishes")
+{
+const std::string callback="wait() cannot be used inside a callback called by native code";
+for(const char* end:{"wait(100);","return;","throw(\"stop\");","g_self.cancel();"}){
+CAPTURE(end);
+LoopFixture loop;
+CHECK(loop.run((std::string(
+"string g_text;coroutine@ g_self;\n"
+"class thing{~thing(){note(\"gone\");}}\n"
+"class waiter{thing inside;~waiter(){try{wait(5);}catch{g_text=exception_info();}wait(5);note(\"never\");}}\n"
+"void job(){thing one;waiter w;thing two;")+end+"}\n"
+"void main(){@g_self=coroutine(job);wait(1);g_self.cancel();wait(1);}").c_str())==MainEnd::finished);
+CHECK(loop.text("g_text")==callback);
+std::string gone=loop.noted;
+if(gone.starts_with("!stop! "))gone.erase(0,7);
+CHECK(gone=="gone gone gone ");
+CHECK(loop.host.sleeps.size()==2);
+}
+}
+
+TEST_CASE("destructors run by a cleanup may cancel, start and throw")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"coroutine@ g_a;coroutine@ g_b;coroutine@ g_c;\n"
+// Each one's cleanup cancels the next one, itself and the one whose cleanup is going on.
+"class chain{coroutine@ next;string name;chain(const string&in n,coroutine@ c){name=n;@next=c;}\n"
+"~chain(){note(\"~\"+name);if(next !is null)next.cancel();g_a.cancel();g_b.cancel();note(name);coroutine(born);throw(\"ignored\");}}\n"
+"void born(){note(\"born\");}\n"
+"void a(){chain x(\"a\",g_b);wait(100);note(\"never\");}\n"
+"void b(){chain x(\"b\",g_c);wait(100);note(\"never\");}\n"
+"void c(){chain x(\"c\",null);wait(100);note(\"never\");}\n"
+"void main(){@g_a=coroutine(a);@g_b=coroutine(b);@g_c=coroutine(c);wait(1);g_a.cancel();note(\"/\");wait(200);\n"
+"note(g_a.running||g_b.running||g_c.running?\"alive\":\"dead\");}")==MainEnd::finished);
+CHECK(loop.noted=="~a ~b ~c c b a / born born born dead ");
+CHECK(loop.lines.empty());
+}
+
+TEST_CASE("running is already false and the error set while an ended coroutine is cleaned up")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"coroutine@ g_job;\n"
+"class seer{~seer(){note(g_job.running?\"alive\":\"dead\");note(g_job.error);}}\n"
+"void job(){seer s;throw(\"why\");}\n"
+"void main(){@g_job=coroutine(job);wait(1);}")==MainEnd::finished);
+CHECK(loop.noted=="!why! dead why ");
+}
+
+TEST_CASE("a coroutine's last handle may go inside its own cancel")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"coroutine@ g_job;\n"
+"class dropper{~dropper(){@g_job=null;note(\"dropped\");}}\n"
+"void job(){dropper d;wait(100);}\n"
+"void main(){@g_job=coroutine(job);wait(1);g_job.cancel();note(g_job is null?\"null\":\"kept\");wait(1);}")==MainEnd::finished);
+CHECK(loop.noted=="dropped null ");
+}
+
+TEST_CASE("dropping the last handle does not stop the job")
+{
+LoopFixture loop;
+CHECK(loop.run("void job(){wait(1);note(\"one\");wait(1);note(\"two\");}\nvoid main(){{coroutine c(job);}coroutine(job);wait(5);}")==MainEnd::finished);
+CHECK(loop.noted=="one one two two ");
+}
+
+TEST_CASE("an ended coroutine gives up its stack and function, whatever cycle runs through them")
+{
+LoopFixture loop;
+const asUINT before=loop.collected_objects();
+CHECK(loop.run(
+"int g_alive=0;\n"
+// The object holds its coroutine, whose function and stack hold the object; the dictionary holds its own coroutine.
+"class door{coroutine@ job;coroutine@ other;string end;door(const string&in e){g_alive++;end=e;@job=coroutine(coroutine_function(open));}~door(){g_alive--;}\n"
+"void open(){door@ me=this;dictionary args;@args[\"me\"]=me;@other=coroutine(coroutine_args_function(walk),args);@args[\"job\"]=other;wait(2);if(end==\"throw\")throw(end);if(end==\"wait\")wait(1000);}\n"
+"void walk(dictionary@ args){door@ me=this;wait(1);}}\n"
+"int main(){for(int i=0;i<10;i++){door(\"return\");door(\"throw\");door(\"wait\");}wait(10);return g_alive;}\n"
+"int alive(){return g_alive;}")==MainEnd::finished);
+// The ten that still waited were cancelled at the end; the handles and the objects then only point at each other.
+loop.scheduler.release();
+const asUINT after=loop.collected_objects();
+asIScriptContext* context=loop.script.engine->CreateContext();
+REQUIRE(context->Prepare(loop.script.engine->GetModule("test")->GetFunctionByName("alive"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+CHECK(context->GetReturnDWord()==0);
+context->Release();
+CHECK(after==before);
+}
+
+TEST_CASE("starting a coroutine in a global initializer raises the before-main text")
+{
+for(const std::string start:{"coroutine(job)","coroutine(job_with,dictionary())"}){
+CAPTURE(start);
+const Ran ran=run_project("void job(){}void job_with(dictionary@ args){}\ncoroutine@ g_job="+start+";\nvoid main(){}\n");
+INFO(joined(ran.lines));
+CHECK(ran.build==1);
+REQUIRE(ran.lines.size()==2);
+CHECK(ran.lines[0]=="main.zs:2:12: error: Failed to initialize global variable 'g_job'");
+CHECK(ran.lines[1]=="main.zs:2: runtime error: coroutine() cannot be used before main() starts");
+}
+// Again when the runtime builds a second time, after a run.
+const Ran ran=run_project("string g_text=early();\nstring early(){try{coroutine(job);}catch{return exception_info();}return \"started\";}\nvoid job(){}\nint main(){coroutine(job);wait(1);return g_text==\"coroutine() cannot be used before main() starts\"?7:3;}\n",2);
+INFO(joined(ran.lines));
+CHECK(ran.run==7);
+CHECK(ran.lines.empty());
+}
+
+TEST_CASE("starting a coroutine once main has ended raises an exception, and nothing runs")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"class starter{~starter(){try{coroutine(job);note(\"never\");}catch{note(exception_info());}}}\n"
+"starter@ g_kept=starter();\n"
+"void job(){note(\"never\");}\n"
+"void waiting(){starter s;wait(100);}\n"
+"void main(){coroutine(waiting);wait(1);note(\"end\");}")==MainEnd::finished);
+CHECK(loop.noted=="end coroutine() cannot be used after main() has ended ");
+loop.scheduler.release();
+loop.script.engine->DiscardModule("test");
+CHECK(loop.noted=="end coroutine() cannot be used after main() has ended coroutine() cannot be used after main() has ended ");
+}
+
+TEST_CASE("when main ends, the other coroutines are cancelled in the order they were started")
+{
+for(const std::string end:{"return;","throw(\"stop\");","abort_context();"}){
+CAPTURE(end);
+LoopFixture loop;
+const MainEnd ended=loop.run((
+"class thing{string name;thing(const string&in n){name=n;}~thing(){note(\"~\"+name);}}\n"
+"void job(dictionary@ args){thing t(string(args[\"name\"]));wait(5);note(\"never\");}\n"
+"void unstarted(){note(\"never\");}\n"
+// Both jobs are due in the turn main ends in.
+"void main(){coroutine(job,dictionary={{\"name\",\"a\"}});coroutine(job,dictionary={{\"name\",\"b\"}});wait(5);coroutine(unstarted);note(\"end\");"+end+"}").c_str());
+CHECK(ended==(end=="return;"?MainEnd::finished:end=="abort_context();"?MainEnd::aborted:MainEnd::exception));
+// An exception of main's is reported before anything is cleaned up.
+CHECK(loop.noted==(end=="throw(\"stop\");"?"end !stop! ~a ~b ":"end ~a ~b "));
+}
+}
+
+TEST_CASE("a script runs again after its coroutines were cancelled at the end")
+{
+LoopFixture loop;
+const char* source="void job(){while(true){note(\"job\");wait(2);}}\nvoid main(){coroutine(job);wait(3);note(\"end\");}";
+CHECK(loop.run(source)==MainEnd::finished);
+CHECK(loop.run(source)==MainEnd::finished);
+CHECK(loop.noted=="job job end job job end ");
+}
+
+TEST_CASE("a null function raises an exception")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"class thing{~thing(){note(\"gone\");}}\n"
+"void main(){\n"
+"coroutine_function@ none;try{coroutine c(none);note(\"never\");}catch{note(exception_info());}\n"
+"coroutine_args_function@ neither;try{coroutine c(neither,dictionary={{\"x\",thing()}});note(\"never\");}catch{note(exception_info());}\n"
+"collect();yield();note(\"end\");}")==MainEnd::finished);
+CHECK(loop.noted=="the function of the coroutine is null the function of the coroutine is null gone end ");
+}
+
+TEST_CASE("a coroutine something else stops is reported with an error, and one something else suspends goes on")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"class thing{~thing(){note(\"gone\");}}\n"
+"void job(){thing t;abort_context();note(\"never\");}\n"
+"void paused(){suspend_context();note(\"on\");}\n"
+"void main(){coroutine c(job);coroutine(paused);wait(5);note(c.running?\"alive\":c.error);}")==MainEnd::finished);
+CHECK(loop.noted=="gone on the coroutine did not finish (execution state 2) ");
+CHECK(loop.lines==std::vector<std::string>{"runtime error: the coroutine job() did not finish (execution state 2)"});
+}
+
+TEST_CASE("a coroutine the engine has no context for is reported with an error")
+{
+LoopFixture loop;
+asIScriptEngine* const engine=loop.script.engine;
+// From the first turn on, no context can be had.
+REQUIRE(engine->RegisterGlobalFunction("void no_contexts()",asFUNCTION(+[](){
+asGetActiveContext()->GetEngine()->SetContextCallbacks([](asIScriptEngine*,void*)->asIScriptContext*{return nullptr;},[](asIScriptEngine*,asIScriptContext*,void*){},nullptr);
+}),asCALL_CDECL)>=0);
+CHECK(loop.run("string g_error;\nvoid job(){note(\"never\");}\nvoid main(){coroutine c(job);no_contexts();wait(5);g_error=c.running?\"alive\":c.error;}")==MainEnd::finished);
+CHECK(loop.text("g_error")=="the coroutine cannot be prepared for execution");
+CHECK(loop.lines==std::vector<std::string>{"runtime error: the coroutine job() cannot be prepared for execution"});
+CHECK(loop.noted=="");
+}
+
+TEST_CASE("1000 coroutines with different waits run in deadline order across turns")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"array<int> g_order;\n"
+"void job(dictionary@ args){int ms=int(args[\"ms\"]);wait(ms);g_order.insert_last(ms);}\n"
+// 1 to 1000, each once, in a shuffled order (7 and 1000 have no common divisor).
+"int main(){for(int i=0;i<1000;i++)coroutine(job,dictionary={{\"ms\",(i*7)%1000+1}});wait(2000);\n"
+"if(g_order.length()!=1000)return 1;for(int i=0;i<1000;i++)if(g_order[i]!=i+1)return 2;return 0;}")==MainEnd::finished);
+CHECK(loop.returned()==0);
+CHECK(loop.host.sleeps.size()==1001);
+CHECK(std::ranges::is_sorted(loop.host.sleeps));
+}
+
+TEST_CASE("100000 short coroutines leave no contexts and no script objects behind")
+{
+LoopFixture loop;
+const asUINT before=loop.collected_objects();
+asIScriptEngine* const engine=loop.script.engine;
+const std::uint64_t contexts=zodiac::context_pool_created(engine);
+CHECK(loop.run(
+"int g_alive=0;int g_ran=0;\n"
+"class thing{thing@ self;thing(){g_alive++;@self=this;}~thing(){g_alive--;}void job(){thing local;g_ran++;}}\n"
+"void job(){thing local;g_ran++;}\n"
+"void job_with(dictionary@ args){thing local;yield();g_ran++;}\n"
+"int main(){\n"
+"for(int i=0;i<50000;i++)coroutine(job);yield();yield();\n"
+"for(int i=0;i<4900;i++){for(int j=0;j<10;j++)coroutine(job);yield();}\n"
+"for(int i=0;i<100;i++){for(int j=0;j<5;j++){coroutine(job_with,dictionary={{\"x\",thing()}});coroutine(coroutine_function(thing().job));}yield();}\n"
+"yield();yield();return g_ran;}\n"
+"int alive(){return g_alive;}")==MainEnd::finished);
+CHECK(loop.returned()==100000);
+// Started all at once, they still ran one after the other on the same few contexts.
+CHECK(zodiac::context_pool_created(engine)-contexts<=zodiac::context_pool_limit);
+loop.scheduler.release();
+CHECK(loop.collected_objects()==before);
+asIScriptContext* context=engine->CreateContext();
+REQUIRE(context->Prepare(engine->GetModule("test")->GetFunctionByName("alive"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+CHECK(context->GetReturnDWord()==0);
+context->Release();
 }
 
 TEST_CASE("the real sleeper: 200 waits of 5 ms, and wake() from another thread ends a long sleep")

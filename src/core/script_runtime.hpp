@@ -13,7 +13,8 @@
 // match the registered interface or is incomplete, such as a module replaced by one with the same version but another interface:
 // "error: the game data does not match the modules it was built with").
 // Never reads outside bytecode, which only has to stay alive during the call.
-// run(): executes "int main()" or "void main()" in the game loop (core/loop/scheduler.hpp) and returns its value (0 for void), or 1 on an uncaught exception. Never exits the process.
+// run(): executes "int main()" or "void main()" in the game loop (core/loop/scheduler.hpp) and returns its value (0 for void), or 1 on an uncaught exception of main()'s. Never exits the process.
+// The coroutines main() leaves behind are cancelled before it returns. An uncaught exception in one ends only that one, and is reported at once.
 // When main() ended through restart_as_admin starting the elevated copy (core/library/library.hpp), it returns 0 and reports nothing.
 // Runtime errors are reported identically from source and from bytecode with debug info; from stripped bytecode, a location without a line ends with " (line unknown)".
 // enter_root() and exit_code_of() are the start-up rules zodiac run and the release stub share.
@@ -94,8 +95,8 @@ std::string section_name(const std::filesystem::path& file) const;
 // "<section>:<row>: runtime error: <text>": the main script's section when section is null or empty, no row when it is not positive, and
 // "unknown exception" for a null or empty text.
 std::string runtime_error_line(const char* section,int row,std::string_view text) const;
-// Reports the uncaught exception main()'s context stopped at, and its call stack.
-void report_exception();
+// Reports the uncaught exception context, main()'s or another coroutine's, stopped at, and its call stack. The loop calls it at once.
+void report_exception(asIScriptContext& context);
 Diagnostics& diagnostics_;
 ModuleSearchPaths search_paths_;
 // Teardown contract: the destructor releases main()'s context, discards the script module and runs a full garbage collection (so no script
@@ -107,7 +108,7 @@ asIScriptEngine* engine_;
 Host host_;
 // The scheduler's clock and sleep. Both outlive the engine, whose last destructors may still call wait().
 std::unique_ptr<loop::LoopHost> loop_host_;
-// Owns main()'s context.
+// Owns main()'s context and, while run() runs, the coroutines.
 loop::Scheduler loop_;
 // is_admin and restart_as_admin (core/library/library.hpp): restart_as_admin acts on main()'s context only, and only during run().
 SystemLibrary system_;

@@ -176,6 +176,7 @@ register_pack(engine_,vfs_);
 register_system(engine_,system_);
 register_exception_helpers(engine_);
 loop::register_loop(engine_,loop_);
+loop_.set_exception_report([this](asIScriptContext& context){report_exception(context);});
 host_.set_log_handler([this](zodiac_log_level level,std::string_view message){diagnostics_.report(level,message);});
 // Plugins read the game's files through the same Vfs as scripts (plugin.h, VFS rules); vfs_ outlives host_.
 host_.set_vfs(&vfs_);
@@ -444,24 +445,25 @@ diagnostics_.report(ZODIAC_LOG_ERROR,line);
 return 1;
 }
 
-void ScriptRuntime::report_exception()
+void ScriptRuntime::report_exception(asIScriptContext& context)
 {
-asIScriptContext* const context=loop_.main_context();
 const char* section=nullptr;
-int col=0;
-const int row=context->GetExceptionLineNumber(&col,&section);
-const char* exception=context->GetExceptionString();
+int row=0;
+// A native function a coroutine runs directly has no place in a script; the engine would answer with the first section it ever met.
+const asIScriptFunction* const thrower=context.GetExceptionFunction();
+if(thrower&&thrower->GetFuncType()==asFUNC_SCRIPT)row=context.GetExceptionLineNumber(nullptr,&section);
+const char* exception=context.GetExceptionString();
 std::string line=runtime_error_line(section,row,exception?exception:"");
 if(row<=0&&debug_info_stripped_)line.append(line_unknown);
 diagnostics_.report(ZODIAC_LOG_ERROR,line);
-const asUINT frames=context->GetCallstackSize();
+const asUINT frames=context.GetCallstackSize();
 for(asUINT i=0;i<frames;++i){
-const asIScriptFunction* function=context->GetFunction(i);
+const asIScriptFunction* function=context.GetFunction(i);
 if(!function)continue;
 line.assign("  at ");
 append_function_name(line,*function);
 const char* frame_section=nullptr;
-const int frame_row=context->GetLineNumber(i,nullptr,&frame_section);
+const int frame_row=context.GetLineNumber(i,nullptr,&frame_section);
 if(frame_section){
 line.append(" (").append(frame_section);
 if(frame_row>0){
@@ -491,7 +493,7 @@ case loop::MainEnd::finished:
 result=main_->GetReturnTypeId()==asTYPEID_INT32?static_cast<int>(context->GetReturnDWord()):0;
 break;
 case loop::MainEnd::exception:
-report_exception();
+// report_exception has had it, before the coroutines were cancelled.
 break;
 case loop::MainEnd::exited:
 case loop::MainEnd::aborted:

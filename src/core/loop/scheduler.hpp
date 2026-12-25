@@ -1,12 +1,25 @@
-// zodiac::loop::Scheduler runs main() turn by turn, so a script can wait without holding up the rest of the game, and register_loop
-// gives scripts wait and yield. It knows no clock, no sleep and no window: a LoopHost supplies them, so tests drive it with a fake one.
+// zodiac::loop::Scheduler runs main() and the coroutines beside it turn by turn, so a script can wait without holding up the rest of
+// the game, and register_loop gives scripts wait, yield and the type coroutine. It knows no clock, no sleep and no window: a LoopHost
+// supplies them, so tests drive it with a fake one.
 //
-// One turn: read the host's clock, begin_turn, resume main() when its time has come, end_turn; then, unless main() is due again at
-// once, sleep_until its deadline. A sleep may end early (an event, wake()): the next turn then runs without main(), whose deadline
-// stands. A script that never waits takes one turn: one clock reading and two calls of the host more than running it directly.
+// One turn: read the host's clock, begin_turn, resume main() and then, in the order they were started, every coroutine whose time had
+// come at the start of the turn, end_turn; then, unless something is due again at once, sleep_until the next deadline. A sleep may end
+// early (an event, wake()): the next turn then runs only what is due, and the other deadlines stand. A script that never waits takes
+// one turn: one clock reading and two calls of the host more than running it directly.
 //
-// wait(milliseconds, name) suspends the coroutine that calls it until milliseconds after the call; 0 or less makes it due on the next
-// turn, without a sleep. Where the caller cannot be suspended, it raises a script exception and nothing waits:
+// Coroutines (coroutine.hpp): start() puts one at the end of the list; its first turn is the next one, never the running one. One that
+// something else than wait() suspended goes on in the next turn. When one ends, its stack, function and arguments are released at once,
+// and its context goes back to the engine's pool (core/types/script_calls.hpp). An uncaught exception ends the coroutine alone: its text
+// becomes the coroutine's error, and the exception report gets the context while the stack still stands. One that is stopped in any
+// other way but cancel(), or cannot be prepared, gets an error as well and a line "runtime error: the coroutine <function>() ...".
+// Cleaning up runs script destructors, which may start and cancel coroutines, throw, or try to wait, at any of these moments. So the
+// list may grow, and its entries may end, while it is walked; it only gets shorter between two turns.
+//
+// The end: once main() has ended, no other coroutine runs again. An exception of main()'s goes to the exception report first; then the
+// others are cancelled in the order they were started, and starting one is refused from then on.
+//
+// wait(milliseconds, name) suspends the coroutine that calls it, main() included, until milliseconds after the call; 0 or less makes it
+// due on the next turn, without a sleep. Where the caller cannot be suspended, it raises a script exception and nothing waits:
 // - "<name>() cannot be used before main() starts": before run_main, which is to say in a global variable's initializer;
 // - "<name>() cannot be used inside a callback called by native code": in a call nested in the coroutine's context (a sort's
 //   comparator, a destructor), and on any context that is not the running coroutine's own (a destructor run while a stack is cleaned
@@ -20,8 +33,12 @@
 // Lifetime: the scheduler must outlive every script call of its engine (a destructor may call wait), but release() must be called
 // before the script module is discarded. Threads: the game's thread only, except LoopHost::wake.
 #pragma once
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
+#include <utility>
+#include <vector>
 
 class asIScriptContext;
 class asIScriptEngine;
@@ -31,6 +48,7 @@ namespace zodiac {
 class Diagnostics;
 }
 namespace zodiac::loop {
+class Coroutine;
 // What the loop needs from outside: the clock, the sleep and the events.
 class LoopHost{
 public:
@@ -50,41 +68,81 @@ virtual void wake() noexcept=0;
 enum class MainEnd{finished,exception,exited,aborted};
 class Scheduler{
 public:
+// Gets the context of every uncaught exception, main()'s included, before anything on its stack is cleaned up. Must not run scripts.
+using ExceptionReport=std::function<void(asIScriptContext& context)>;
 Scheduler(asIScriptEngine* engine,Diagnostics& diagnostics,LoopHost& host) noexcept;
 ~Scheduler();
 Scheduler(const Scheduler&)=delete;
 Scheduler& operator=(const Scheduler&)=delete;
-// Runs main_function as the first coroutine until it ends. Not from a script call.
+// Without a report, an exception is only in the coroutine's error and in main()'s context.
+void set_exception_report(ExceptionReport report) noexcept{report_=std::move(report);}
+// Runs main_function as the first coroutine until it ends, then cancels all others. Not from a script call.
 MainEnd run_main(asIScriptFunction* main_function);
 // main()'s context; null before the first run_main and after release() or reset().
-asIScriptContext* main_context() const noexcept{return main_.context;}
+asIScriptContext* main_context() const noexcept{return main_context_;}
 // Where main_context() is kept (SystemLibrary::main_context).
-asIScriptContext* const* main_context_slot() const noexcept{return &main_.context;}
+asIScriptContext* const* main_context_slot() const noexcept{return &main_context_;}
 // Gives up main()'s context, destroying what its stack still holds. Not while run_main runs.
 void release() noexcept;
 // release(), and main() counts as not started: before scripts are built again.
 void reset() noexcept;
 // The script functions wait and yield; name is the one in the error text.
 void wait(std::int64_t milliseconds,const char* name) noexcept;
+// Null while a coroutine can be started, otherwise the text of the exception that says why not:
+// "coroutine() cannot be used before main() starts" or "coroutine() cannot be used after main() has ended".
+const char* start_refusal() const noexcept;
+// Makes coroutine, which was never started, run from the next turn on, and keeps a reference to it until it has ended. Only while
+// start_refusal() is null. Throws std::bad_alloc, and then nothing has changed.
+void start(Coroutine& coroutine);
+// Coroutine::cancel for one that runs on this scheduler. The caller holds a reference to it.
+void cancel(Coroutine& coroutine) noexcept;
 private:
 // A wake_us that every turn has reached: due on the next turn.
 static constexpr std::int64_t next_turn=std::numeric_limits<std::int64_t>::min();
-struct Coroutine{
-asIScriptContext* context=nullptr;
+// The wake_us of an entry whose coroutine has ended.
+static constexpr std::int64_t never=std::numeric_limits<std::int64_t>::max();
+static constexpr std::size_t main_index=0;
+static constexpr std::size_t nobody=std::numeric_limits<std::size_t>::max();
+// Before main() starts, while it runs, and after it has ended.
+enum class Phase{before,running,over};
+// What a turn looks at for each coroutine, side by side in memory.
+struct Entry{
 // When it runs next, on the host's clock.
-std::int64_t wake_us=next_turn;
+std::int64_t wake_us;
+// Counted. Null for main(), and once the coroutine has ended.
+Coroutine* coroutine;
 };
-// Runs coroutine until it waits or ends; its context's state (asEContextState), or a negative error.
-int resume(Coroutine& coroutine);
+// Executes context, the one of entry index, until it waits or ends; its state (asEContextState), or a negative error.
+int resume(std::size_t index,asIScriptContext& context);
+// Gives the coroutine of entry index its turn, and ends it unless it waits.
+void run_coroutine(std::size_t index);
+// Gives coroutine a context with its function and arguments; false when none can be had.
+bool prepare(Coroutine& coroutine) noexcept;
+// Sets coroutine's error to "the coroutine <what>" and reports it with the name of function.
+void fail(Coroutine& coroutine,const asIScriptFunction* function,const char* what) noexcept;
+void report(asIScriptContext& context) noexcept;
+// Takes coroutine out of the list, then releases all it holds and the list's reference.
+void end(Coroutine& coroutine) noexcept;
+// Refuses new coroutines, then ends every one but main().
+void end_all() noexcept;
+// Drops the entries of ended coroutines once they are the larger part, so a turn costs what the living ones do. Between turns only.
+void compact() noexcept;
 asIScriptEngine* engine_;
 Diagnostics& diagnostics_;
 LoopHost& host_;
-Coroutine main_;
-// The coroutine whose context is executing, null between them.
-Coroutine* current_=nullptr;
-bool started_=false;
+ExceptionReport report_;
+asIScriptContext* main_context_=nullptr;
+// While run_main runs: main() first, then the others in the order they were started.
+std::vector<Entry> entries_;
+// How many entries belong to ended coroutines.
+std::size_t ended_=0;
+// The entry whose context is executing, and that context.
+std::size_t current_=nobody;
+asIScriptContext* current_context_=nullptr;
+Phase phase_=Phase::before;
 };
-// Registers void wait(int ms) and void yield() on scheduler, which must be the engine's only one. Throws std::runtime_error naming the
-// declaration when the engine refuses one.
+// Registers void wait(int ms), void yield(), the funcdefs coroutine_function and coroutine_args_function and the type coroutine on
+// scheduler, which must be the engine's only one. After the string and the dictionary. Throws std::runtime_error naming the declaration
+// when the engine refuses one.
 void register_loop(asIScriptEngine* engine,Scheduler& scheduler);
 }
