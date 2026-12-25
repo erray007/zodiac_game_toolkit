@@ -75,4 +75,21 @@ Fifth review, of 24a203a..47da9a3: **ready, Task 1 is done.** Two nits are left,
 - The header of `angelscript-initializer-section.patch` leaves out a derived class without members, whose base constructor call had no line at all; no test has one.
 - Older than this branch: `cmake/ZodiacApplyPatch.cmake` sets no policy version, so applying the patches again fails with a CMake 3.x from the system. The pinned CMake works.
 
-1. Task 2, `coroutine`, is being implemented by a new agent, from the commit that adds this line.
+## Task 2: `coroutine`
+
+Implemented, not yet reviewed: ac3df70 (Task 1's two nits), bbc8fd0 (`coroutine` and its tests), bd208ce (engine patch and stress test), fa5c568 (docs, `test_loop` in CI's AddressSanitizer step), e315d5f (more tests), ea84b6a (cleanups one after the other). The implementer reports 45 of 45 on the Linux preset, 54 cases in `test_loop`, and clean AddressSanitizer runs.
+
+- `cmake/patches/angelscript-pending-abort.patch` is new: a context told to abort inside a native function could lose the request when that function made another nested call. `exit()` in Task 3 needs this too.
+- A chain of cancels, each made by the cleanup before it, stopped after about 50 at the engine's nesting limit. Cleanups now run one after the other.
+
+For the owner to look at, all easy to change; the implementer chose them because neither the design nor the plan does:
+
+- Starting a coroutine after `main()` has ended, from a destructor, raises `coroutine() cannot be used after main() has ended`.
+- A null function raises `the function of the coroutine is null`. A null dictionary is allowed and passed on.
+- An exception with an empty text gives the `error` "unknown exception", so an empty `error` on an ended coroutine means it did not crash.
+- A coroutine that something else stopped, such as a plugin, gets an `error` and a line that says it did not finish.
+- When a coroutine crashes, the game keeps `main()`'s exit code, but `zodiac run` still ends with "Run failed: 1 error".
+- `main()`'s own exception is reported before the other coroutines are cancelled, in the order they were started.
+- Seen and left as it is: after a `throw()`, the first line of the report is right, but the top line of the call stack names the line after it. This is the second point under Task 1's "For the owner to decide", and more common than thought there.
+
+1. Wait for CI 51815063976 on ea84b6a, then have b11498b..ea84b6a reviewed.
