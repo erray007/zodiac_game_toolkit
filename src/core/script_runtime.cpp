@@ -504,9 +504,11 @@ if(system_.restarting){
 result=0;
 break;
 }
+// The state execution ended with. The context's own may differ: it stays at finished or exception when main() was aborted in its last
+// destructor, or before an exception.
 std::string line=main_section_;
 line.append(": runtime error: main() did not finish (execution state ");
-append_number(line,context->GetState());
+append_number(line,asEXECUTION_ABORTED);
 line.push_back(')');
 diagnostics_.report(ZODIAC_LOG_ERROR,line);
 break;

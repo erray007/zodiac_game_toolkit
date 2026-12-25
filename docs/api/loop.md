@@ -247,7 +247,7 @@ bool later = c.running; // false
 string coroutine::get_error() const
 ```
 
-The property `error`: the text of the exception that ended the coroutine. It is empty while the coroutine runs, and when it returned or was cancelled. An exception with an empty text gives `unknown exception`, so an ended coroutine whose `error` is empty did not crash.
+The property `error`: the text of the exception that ended the coroutine. It is empty while the coroutine runs, and when it returned or was cancelled. An exception with an empty text gives `unknown exception`, so an ended coroutine whose `error` is empty did not crash. That also holds when a coroutine crashes and the destructor of one of its objects cancels it as it is cleaned up: `error` says how it crashed.
 
 ```angelscript
 void load_map()
@@ -278,6 +278,7 @@ Stops the coroutine where it waits. It never runs again, and its local variables
 
 - Cancelling a coroutine that has already ended does nothing. One that has not had its first turn yet never runs at all.
 - A coroutine may cancel itself, through a handle to itself. It stops at that call: apart from the destructors of its objects, nothing else of it runs, and `try` cannot catch it. When a destructor makes the call, the coroutine stops once the cleaning up it belongs to is done, before a `catch` block would begin.
+- When an exception is what runs that destructor, it depends on whether a `try` around it would have caught the exception. If so, the coroutine just ends as cancelled, and `error` stays empty. If not, the coroutine has crashed: the exception is reported and `error` holds its text.
 - The destructors of its objects run during the call. They may start and cancel other coroutines (the objects of one they cancel go a moment later, still during the first `cancel`), but they cannot wait; see [Where waiting is impossible](#where-waiting-is-impossible).
 
 ```angelscript
