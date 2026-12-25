@@ -94,4 +94,12 @@ For the owner to look at, all easy to change; the implementer chose them because
 
 CI 51815063976 on ea84b6a is green on every job, `test_loop` under AddressSanitizer included. Hello is 3 674 624 bytes, 10 240 more than after Task 1. The Windows gate passes on an EPYC 9V74: 47 operations within their limits, geometric mean 1.0074 against main; the Linux benchmark passes on a Xeon 6975P-C. A 5 ms wait, median of 200: 5.056 ms on Windows, 5.085 ms on Linux.
 
-1. The review of b11498b..ea84b6a is running.
+First review of b11498b..ea84b6a: not ready. Task 1's two nits are fixed, and none of the choices above contradicts the design. To fix:
+
+- Important: a coroutine that cancels itself runs on when the cancel happens in a destructor at the very end of a nested function (a local variable in a sort comparator, in another object's destructor, in a constructor an array calls, or in an `opEquals` that `find` calls). `asCContext::PopState` drops the abort request. `exit()` would have the same fault.
+- Minor 1: after a self-cancel while the stack unwinds to a `catch`, the start of that block still runs.
+- Minor 2: a crash can go unreported when the garbage collection step after it destroys an object that cancels the same coroutine.
+
+For the owner, older than this branch: a function that calls itself without end is not stopped in reasonable time, because the engine has no stack size limit. `zodiac run` printed nothing within 60 seconds. A limit would turn it into a script error; it is not part of this plan.
+
+1. The first fix round of Task 2 is running. Then a green CI and a review of it.
