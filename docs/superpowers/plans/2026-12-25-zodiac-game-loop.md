@@ -214,7 +214,7 @@ TEST_CASE("the clipboard gives back the Turkish text it was given; without a win
 - [ ] **Step 2: Run them to see them fail.**
 - [ ] **Step 3: Add SDL 3.4.22**, pinned, static, with the project's release flags, and only the video, events and locale parts it needs: no audio, joystick, haptic, camera, GPU, render, sensor or dialog. Keep the dummy video driver. On Linux, X11 and Wayland are loaded at run time, so a server without them still starts.
 - [ ] **Step 4: Implement** the SDL part and the bindings. SDL is initialized by the first `show_window`. The kit ships `libzodiac_window.a` and `libSDL3.a`; `zodiac build` adds them only when the window is not excluded, and the release stub gets the factory through a forced symbol, as static modules do. `link.txt` gets the system libraries SDL needs.
-- [ ] **Step 5: Document** the four functions, the `ui_frame` pattern for `window_close_requested`, the title bar limit of the design's section 10, and `[core] exclude`, which works now.
+- [ ] **Step 5: Document** the six functions, the `ui_frame` pattern for `window_close_requested`, the title bar limit of the design's section 10, and `[core] exclude`, which works now.
 - [ ] **Step 6: Push; CI green**, the kit jobs included. Report both hello sizes and the size SDL adds. `test_release_order` and the bench gate must pass unchanged.
 
 ### Task 5: The keyboard
