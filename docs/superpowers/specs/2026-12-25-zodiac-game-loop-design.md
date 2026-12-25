@@ -1,6 +1,6 @@
 # Zodiac Game Loop, Coroutines, Window and Keyboard — Design
 
-Status: draft, waiting for the owner's approval. First part of plan 4's second half. It builds sections 8.2, 8.8 and 8.10a of `docs/superpowers/specs/2026-11-16-zodiac-script-api-design.md` (the "Script API spec", approved by the owner) and refines them where this document says so.
+Status: approved by the owner (2026-12-25). First part of plan 4's second half. It builds sections 8.2, 8.8 and 8.10a of `docs/superpowers/specs/2026-11-16-zodiac-script-api-design.md` (the "Script API spec", approved by the owner) and refines them where this document says so.
 
 "My call" marks a decision made by the designer that the owner may still correct. Everything else was decided by the owner or by an approved spec.
 
@@ -119,6 +119,7 @@ coroutine d(open_door_named, args);
 - `bool window_close_requested()`: true once for each time the player asked to close the window (Alt+F4, the close button, Windows shutting down). Reading it clears it, so a player who answers "no" to "do you want to quit" can ask again later. **Nothing else happens on Alt+F4** (owner's decision). The docs show the check inside the one function every loop calls, and warn that a loop without it cannot be closed with Alt+F4.
 - When Windows shuts down, the script gets the same request, but Windows ends the game itself if it takes too long.
 - There is one window, a small plain one with the title and nothing drawn in it. A screen reader reads its title when it opens (my call).
+- `string clipboard_get_text()`: the text on the system's clipboard, empty when it holds none. `bool clipboard_set_text(string text)`: puts text there; false when it cannot. Names as in NVGT. Both go through the window (my call): without an open one, the first returns an empty string and the second false. Text with a zero character in it is refused with false, not cut short.
 
 ### 8.5 Keyboard
 
