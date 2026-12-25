@@ -415,6 +415,18 @@ CHECK(zodiac::test_hook_restart_requests()==1);
 MESSAGE("elevation hook paths checked: started");
 }
 
+TEST_CASE("restart_as_admin after a wait, started through the elevation hook, ends main normally too")
+{
+const HookScope hook(zodiac::ElevationHook::started);
+const Ran ran=run_script("int main(){wait(1);restart_as_admin();array<int> none;none[3]=1;return 5;}\n");
+INFO(joined_lines(ran.lines));
+REQUIRE(ran.build==0);
+CHECK(ran.run==0);
+CHECK(ran.lines.empty());
+CHECK(zodiac::test_hook_restart_requests()==1);
+MESSAGE("elevation hook paths checked: started after a wait");
+}
+
 TEST_CASE("restart_as_admin declined or failed through the elevation hook returns false and main goes on")
 {
 for(const zodiac::ElevationHook kind:{zodiac::ElevationHook::declined,zodiac::ElevationHook::failed,zodiac::ElevationHook::not_elevated}){

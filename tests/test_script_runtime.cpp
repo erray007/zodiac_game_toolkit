@@ -500,6 +500,42 @@ CHECK(bytecode.lines[0].text=="main.zs: runtime error: Null pointer access (line
 CHECK(bytecode.lines[0].level==ZODIAC_LOG_ERROR);
 }
 
+TEST_CASE("a global initializer that fails only as bytecode loads names the script, and its line unless stripped")
+{
+const TempDir folder;
+fs::create_directories(folder.dir()/"flags");
+std::ofstream(folder.dir()/"flags"/"fail").put('x');
+std::ofstream(folder.dir()/"main.zs",std::ios::binary)<<"int early()\n{\nif(file_exists(\"fail\"))\n{\nthrow(\"stop\");\n}\nreturn 1;\n}\nint g_early=early();\nvoid main(){}\n";
+zodiac::Project project;
+project.root=folder.dir();
+project.main_script=folder.dir()/"main.zs";
+project.name="early";
+for(const bool strip:{false,true}){
+CAPTURE(strip);
+std::vector<Line> lines;
+zodiac::Diagnostics diagnostics;
+diagnostics.add_sink(std::make_unique<MemorySink>(lines));
+std::string bytecode;
+{
+// Nothing is mounted here, so the initializer finds no file and succeeds.
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.build(project)==0);
+auto saved=runtime.save_bytecode(strip);
+REQUIRE(saved.has_value());
+bytecode=std::move(*saved);
+}
+CHECK(lines.empty());
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.vfs().mount_folder("/",folder.dir()/"flags",false));
+CHECK(runtime.load_bytecode(project,bytecode,{})==1);
+INFO(join(lines));
+REQUIRE(lines.size()==2);
+CHECK(lines[0].text.contains("error: Failed to initialize global variable 'g_early'"));
+CHECK(lines[1].text==(strip?"main.zs: runtime error: stop (line unknown)":"main.zs:5: runtime error: stop"));
+CHECK(lines[1].level==ZODIAC_LOG_ERROR);
+}
+}
+
 TEST_CASE("bytecode built against another module set is refused")
 {
 const BytecodeOutcome bytecode=execute_bytecode("int_main",bytecode_of("uses_module"));

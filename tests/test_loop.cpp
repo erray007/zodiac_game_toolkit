@@ -272,6 +272,28 @@ CHECK(ran.build==1);
 CHECK(ran.lines==std::vector<std::string>{"main.zs:6:5: error: Failed to initialize global variable 'g_early'","main.zs:3: runtime error: no 'map' in 'levels' here"});
 }
 
+TEST_CASE("a failed global initializer that throws an empty text reports an unknown exception, as main does")
+{
+const Ran ran=run_project("int early()\n{\nthrow(\"\");\nreturn 1;\n}\nint g_early=early();\nvoid main(){}\n");
+CHECK(ran.build==1);
+CHECK(ran.lines==std::vector<std::string>{"main.zs:6:5: error: Failed to initialize global variable 'g_early'","main.zs:3: runtime error: unknown exception"});
+}
+
+TEST_CASE("a failed global initializer reports a text of any length whole")
+{
+// The engine formats "Exception '<text>' in 'int early()'" (some 30 characters around the text) in a buffer of 1024 and then in ever
+// larger ones (cmake/patches/angelscript-long-format.patch): every length around the ends of the first three, and well above.
+std::vector<std::size_t> lengths{1,4096,100000};
+for(const std::size_t size:{std::size_t{1024},std::size_t{2048},std::size_t{4096}})for(std::size_t length=size-40;length<=size+4;++length)lengths.push_back(length);
+for(const std::size_t length:lengths){
+CAPTURE(length);
+const Ran ran=run_project("int early()\n{\nthrow(\"<\"+\"x\".repeat("+std::to_string(length)+")+\">\");\nreturn 1;\n}\nint g_early=early();\nvoid main(){}\n");
+CHECK(ran.build==1);
+REQUIRE(ran.lines.size()==2);
+CHECK((ran.lines[1]=="main.zs:3: runtime error: <"+std::string(length,'x')+">"));
+}
+}
+
 TEST_CASE("the before-main text comes back when a runtime builds again after a run")
 {
 const Ran ran=run_project("int early(){string text;try{wait(5);}catch{text=exception_info();}return text==\"wait() cannot be used before main() starts\"?7:3;}\nint g_early=early();\nint main(){wait(1);return g_early;}\n",2);
@@ -358,6 +380,12 @@ CHECK(zodiac::platform::monotonic_us()-begun<minute_us/2);
 const std::int64_t begun=zodiac::platform::monotonic_us();
 sleeper.sleep_until(begun+20000);
 CHECK(zodiac::platform::monotonic_us()-begun>=20000);
+}
+// A sleep of more than a second is made of several (sleeper.hpp), and only the last one ends it.
+{
+const std::int64_t begun=zodiac::platform::monotonic_us();
+sleeper.sleep_until(begun+1100000);
+CHECK(zodiac::platform::monotonic_us()-begun>=1100000);
 }
 // A deadline that has passed returns at once.
 {
