@@ -50,5 +50,12 @@ Third review, of 7a806eb..dbffb54: the four findings are fixed, but not ready. N
 - Minor 3: no test covers a shortened message or a failed allocation in the format patch.
 - Nit 1: the patch promises "the start of the text", which a C library may not write for texts above 2 GiB. Nit 2: no test would notice a remembered place left over from an earlier build. Nit 3: `exceptions.md` does not say that an uncaught exception in `main()` can name only the main script, with the place in the call stack. Whether to change that behaviour is a question for the owner.
 
-1. The third fix round is running. Then a green CI and a review of it.
+Third fix round for all six, not yet reviewed: 24de23e (patches, tests, CI step), ba03d3e (docs). `cmake/patches/angelscript-initializer-section.patch` is new, and so is `tests/test_engine_memory.cpp`, which also runs under AddressSanitizer. The implementer reports 45 of 45 on the Linux preset and clean AddressSanitizer runs.
+
+For the owner to decide, both in `report_exception` and left as they are:
+
+- An uncaught exception in `main()` from an array's constructor names only the main script in its first line; the place is in the call stack.
+- For one from `resize` in a function that `main()` calls, the first line names the call's line and the call stack the line after it.
+
+1. Wait for CI 51787892380 on ba03d3e, then have 4c73b8e..ba03d3e reviewed.
 2. Ask the owner before starting Task 2.
