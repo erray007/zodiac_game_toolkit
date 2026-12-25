@@ -70,4 +70,9 @@ Fourth fix round for both, not yet reviewed: 6dc3d81 (patch and tests), 47da9a3 
 
 CI 51800259688 on 47da9a3 is green on every job. A 5 ms wait, median of 200: 5.263 ms on Windows (at most 5.581, EPYC 9V45) and 5.083 ms on Linux (at most 5.238). Hello is 3 664 384 bytes, 7 168 more than main. The Windows gate passes with a geometric mean of 1.0036 against main; the Linux benchmark passes all 47 operations.
 
-1. The review of 24a203a..47da9a3 is running. Then Task 2.
+Fifth review, of 24a203a..47da9a3: **ready, Task 1 is done.** Two nits are left, to be fixed with Task 2 and reviewed there:
+
+- The header of `angelscript-initializer-section.patch` leaves out a derived class without members, whose base constructor call had no line at all; no test has one.
+- Older than this branch: `cmake/ZodiacApplyPatch.cmake` sets no policy version, so applying the patches again fails with a CMake 3.x from the system. The pinned CMake works.
+
+1. Task 2, `coroutine`, is being implemented by a new agent, from the commit that adds this line.
