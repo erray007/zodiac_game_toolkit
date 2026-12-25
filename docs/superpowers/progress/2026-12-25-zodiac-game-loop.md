@@ -43,5 +43,12 @@ Second fix round for all four, not yet reviewed: 959ba00 (fixes and tests), dbff
 
 CI 51779673866 on dbffb54 is green on every job. A 5 ms wait, median of 200: 5.061 ms on Windows (at most 5.622) and 5.065 ms on Linux (at most 5.087). Hello is 3 663 872 bytes, 6 656 more than main. The Windows gate passes on an EPYC 9V74, geometric mean 1.0004 against main. The Linux benchmark drew a Xeon 8573C and passed all 47 operations, the two string constructions included. The Windows gate has not drawn that Xeon in this branch.
 
-1. The review of 7a806eb..dbffb54 is running.
+Third review, of 7a806eb..dbffb54: the four findings are fixed, but not ready. No critical or important finding. To fix:
+
+- Minor 1, there since b4a525b: a failed initializer names the wrong file when the failing line comes from a mixin class in another file. The engine takes the row from the exception but the section from the function's declaration.
+- Minor 2: `exceptions.md` says the line is the variable's own whenever an array creates its objects; for `resize` it is the line of the call.
+- Minor 3: no test covers a shortened message or a failed allocation in the format patch.
+- Nit 1: the patch promises "the start of the text", which a C library may not write for texts above 2 GiB. Nit 2: no test would notice a remembered place left over from an earlier build. Nit 3: `exceptions.md` does not say that an uncaught exception in `main()` can name only the main script, with the place in the call stack. Whether to change that behaviour is a question for the owner.
+
+1. The third fix round is running. Then a green CI and a review of it.
 2. Ask the owner before starting Task 2.
