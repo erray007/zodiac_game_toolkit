@@ -770,6 +770,205 @@ CHECK(ending.number("g_late")>0);
 }
 }
 
+TEST_CASE("a crash and a request to stop meet in every order, at every depth")
+{
+// The crash and the request happen in thrower(), which the body reaches directly or through callbacks of native code. In front of a
+// crash, the request decides; behind it, the crash is reported unless a try around it would have caught it.
+struct Path{
+const char* body;
+// The exception's text at the coroutine's own depth.
+const char* text;
+// Whether a try inside one of the callbacks catches.
+bool inner;
+};
+constexpr const char* nested="An exception occurred in a nested call";
+const Path paths[]={
+{"thrower();","crash",false},
+{"array<int> v={3,1,2};v.sort(less);","crash",false},
+{"array<int> v={3,1,2};v.sort(less_deep);","crash",false},
+{"array<int> v={3,1,2};v.sort(less_guarded);","crash",true},
+{"dictionary d={{\"a\",1},{\"b\",2}};d.sort(pair_less);","crash",false},
+{"array<same> v(3);v.find(same());","crash",false},
+{"array<made> v(3);",nested,false},
+{"array<same> v(3);array<same> w(3);w=v;",nested,false},
+{"array<deep> v(3);",nested,false}};
+struct Order{
+const char* thrower;
+bool request;
+bool crash_first;
+};
+const Order orders[]={
+{"throw(\"crash\");",false,true},
+// A local variable, a parameter, and an object in a call that the crash cuts short.
+{"owner k;throw(\"crash\");",true,true},
+{"take(owner());",true,true},
+{"owner k;nothing(owner(),crash());",true,true},
+// More than one request.
+{"array<owner> v(3);throw(\"crash\");",true,true},
+// The clean-up fails too.
+{"careless k;throw(\"crash\");",true,true},
+// The clean-up of an object calls back, stops and is stopped itself.
+{"sorter k;throw(\"crash\");",true,true},
+// The request comes first, from a destructor that ends before the crash, or together with it.
+{"array<owner_and_crash> v(1);v.resize(0);throw(\"crash\");",true,false},
+{"{owner k;}throw(\"crash\");",true,false}};
+for(const bool in_main:{false,true}){
+for(const char* request:{"g_self.cancel();","abort_context();"}){
+const bool cancels=std::string_view(request).starts_with("g_self");
+// main() has no handle to cancel.
+if(in_main&&cancels)continue;
+for(const Path& path:paths){
+for(const Order& order:orders){
+for(const bool guarded:{false,true}){
+CAPTURE(in_main);
+CAPTURE(request);
+CAPTURE(guarded);
+INFO(std::string(path.body)<<" with "<<std::string(order.thrower));
+LoopFixture loop;
+const std::string body=guarded?std::string("try{")+path.body+"note(\"behind\");}catch{note(\"caught\");}":std::string(path.body);
+const MainEnd end=loop.run((std::string(
+"coroutine@ g_self;\n"
+"const string long_text=\"a text long enough to live on the heap, so that a leak or a second release shows\";\n"
+"class owner{string s=long_text;~owner(){string t=s+\"1\";request();}}\n"
+"class careless{~careless(){owner k;throw(\"ignored\");}}\n"
+"class owner_and_crash{~owner_and_crash(){request();throw(\"ignored\");}}\n"
+"class sorter{~sorter(){array<int> v={3,1,2};v.sort(function(a,b){owner k;throw(\"ignored\");return a<b;});}}\n"
+"int crash(){throw(\"crash\");return 1;}\n"
+"void nothing(owner@ k,int n){}void take(owner k){throw(\"crash\");}\n"
+"bool less(const int&in a,const int&in b){string s=long_text+\"2\";thrower();return a<b;}\n"
+"bool less_deep(const int&in a,const int&in b){array<int> v={2,1};v.sort(less);return a<b;}\n"
+"bool less_guarded(const int&in a,const int&in b){try{array<int> v={2,1};v.sort(less);}catch{note(\"inner\");}return a<b;}\n"
+"bool pair_less(const string&in a,const dictionary_value&in x,const string&in b,const dictionary_value&in y){thrower();return a<b;}\n"
+"class same{bool opEquals(const same&in o)const{thrower();return false;}same& opAssign(const same&in o){thrower();return this;}}\n"
+"class made{made(){thrower();}}\n"
+"class deep{deep(){array<made> v(2);}}\n"
+"void request(){")+request+"}\n"
+"void thrower(){"+order.thrower+"}\n"
+"void job(){string kept=long_text+\"3\";"+body+"note(\"after\");}\n"
+"void main(){"+(in_main?"job();":"@g_self=coroutine(job);wait(5);note(g_self.running?\"alive\":\"dead\");note(g_self.error);")+"}").c_str());
+const bool caught=guarded||path.inner;
+std::string expected;
+if(order.request&&(!order.crash_first||caught)){
+CHECK(end==(in_main?MainEnd::aborted:MainEnd::finished));
+if(!in_main)expected=cancels?"dead  ":"dead the coroutine did not finish (execution state 2) ";
+}else if(!caught){
+CHECK(end==(in_main?MainEnd::exception:MainEnd::finished));
+expected=std::string("!")+path.text+"! ";
+if(!in_main)expected.append("dead ").append(path.text).append(" ");
+}else{
+CHECK(end==MainEnd::finished);
+}
+if(order.request||!caught)CHECK(loop.noted==expected);
+else CHECK(loop.noted.ends_with(in_main?"after ":"after dead  "));
+}
+}
+}
+}
+}
+}
+
+TEST_CASE("a crash in a callback is kept when the garbage collection behind it asks to stop")
+{
+// The collection at the end of the callback, and the one at the end of the coroutine or of main().
+constexpr std::string_view prelude=
+"class watch{watch@ me;watch(){@me=this;}~watch(){if(g_crashed){g_late++;request();}}}\n"
+"coroutine@ g_job;int g_thrown=0;int g_late=0;bool g_crashed=false;\n"
+"bool less(const int&in a,const int&in b){for(int i=0;i<3;i++)watch();g_crashed=true;g_thrown++;throw(\"crash\");return a<b;}\n"
+"void job(){array<int> v={3,1,2};v.sort(less);}\n";
+for(const char* request:{"g_job.cancel();","abort_context();"}){
+CAPTURE(request);
+LoopFixture loop;
+CHECK(loop.run((std::string(prelude)+"int g_kept=0;void request(){"+request+"}\n"
+"void main(){for(int i=0;i<200;i++){g_crashed=false;@g_job=coroutine(job);yield();yield();g_crashed=false;if(g_job.error==\"crash\")g_kept++;}}").c_str())==MainEnd::finished);
+CHECK(loop.number("g_thrown")==200);
+CHECK(loop.number("g_kept")==200);
+CHECK(loop.noted.length()==200*std::string_view("!crash! ").length());
+CHECK(loop.number("g_late")>0);
+}
+for(const char* request:{"abort_main();","abort_context();"}){
+CAPTURE(request);
+LoopFixture loop;
+CHECK(loop.run((std::string(prelude)+"void request(){"+request+"}void main(){g_crashed=false;job();}").c_str())==MainEnd::exception);
+for(int i=0;i<100;++i)CHECK(loop.scheduler.run_main(loop.script.engine->GetModule("test")->GetFunctionByName("main"))==MainEnd::exception);
+CHECK(loop.noted.length()==101*std::string_view("!crash! ").length());
+CHECK(loop.number("g_late")>0);
+}
+}
+
+TEST_CASE("a request to stop reaches the script from any number of contexts below it")
+{
+// Destructors run on contexts of their own while the stack below them is cleaned up. The request is made at the end of one, by the
+// clean-up behind an exception in it, or two and three contexts deep.
+constexpr std::string_view classes=
+"class thing{~thing(){note(\"gone\");}}\n"
+"class k{~k(){note(\"in\");abort_context();note(\"still\");}}\n"
+"class one{~one(){k x;throw(\"ignored\");}}\n"
+"class two{~two(){one x;throw(\"ignored\");}}\n"
+"class derived:one{~derived(){throw(\"ignored\");}}\n"
+"class sorting{~sorting(){array<int> v={3,1,2};v.sort(function(a,b){k x;throw(\"ignored\");return a<b;});}}\n";
+for(const char* type:{"k","one","two","derived","sorting"}){
+for(const char* body:{"try{TYPE a;throw(\"x\");}catch{note(\"caught\");}","try{array<TYPE> a(1);throw(\"x\");}catch{note(\"caught\");}",
+"array<int> v={3,1,2};try{v.sort(function(a,b){TYPE x;throw(\"x\");return a<b;});}catch{note(\"caught\");}","{TYPE a;}"}){
+std::string source(body);
+source.replace(source.find("TYPE"),4,type);
+INFO(source);
+{
+LoopFixture loop;
+CHECK(loop.run((std::string(classes)+"void job(){thing t;"+source+"note(\"after\");}\n"
+"void main(){coroutine c(job);wait(5);note(c.running?\"alive\":\"dead\");note(c.error);}").c_str())==MainEnd::finished);
+CHECK(loop.noted=="in gone dead the coroutine did not finish (execution state 2) ");
+CHECK(loop.lines.size()==1);
+}
+{
+LoopFixture loop;
+CHECK(loop.run((std::string(classes)+"void main(){"+source+"note(\"after\");}").c_str())==MainEnd::aborted);
+CHECK(loop.noted=="in ");
+}
+}
+// A coroutine that is cancelled cleans up on its own context: its objects can stop the one that cancels it.
+INFO(std::string(type));
+LoopFixture loop;
+CHECK(loop.run((std::string(classes)+"void job(){"+type+" a;wait(100);}\n"
+"void main(){coroutine c(job);wait(5);c.cancel();note(\"after\");}").c_str())==MainEnd::aborted);
+CHECK(loop.noted=="in ");
+}
+// The collection at the end of a destructor's own context.
+LoopFixture loop;
+CHECK(loop.run(
+"int g_hits=0;int g_wrong=0;bool g_armed=false;bool g_hit=false;coroutine@ g_job;\n"
+"class watch{watch@ me;watch(){@me=this;}~watch(){if(g_armed){g_armed=false;g_hit=true;g_hits++;abort_context();}}}\n"
+"class maker{~maker(){for(int i=0;i<5;i++)watch();g_armed=true;}}\n"
+"void job(){try{maker a;throw(\"x\");}catch{if(g_hit)g_wrong++;}g_armed=false;}\n"
+"void main(){for(int i=0;i<200;i++){g_hit=g_armed=false;coroutine c(job);yield();yield();g_armed=false;if(g_hit==(c.error==\"\"))g_wrong++;}}")==MainEnd::finished);
+CHECK(loop.number("g_hits")>0);
+CHECK(loop.number("g_wrong")==0);
+}
+
+TEST_CASE("a request to stop out of the garbage collection at a yield stops the script there")
+{
+constexpr std::string_view source=
+"bool g_hit=false;int g_hits=0;int g_late=0;\n"
+"class watch{watch@ me;watch(){@me=this;}~watch(){if(!g_hit){g_hit=true;g_hits++;abort_context();}}}\n"
+"void job(){for(int i=0;i<30;i++){watch();yield();if(g_hit)g_late++;}}\n";
+LoopFixture loop;
+CHECK(loop.run((std::string(source)+"void main(){coroutine c(job);while(c.running)yield();note(c.error);}").c_str())==MainEnd::aborted);
+CHECK(loop.number("g_hits")==1);
+CHECK(loop.number("g_late")==0);
+// The collection of a coroutine that starts late runs at its own yield more often than not.
+bool stopped=false;
+for(int garbage=1;garbage<30&&!stopped;++garbage){
+CAPTURE(garbage);
+LoopFixture other;
+const MainEnd end=other.run((std::string(source)+"void busy(){for(int i=0;i<"+std::to_string(garbage)+";i++)watch();while(true){yield();if(g_hit)g_late++;}}\n"
+"void main(){coroutine c(busy);wait(5);g_hit=true;note(c.error);}").c_str());
+CHECK(other.number("g_late")==0);
+if(end!=MainEnd::finished||other.number("g_hits")==0)continue;
+CHECK(other.noted=="the coroutine did not finish (execution state 2) ");
+stopped=true;
+}
+CHECK(stopped);
+}
+
 TEST_CASE("a cancel out of a garbage collection behind a callback stops the coroutine, and the callback is not called again")
 {
 LoopFixture loop;
@@ -836,10 +1035,12 @@ TEST_CASE("wherever a script stops, nothing it had left to run runs, nothing lea
 constexpr std::string_view prelude=
 "coroutine@ g_self;int g_target=0;int g_points=0;int g_how=0;bool g_hit=false;int g_objects=0;\n"
 "const string long_text=\"a text long enough to live on the heap, so that a leak or a second release shows\";\n"
+"bool g_behind=false;\n"
 "void stop(){g_hit=true;if(g_how==0)g_self.cancel();else if(g_how==1)abort_context();else throw(\"boom\");}\n"
 "void point(){if(++g_points==g_target)stop();}\n"
-// AngelScript ignores an exception in a destructor.
-"void point_in_destructor(){if(++g_points==g_target&&g_how!=2)stop();}\n"
+// AngelScript ignores an exception in a destructor. The first destructor behind an exception makes the request where g_how asks for it.
+"void point_in_destructor(){if(++g_points==g_target&&g_how<2)stop();\n"
+"if(g_hit&&g_how>2&&!g_behind){g_behind=true;if(g_how==3)g_self.cancel();else abort_context();}}\n"
 "class thing{string name;int n=0;thing(){g_objects++;name=long_text;point();}thing(int i){g_objects++;n=i;name=long_text;point();}\n"
 "thing(const thing&in o){g_objects++;name=o.name;n=o.n;point();}~thing(){g_objects--;point_in_destructor();}\n"
 "thing& opAssign(const thing&in o){string s=o.name+\"\";point();name=s;n=o.n;return this;}\n"
@@ -922,14 +1123,18 @@ INFO(std::string(body));
 LoopFixture loop;
 std::string source(prelude);
 source.append("void job(){string first=long_text+\"0\";thing one;").append(body).append("used(1);}\n"
-"void main(){g_points=0;g_hit=false;@g_self=coroutine(job);for(int i=0;i<8;i++)yield();@g_kept=null;collect();note(g_self.running?\"alive\":g_self.error);}\n");
+"void main(){g_points=0;g_hit=g_behind=false;@g_self=coroutine(job);for(int i=0;i<8;i++)yield();@g_kept=null;collect();note(g_self.running?\"alive\":g_self.error);}\n");
 MainEnd end=loop.run(source.c_str());
 REQUIRE(end==MainEnd::finished);
 asIScriptFunction* const main_function=loop.script.engine->GetModule("test")->GetFunctionByName("main");
 const bool* const hit=static_cast<const bool*>(loop.variable("g_hit"));
-for(int how=0;how<3;++how){
-// A script may go on after an exception, in a catch block.
-loop.stopped=how==2?nullptr:hit;
+const bool* const behind=static_cast<const bool*>(loop.variable("g_behind"));
+// Whether nothing in the body catches the exception or takes it to a second coroutine.
+const bool uncaught=!std::string_view(body).contains("try")&&!std::string_view(body).contains("coroutine c(");
+// 0 and 1: cancel and abort; 2: an exception; 3 and 4: an exception, and the first destructor behind it cancels or aborts.
+for(int how=0;how<5;++how){
+// A script may go on after an exception, in a catch block, but not after a request to stop.
+loop.stopped=how<2?hit:how==2?nullptr:behind;
 for(int target=1;;++target){
 CAPTURE(how);
 CAPTURE(target);
@@ -939,8 +1144,9 @@ loop.noted.clear();
 loop.lines.clear();
 end=loop.scheduler.run_main(main_function);
 ++stops;
+if(how>1&&uncaught&&*hit)CHECK((loop.noted.starts_with("!boom! ")||loop.noted.starts_with("!An exception occurred in a nested call! ")));
 // A destructor main()'s own garbage collection runs aborts main().
-if(how==1&&end==MainEnd::aborted)continue;
+if((how==1||how==4)&&end==MainEnd::aborted)continue;
 REQUIRE(end==MainEnd::finished);
 CHECK(loop.used_late==0);
 CHECK(loop.number("g_objects")==0);
@@ -949,8 +1155,8 @@ if(how==0){
 CHECK(loop.noted==" ");
 CHECK(loop.lines.empty());
 }
-if(how==1)CHECK(loop.lines.size()<=1);
-if(how==2&&!std::string_view(body).contains("try")&&!std::string_view(body).contains("coroutine c(")){
+if(how==1||how==4)CHECK(loop.lines.size()<=1);
+if(how>1&&uncaught){
 const bool named=loop.noted=="!boom! boom "||loop.noted=="!An exception occurred in a nested call! An exception occurred in a nested call ";
 CHECK((*hit?named:loop.noted==" "));
 }

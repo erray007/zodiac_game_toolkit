@@ -119,8 +119,8 @@ return;
 }
 asIScriptContext& context=*coroutine.context_;
 const int state=resume(index,context);
-if(!coroutine.cancelled_){
-if(state==asEXECUTION_SUSPENDED)return;
+if(state==asEXECUTION_SUSPENDED&&!coroutine.cancelled_)return;
+// A crash is told even when the clean-up behind it cancelled the coroutine.
 if(state==asEXECUTION_EXCEPTION){
 const char* const text=context.GetExceptionString();
 try{
@@ -131,12 +131,11 @@ catch(...){
 coroutine.error_="out of memory";
 }
 report(context);
-}else if(state!=asEXECUTION_FINISHED){
+}else if(state!=asEXECUTION_FINISHED&&!coroutine.cancelled_){
 char what[64];
 std::snprintf(what,sizeof what,"did not finish (execution state %d)",state);
 const asUINT frames=context.GetCallstackSize();
 fail(coroutine,frames?context.GetFunction(frames-1):nullptr,what);
-}
 }
 end(coroutine);
 }
@@ -253,13 +252,10 @@ coroutine.scheduler_=this;
 void Scheduler::cancel(Coroutine& coroutine) noexcept
 {
 if(coroutine.index_==current_){
-// The call can come from a destructor the engine's garbage collection runs right after the coroutine returned or crashed: it has ended
-// then, and run_coroutine is about to say how.
-const asEContextState state=current_context_->GetState();
-if(!current_context_->IsNested()&&(state==asEXECUTION_FINISHED||(state==asEXECUTION_EXCEPTION&&!current_context_->WillExceptionBeCaught())))return;
 // Its context stops where it goes on after this call, and the abort passes through every nested call around it. run_coroutine then
 // ends it. A destructor on a context of its own (run while the coroutine's stack is unwound to a catch block) finishes first; the
-// catch block does not begin.
+// catch block does not begin. When the call comes from the clean-up behind an exception nothing would have caught, the engine keeps
+// the exception, and run_coroutine reports it.
 coroutine.cancelled_=true;
 current_context_->Abort();
 return;

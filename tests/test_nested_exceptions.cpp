@@ -160,7 +160,9 @@ TEST_CASE("an abort or a suspend in a callback run on a pooled context reaches t
 ScriptFixture other;
 REQUIRE(other.engine->RegisterGlobalFunction("void suspend_now()",asFUNCTION(suspend_now),asCALL_CDECL)>=0);
 REQUIRE(other.engine->RegisterGlobalFunction("void abort_now()",asFUNCTION(abort_now),asCALL_CDECL)>=0);
-REQUIRE(other.run("int how=0;\nbool less(const int&in a,const int&in b){if(how==1)abort_now();if(how==2)suspend_now();return a<b;}\n"
+REQUIRE(other.run("int how=0;bool hit=false;int late=0;\n"
+"class watch{watch@ me;watch(){@me=this;}~watch(){if(how==3&&!hit){hit=true;abort_now();}}}\n"
+"bool less(const int&in a,const int&in b){if(hit)late++;if(how==1)abort_now();if(how==2)suspend_now();if(how==3)watch();return a<b;}\n"
 "array<int>@ make(){array<int> a={3,1,2};return a;}\nvoid set_how(int h){how=h;}","array<int>@ make()")==asEXECUTION_FINISHED);
 g_other_array=static_cast<zodiac::ScriptArray*>(other.context->GetReturnObject());
 REQUIRE(g_other_array!=nullptr);
@@ -185,6 +187,14 @@ CHECK(fixture.returned_string()=="sorted");
 CHECK(*static_cast<const int*>(g_other_array->at(0))==1);
 // The second engine's pool made one context for the three calls.
 CHECK(zodiac::context_pool_created(other.engine)==1);
+// The request comes from the garbage collection behind a comparison: there is no further one.
+*how=3;
+const auto number=[&](const char* name){return *static_cast<const int*>(module->GetAddressOfGlobalVar(static_cast<asUINT>(module->GetGlobalVarIndexByName(name))));};
+int state=asEXECUTION_FINISHED;
+for(int i=0;i<50&&state==asEXECUTION_FINISHED;++i)state=fixture.run(source,"void main()");
+CHECK(state==asEXECUTION_ABORTED);
+CHECK(number("late")==0);
+*how=0;
 fixture.release_context();
 g_other_array->release();
 g_other_array=nullptr;
@@ -221,6 +231,35 @@ REQUIRE(context->Prepare(function)>=0);
 CHECK(context->Execute()==asEXECUTION_SUSPENDED);
 CHECK(context->Abort()>=0);
 CHECK(context->PopState()>=0);
+}
+// Calls nested() and goes on whatever became of it.
+void call_and_ignore()
+{
+asIScriptContext* context=asGetActiveContext();
+REQUIRE(context->PushState()>=0);
+REQUIRE(context->Prepare(context->GetEngine()->GetModule("test")->GetFunctionByName("nested"))>=0);
+CHECK(context->Execute()==asEXECUTION_ABORTED);
+CHECK(context->PopState()>=0);
+}
+void abort_and_fail()
+{
+asGetActiveContext()->Abort();
+zodiac::raise_script_exception("failed");
+}
+asIScriptObject* g_dropped=nullptr;
+// Both destroy the object, whose destructor asks to stop, and raise an exception: the native function's own, or nested()'s.
+void drop_and_fail()
+{
+std::exchange(g_dropped,nullptr)->Release();
+zodiac::raise_script_exception("failed");
+}
+void drop_and_call()
+{
+std::exchange(g_dropped,nullptr)->Release();
+asIScriptEngine* engine=asGetActiveContext()->GetEngine();
+zodiac::ScriptCalls calls(engine,"unfinished");
+CHECK(calls.prepare(engine->GetModule("test")->GetFunctionByName("nested")));
+CHECK_FALSE(calls.execute());
 }
 // A value type whose constructor and a method with one int (the engine calls those by an instruction of their own) both ask to suspend
 // and raise an exception.
@@ -259,6 +298,53 @@ REQUIRE(fixture.engine->RegisterGlobalFunction("void call_and_give_up()",asFUNCT
 CHECK(fixture.run("void nested(){string kept=\"a text long enough to live on the heap, so that a leak shows\";suspend_now();}\n"
 "int main(){int n=0;for(int i=0;i<3;++i){call_and_give_up();++n;}return n;}","int main()")==asEXECUTION_FINISHED);
 CHECK(fixture.context->GetReturnDWord()==3);
+}
+
+TEST_CASE("a native function may ignore that its nested call was aborted")
+{
+// The last two end with the returned string complete, and with an exception behind the request.
+for(const char* body:{"abort_now();","{owner k;}","owner k;return kept;","abort_and_fail();"}){
+CAPTURE(body);
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void abort_now()",asFUNCTION(abort_now),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void abort_and_fail()",asFUNCTION(abort_and_fail),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void call_and_ignore()",asFUNCTION(call_and_ignore),asCALL_CDECL)>=0);
+CHECK(fixture.run((std::string("class owner{~owner(){abort_now();}}\nstring nested(){string kept=\"a text long enough to live on the heap, so that a leak shows\";")+body+"return \"\";}\n"
+"int main(){int n=0;for(int i=0;i<3;++i){call_and_ignore();++n;}return n;}").c_str(),"int main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==3);
+}
+}
+
+TEST_CASE("an exception a native function raises behind a request to stop does not take its place")
+{
+// The request ends in a destructor, some behind an exception that ended there too. The object belongs to the caller's engine or to
+// another, whose destructor runs on a context of its own.
+const std::string classes="class owner{~owner(){abort_now();}}\nclass careless{~careless(){owner k;throw(\"ignored\");}}\n";
+for(const char* type:{"owner","careless"}){
+for(const char* call:{"drop_and_fail();","drop_and_call();","try{drop_and_fail();}catch{g_after=1;}","try{drop_and_call();}catch{g_after=1;}"}){
+for(const bool elsewhere:{false,true}){
+CAPTURE(type);
+CAPTURE(call);
+CAPTURE(elsewhere);
+ScriptFixture other;
+ScriptFixture fixture;
+for(ScriptFixture* one:{&other,&fixture})REQUIRE(one->engine->RegisterGlobalFunction("void abort_now()",asFUNCTION(abort_now),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void drop_and_fail()",asFUNCTION(drop_and_fail),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void drop_and_call()",asFUNCTION(drop_and_call),asCALL_CDECL)>=0);
+const std::string make=std::string(type)+"@ make(){return "+type+"();}\n";
+ScriptFixture& maker=elsewhere?other:fixture;
+REQUIRE(maker.run((classes+make).c_str(),(std::string(type)+"@ make()").c_str())==asEXECUTION_FINISHED);
+g_dropped=static_cast<asIScriptObject*>(maker.context->GetReturnObject());
+REQUIRE(g_dropped!=nullptr);
+g_dropped->AddRef();
+maker.release_context();
+CHECK(fixture.run((classes+"void nested(){owner k;throw(\"nested\");}\nint g_after=0;\nvoid main(){"+call+"g_after=1;}\n").c_str(),"void main()")==asEXECUTION_ABORTED);
+CHECK(g_dropped==nullptr);
+asIScriptModule* module=fixture.engine->GetModule("test");
+CHECK(*static_cast<const int*>(module->GetAddressOfGlobalVar(static_cast<asUINT>(module->GetGlobalVarIndexByName("g_after"))))==0);
+}
+}
+}
 }
 
 TEST_CASE("an exception is not lost to a request to suspend made by the same native constructor or method")
