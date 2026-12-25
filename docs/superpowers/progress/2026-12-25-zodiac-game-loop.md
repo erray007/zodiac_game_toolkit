@@ -39,5 +39,7 @@ Second review, of 58add42..2835abf: the eight findings are fixed at their cause,
 - Nit 1: an engine message of 1 GiB or more still crashes (`r < int(n)` overflows), against what `THIRD_PARTY_LICENSES` says.
 - Nit 2: the comment about held messages in `script_runtime.hpp` now stands above the wrong declaration.
 
-1. The second fix round is running. Then a green CI and a review of it.
+Second fix round for all four, not yet reviewed: 959ba00 (fixes and tests), dbffb54 (docs). When the engine gives a failed initializer's reason no place, the line now names the variable's own file and line. A message that does not fit in memory, or of 2 GiB and more, is cut short instead of crashing. The implementer reports 44 of 44 on the Linux preset and clean AddressSanitizer runs. Seen by reading and left as it is: the same kind of error inside `main()` names the main script first, and the call stack below it gives the real place.
+
+1. Wait for CI 51779673866 on dbffb54, then have 7a806eb..dbffb54 reviewed.
 2. Ask the owner before starting Task 2.
