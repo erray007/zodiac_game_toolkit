@@ -265,6 +265,13 @@ CHECK(ran.lines==std::vector<std::string>{"main.zs:2:5: error: Failed to initial
 }
 }
 
+TEST_CASE("a failed global initializer reports its exception's whole text, whatever quotes are in it")
+{
+const Ran ran=run_project("int early()\n{\nthrow(\"no 'map' in 'levels' here\");\nreturn 1;\n}\nint g_early=early();\nvoid main(){}\n");
+CHECK(ran.build==1);
+CHECK(ran.lines==std::vector<std::string>{"main.zs:6:5: error: Failed to initialize global variable 'g_early'","main.zs:3: runtime error: no 'map' in 'levels' here"});
+}
+
 TEST_CASE("the before-main text comes back when a runtime builds again after a run")
 {
 const Ran ran=run_project("int early(){string text;try{wait(5);}catch{text=exception_info();}return text==\"wait() cannot be used before main() starts\"?7:3;}\nint g_early=early();\nint main(){wait(1);return g_early;}\n",2);
