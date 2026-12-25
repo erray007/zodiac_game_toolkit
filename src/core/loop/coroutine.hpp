@@ -34,7 +34,8 @@ bool running() const noexcept{return scheduler_!=nullptr;}
 // What ended it: the uncaught exception's text ("unknown exception" when that is empty), or why it did not finish; otherwise empty.
 const std::string& error() const noexcept{return error_;}
 // Ends it: its stack is cleaned up and its function and arguments are released before this returns, which may run script destructors.
-// One that is executing (it cancels itself) ends when this call returns to its script. An ended one stays as it is.
+// Called by such a destructor, this only marks the coroutine as ended, and it is cleaned up before the outermost call returns. One
+// that is executing (it cancels itself) ends when this call returns to its script. An ended one stays as it is.
 void cancel() noexcept;
 private:
 friend class Scheduler;
@@ -48,6 +49,8 @@ asIScriptContext* context_=nullptr;
 // Held until the first turn, when the context takes them over.
 asIScriptFunction* function_;
 Dictionary* args_;
+// Once it has ended: the next one Scheduler::end has to clean up.
+Coroutine* next_to_clean_=nullptr;
 std::string error_;
 int references_=1;
 // It cancelled itself and still has to come to a stop.

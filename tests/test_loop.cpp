@@ -709,8 +709,23 @@ CHECK(loop.run(
 "void c(){chain x(\"c\",null);wait(100);note(\"never\");}\n"
 "void main(){@g_a=coroutine(a);@g_b=coroutine(b);@g_c=coroutine(c);wait(1);g_a.cancel();note(\"/\");wait(200);\n"
 "note(g_a.running||g_b.running||g_c.running?\"alive\":\"dead\");}")==MainEnd::finished);
-CHECK(loop.noted=="~a ~b ~c c b a / born born born dead ");
+// One cleanup after the other, all before the first cancel returns.
+CHECK(loop.noted=="~a a ~b b ~c c / born born born dead ");
 CHECK(loop.lines.empty());
+}
+
+TEST_CASE("a chain of 1000 coroutines, each cancelled by a destructor of the one before, is cleaned up whole")
+{
+// Cleaned up inside each other, they would stop at the engine's limit of nested calls, and it would leave out destructors.
+LoopFixture loop;
+CHECK(loop.run(
+"array<coroutine@> g_jobs;int g_gone=0;\n"
+"class link{int next;link(int n){next=n;}~link(){g_gone++;if(next<int(g_jobs.length()))g_jobs[next].cancel();}}\n"
+"void job(dictionary@ args){link l(int(args[\"next\"]));wait(1000);note(\"never\");}\n"
+"int main(){for(int i=0;i<1000;i++)g_jobs.insert_last(coroutine(job,dictionary={{\"next\",i+1}}));wait(1);g_jobs[0].cancel();\n"
+"int ended=0;for(int i=0;i<1000;i++)if(!g_jobs[i].running)ended++;return ended==g_gone?ended:-1;}")==MainEnd::finished);
+CHECK(loop.returned()==1000);
+CHECK(loop.noted=="");
 }
 
 TEST_CASE("running is already false and the error set while an ended coroutine is cleaned up")

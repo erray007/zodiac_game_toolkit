@@ -180,21 +180,30 @@ catch(...){
 
 void Scheduler::end(Coroutine& coroutine) noexcept
 {
-// All of it is out of reach before the first destructor runs.
+// It has ended before the first destructor runs. The list's reference goes over to the cleanup.
 entries_[coroutine.index_]={never,nullptr};
 ++ended_;
 coroutine.scheduler_=nullptr;
-asIScriptContext* const context=std::exchange(coroutine.context_,nullptr);
-asIScriptFunction* const function=std::exchange(coroutine.function_,nullptr);
-Dictionary* const args=std::exchange(coroutine.args_,nullptr);
-if(context){
+if(last_to_clean_){
+// A destructor of the cleanup below ended it.
+last_to_clean_->next_to_clean_=&coroutine;
+last_to_clean_=&coroutine;
+return;
+}
+last_to_clean_=&coroutine;
+for(Coroutine* cleaned=&coroutine;cleaned;){
+if(asIScriptContext* const context=std::exchange(cleaned->context_,nullptr)){
 // A suspended context can only be cleaned up once it is aborted.
 if(context->GetState()==asEXECUTION_SUSPENDED)context->Abort();
 engine_->ReturnContext(context);
 }
-if(function)function->Release();
-if(args)args->release();
-coroutine.release();
+if(asIScriptFunction* const function=std::exchange(cleaned->function_,nullptr))function->Release();
+if(Dictionary* const args=std::exchange(cleaned->args_,nullptr))args->release();
+Coroutine* const next=cleaned->next_to_clean_;
+if(!next)last_to_clean_=nullptr;
+cleaned->release();
+cleaned=next;
+}
 }
 
 void Scheduler::end_all() noexcept

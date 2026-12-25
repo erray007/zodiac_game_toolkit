@@ -123,7 +123,9 @@ bool prepare(Coroutine& coroutine) noexcept;
 // Sets coroutine's error to "the coroutine <what>" and reports it with the name of function.
 void fail(Coroutine& coroutine,const asIScriptFunction* function,const char* what) noexcept;
 void report(asIScriptContext& context) noexcept;
-// Takes coroutine out of the list, then releases all it holds and, last, the list's reference, which may destroy it.
+// Takes coroutine out of the list, then releases all it holds and, last, the list's reference, which may destroy it. Those the
+// destructors run here end are cleaned up one after the other behind it, before this returns, not inside each other: the engine
+// allows only so many nested calls, and leaves out the destructors beyond.
 void end(Coroutine& coroutine) noexcept;
 // Refuses new coroutines, then ends every one but main().
 void end_all() noexcept;
@@ -141,6 +143,8 @@ std::size_t ended_=0;
 // The entry whose context is executing, and that context.
 std::size_t current_=nobody;
 asIScriptContext* current_context_=nullptr;
+// While end() cleans up: the last one it has to do (Coroutine::next_to_clean_ links them).
+Coroutine* last_to_clean_=nullptr;
 Phase phase_=Phase::before;
 };
 // Registers void wait(int ms), void yield(), the funcdefs coroutine_function and coroutine_args_function and the type coroutine on
