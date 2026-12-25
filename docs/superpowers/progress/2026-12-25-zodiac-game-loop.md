@@ -67,4 +67,3 @@ Fourth review, of 4c73b8e..ba03d3e: five of the six findings are fixed, but not 
 2026-12-25, the owner's decision: fix these two, then go on through the tasks of this plan without asking before each one, until the game loop and the window are finished. Every task still needs a green CI and a clean review before the next one starts. The merge to main, and decisions about how the engine behaves for a game developer, still go to the owner.
 
 1. The fourth fix round is running. Then a green CI, a review of it, and Task 2.
-2. Ask the owner before starting Task 2.
