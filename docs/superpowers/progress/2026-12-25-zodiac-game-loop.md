@@ -66,4 +66,6 @@ Fourth review, of 4c73b8e..ba03d3e: five of the six findings are fixed, but not 
 
 2026-12-25, the owner's decision: fix these two, then go on through the tasks of this plan without asking before each one, until the game loop and the window are finished. Every task still needs a green CI and a clean review before the next one starts. The merge to main, and decisions about how the engine behaves for a game developer, still go to the owner.
 
-1. The fourth fix round is running. Then a green CI, a review of it, and Task 2.
+Fourth fix round for both, not yet reviewed: 6dc3d81 (patch and tests), 47da9a3 (test check). The search for more of the same found one: the base class's constructor call had no line of its own, so a call stack could name a neighbouring member's line. It now names the class's declaration, or the start of a written constructor's body. The implementer reports 45 of 45 on the Linux preset and clean AddressSanitizer runs.
+
+1. Wait for CI 51800259688 on 47da9a3, have 24a203a..47da9a3 reviewed, then Task 2.
