@@ -96,6 +96,7 @@ std::int64_t wake_us=never;
 for(const Entry& entry:entries_)wake_us=std::min(wake_us,entry.wake_us);
 if(wake_us>now_us)host_.sleep_until(wake_us);
 }
+main_state_=state;
 if(state==asEXECUTION_EXCEPTION)report(*main_context_);
 end_all();
 switch(state){

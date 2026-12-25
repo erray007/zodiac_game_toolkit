@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -215,7 +216,8 @@ int run=-1;
 std::vector<std::string> lines;
 };
 enum class From{source,bytecode,stripped};
-Ran run_project(std::string_view script,int times=1,From from=From::source)
+// set_up gets the runtime that runs the script, before it is built or loaded.
+Ran run_project(std::string_view script,int times=1,From from=From::source,const std::function<void(zodiac::ScriptRuntime&)>& set_up={})
 {
 const fs::path folder=zodiac_test::unique_temp_folder();
 fs::create_directories(folder);
@@ -241,6 +243,7 @@ REQUIRE(saved.has_value());
 bytecode=std::move(*saved);
 }
 zodiac::ScriptRuntime runtime(diagnostics,{});
+if(set_up)set_up(runtime);
 for(int i=0;i<times;++i){
 ran.build=from==From::source?runtime.build(project):runtime.load_bytecode(project,bytecode,{});
 if(ran.build==0)ran.run=runtime.run();
@@ -1056,6 +1059,26 @@ CHECK(loop.host.turns.size()==run*turns);
 }
 CHECK(loop.number("g_late")>0);
 }
+}
+
+TEST_CASE("a main that something else stopped is reported with the state its execution ended with")
+{
+const auto set_up=[](zodiac::ScriptRuntime& runtime){
+asIScriptEngine* const engine=runtime.host().engine();
+REQUIRE(engine->RegisterGlobalFunction("void abort_context()",asFUNCTION(abort_active),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void abort_main()",asFUNCTION(+[](asIScriptGeneric* generic){
+static_cast<zodiac::loop::Scheduler*>(generic->GetAuxiliary())->main_context()->Abort();
+}),asCALL_GENERIC,&runtime.loop())>=0);
+};
+const Ran running=run_project("void main(){abort_context();}\n",1,From::source,set_up);
+CHECK(running.run==1);
+CHECK(running.lines==std::vector<std::string>{"main.zs: runtime error: main() did not finish (execution state 2)"});
+// While main() waits: its context refuses to go on, and the engine says so as well.
+const Ran waiting=run_project("void job(){abort_main();}\nvoid main(){coroutine(job);wait(1);}\n",1,From::source,set_up);
+INFO(joined(waiting.lines));
+CHECK(waiting.run==1);
+REQUIRE_FALSE(waiting.lines.empty());
+CHECK(waiting.lines.back()=="main.zs: runtime error: main() did not finish (execution state "+std::to_string(asCONTEXT_NOT_PREPARED)+")");
 }
 
 TEST_CASE("a native function that aborts as it is a coroutine's own function, and a callback that suspends")

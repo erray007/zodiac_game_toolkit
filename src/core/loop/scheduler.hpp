@@ -80,6 +80,10 @@ void set_exception_report(ExceptionReport report) noexcept{report_=std::move(rep
 MainEnd run_main(asIScriptFunction* main_function);
 // main()'s context; null before the first run_main and after release() or reset().
 asIScriptContext* main_context() const noexcept{return main_context_;}
+// What main()'s last execution in the last run_main returned: an asEContextState, or the engine's negative error when it could not go
+// on. The context's own state may differ: it stays at finished or exception when main() was aborted in its last destructor, or before an
+// exception.
+int main_state() const noexcept{return main_state_;}
 // Where main_context() is kept (SystemLibrary::main_context).
 asIScriptContext* const* main_context_slot() const noexcept{return &main_context_;}
 // Gives up main()'s context, destroying what its stack still holds. Not while run_main runs.
@@ -136,6 +140,7 @@ Diagnostics& diagnostics_;
 LoopHost& host_;
 ExceptionReport report_;
 asIScriptContext* main_context_=nullptr;
+int main_state_=0;
 // While run_main runs: main() first, then the others in the order they were started.
 std::vector<Entry> entries_;
 // How many entries belong to ended coroutines.
