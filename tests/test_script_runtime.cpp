@@ -536,6 +536,49 @@ CHECK(lines[1].level==ZODIAC_LOG_ERROR);
 }
 }
 
+TEST_CASE("a failed global initializer names the file of the line that threw, also when that line is a mixin's in another file")
+{
+// The constructor of thing is declared in main.zs and runs the initializer that stands in lib.zs, a line main.zs does not have.
+const TempDir folder;
+fs::create_directories(folder.dir()/"flags");
+std::ofstream(folder.dir()/"flags"/"fail").put('x');
+std::ofstream(folder.dir()/"main.zs",std::ios::binary)<<"#include \"lib.zs\"\nclass thing:part{}\nthing g_thing;\nvoid main(){}\n";
+std::ofstream(folder.dir()/"lib.zs",std::ios::binary)<<"mixin class part\n{\nint first=0;\n\n\n\n\n\nint second=1/(file_exists(\"fail\")?0:1);\n}\n";
+zodiac::Project project;
+project.root=folder.dir();
+project.main_script=folder.dir()/"main.zs";
+project.name="mixed";
+const std::vector<std::string> expected{"main.zs:3:7: error: Failed to initialize global variable 'g_thing'","lib.zs:9: runtime error: Divide by zero"};
+std::vector<Line> lines;
+zodiac::Diagnostics diagnostics;
+diagnostics.add_sink(std::make_unique<MemorySink>(lines));
+{
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.vfs().mount_folder("/",folder.dir()/"flags",false));
+CHECK(runtime.build(project)==1);
+CHECK(texts(lines)==expected);
+}
+for(const bool strip:{false,true}){
+CAPTURE(strip);
+lines.clear();
+std::string bytecode;
+{
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.build(project)==0);
+auto saved=runtime.save_bytecode(strip);
+REQUIRE(saved.has_value());
+bytecode=std::move(*saved);
+}
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.vfs().mount_folder("/",folder.dir()/"flags",false));
+CHECK(runtime.load_bytecode(project,bytecode,{})==1);
+INFO(join(lines));
+REQUIRE(lines.size()==2);
+if(strip)CHECK(lines[1].text=="main.zs: runtime error: Divide by zero (line unknown)");
+else CHECK(texts(lines)==expected);
+}
+}
+
 TEST_CASE("an exception from an array creating a global variable's objects is reported at the variable, in its own file")
 {
 // The engine's generated array factory has no section and no row, so the reason takes the variable's: directly, and through a function.
@@ -564,6 +607,14 @@ zodiac::ScriptRuntime runtime(diagnostics,search());
 REQUIRE(runtime.vfs().mount_folder("/",folder.dir()/"flags",false));
 CHECK(runtime.build(project)==1);
 check(lines,false);
+// The next failure on the same runtime, in another file and line, takes its own variable's place and not the remembered one.
+std::ofstream(folder.dir()/"next.zs",std::ios::binary)<<"#include \"other.zs\"\nvoid main(){}\n";
+std::ofstream(folder.dir()/"other.zs",std::ios::binary)<<"class maker{maker(){throw(\"stop\");}}\n\narray<maker> g_next(1);\n";
+zodiac::Project next=project;
+next.main_script=folder.dir()/"next.zs";
+lines.clear();
+CHECK(runtime.build(next)==1);
+CHECK(texts(lines)==std::vector<std::string>{"other.zs:3:14: error: Failed to initialize global variable 'g_next'","other.zs:3: runtime error: An exception occurred in a nested call"});
 }
 for(const bool strip:{false,true}){
 CAPTURE(strip);

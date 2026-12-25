@@ -9,8 +9,9 @@ terminator, so it had cut the last character off. Only a result below the size g
 already has it; that also holds for _vsnprintf, which returns the size itself when the text fits without a terminator.
 The second loop crashed on a text of 1 GiB or more: its size as an int turned negative, so it doubled until an allocation failed,
 and then used a buffer it did not have. The same happened when vsnprintf cannot succeed at all (a result above INT_MAX). It now
-takes the size vsnprintf asks for, stops at INT_MAX and at a failed allocation, and then keeps the start of the text, which the
-first attempt has written (at most 1022 characters).
+takes the size vsnprintf asks for, stops at INT_MAX and at a failed allocation, and then keeps what the first attempt has written,
+at most 1022 characters. That is the start of the text, unless vsnprintf itself failed: then it is whatever that left in the
+buffer (glibc writes spaces in place of a single argument above INT_MAX).
 
 diff --git a/angelscript/source/as_string.cpp b/angelscript/source/as_string.cpp
 --- a/angelscript/source/as_string.cpp
@@ -72,7 +73,7 @@ diff --git a/angelscript/source/as_string.cpp b/angelscript/source/as_string.cpp
 +		if( r >= 0 )
 +			Assign(str.AddressOf(), r);
 +
-+		// Without the whole text, its start is what the first attempt wrote
++		// Without the whole text, keep what the first attempt wrote: its start, unless vsnprintf failed
 +		if( r < 0 || length != size_t(r) )
 +		{
 +			tmp[startSize-1] = 0;

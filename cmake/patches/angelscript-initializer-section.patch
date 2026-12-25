@@ -1,0 +1,26 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-long-format.patch.
+
+When an exception ends a global variable's initializer, asCModule::InitGlobalProp writes the message "Exception '<text>' in
+'<function>'" with the row the exception was raised at, but with the section its function is declared in. These can belong to
+different files: the constructor of a class that includes a mixin class also runs the mixin's member initializers, which stand in
+the mixin's file. The message then named a line of the wrong file. Section and row now both come from GetExceptionLineNumber. As
+before, a function the engine generates to create an array's objects, and stripped bytecode, have no section.
+
+diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
+--- a/angelscript/source/as_module.cpp
++++ b/angelscript/source/as_module.cpp
+@@ -443,9 +443,11 @@ int asCModule::InitGlobalProp(asCGlobalProperty *prop, asIScriptContext *myCtx)
+
+ 					msg.Format(TXT_EXCEPTION_s_IN_s, ctx->GetExceptionString(), function->GetDeclaration());
+
+-					function->GetDeclaredAt(&scriptSection, 0, 0);
++// Zodiac (altered source): the section comes with the row. The one the function is declared in can be another file: a class's
++// constructor also runs the member initializers of the mixin classes it includes.
++					const int exceptionRow = ctx->GetExceptionLineNumber(0, &scriptSection);
+ 					m_engine->WriteMessage(scriptSection ? scriptSection : "",
+-										   ctx->GetExceptionLineNumber(),
++										   exceptionRow,
+ 										   0,
+ 										   asMSGTYPE_INFORMATION,
+ 										   msg.AddressOf());

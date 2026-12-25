@@ -1,0 +1,148 @@
+// Tests what Zodiac's AngelScript patch cmake/patches/angelscript-long-format.patch does when memory runs out, without needing much
+// of it: the engine gets an allocator that refuses large blocks (asSetGlobalMemoryFunctions). asCString::Format, which writes the
+// engine's messages, must not use a buffer it did not get and keeps what its first attempt wrote; and ScriptRuntime still reports
+// "Exception '<text>' in '<function>'", the reason of a failed global initializer, when the message was cut and lost its end.
+// CI also runs this test under AddressSanitizer (ci.yml).
+#include "script_fixture.hpp"
+#include <core/diagnostics.hpp>
+#include <core/project_file.hpp>
+#include <core/script_runtime.hpp>
+#include <as_string.h>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+namespace {
+namespace fs=std::filesystem;
+
+// A block above limit bytes is refused, except the first granted ones.
+std::size_t limit=0;
+int granted=0;
+int refused=0;
+
+void* allocate(std::size_t size)
+{
+if(size>limit&&granted--<=0){
+++refused;
+return nullptr;
+}
+return std::malloc(size);
+}
+
+// The engine's allocator for the scope's time. Both allocators end in malloc, so blocks may outlive the scope.
+class LimitScope{
+public:
+explicit LimitScope(std::size_t bytes,int exceptions=0)
+{
+limit=bytes;
+granted=exceptions;
+refused=0;
+asSetGlobalMemoryFunctions(allocate,std::free);
+}
+~LimitScope(){asResetGlobalMemoryFunctions();}
+LimitScope(const LimitScope&)=delete;
+LimitScope& operator=(const LimitScope&)=delete;
+};
+
+class MemorySink final:public zodiac::DiagnosticSink{
+public:
+explicit MemorySink(std::vector<std::string>& lines):lines_(lines){}
+void write(zodiac_log_level,std::string_view line) noexcept override{lines_.emplace_back(line);}
+private:
+std::vector<std::string>& lines_;
+};
+
+// What the first attempt's buffer holds of a text.
+constexpr std::size_t kept=1022;
+}
+
+TEST_CASE("asCString::Format keeps the start of a text whose buffer it does not get")
+{
+const std::string text(10000,'x');
+const std::string whole="<"+text+">";
+struct Case{
+std::size_t limit;
+int granted;
+int refused;
+std::string expected;
+};
+const Case cases[]{
+// Nothing refused.
+{20000,0,0,whole},
+// The buffer of 2048, the exact one, and the string's own copy of the finished text.
+{1500,0,1,whole.substr(0,kept)},
+{1500,1,1,whole.substr(0,kept)},
+{1500,2,1,whole.substr(0,kept)},
+{1500,3,0,whole}};
+for(const Case& one:cases){
+CAPTURE(one.limit);
+CAPTURE(one.granted);
+asCString string("old");
+std::size_t returned=0;
+{
+const LimitScope scope(one.limit,one.granted);
+returned=string.Format("<%s>",text.c_str());
+CHECK(refused==one.refused);
+}
+CHECK(returned==one.expected.size());
+CHECK(std::strlen(string.AddressOf())==returned);
+CHECK((string.AddressOf()==one.expected));
+}
+}
+
+TEST_CASE("asCString::Format survives when not even the start of the text can be kept")
+{
+const std::string text(10000,'x');
+asCString string("old");
+const LimitScope scope(500);
+const std::size_t returned=string.Format("<%s>",text.c_str());
+CHECK(refused==2);
+CHECK(returned<=kept);
+CHECK(std::strlen(string.AddressOf())==returned);
+}
+
+TEST_CASE("asCString::Format ends when vsnprintf reports an error every time")
+{
+// A lone surrogate has no form in the "C" locale. What vsnprintf leaves in the buffer then is its own affair.
+const wchar_t text[]{static_cast<wchar_t>(0xD800),0};
+asCString string("old");
+const LimitScope scope(1000000);
+const std::size_t returned=string.Format("<%ls>",text);
+CHECK(returned<=kept);
+CHECK(std::strlen(string.AddressOf())==returned);
+}
+
+TEST_CASE("a failed global initializer reports its exception's text when the engine had to cut the message")
+{
+constexpr std::string_view before="Exception '";
+constexpr std::size_t length=1000000;
+const fs::path folder=zodiac_test::unique_temp_folder();
+fs::create_directories(folder);
+std::ofstream(folder/"main.zs",std::ios::binary)<<"int early()\n{\nthrow(\"<\"+\"x\".repeat("<<length<<")+\">\");\nreturn 1;\n}\nint g_early=early();\nvoid main(){}\n";
+std::vector<std::string> lines;
+{
+// The engine can hold the text itself, but not the message around it.
+const LimitScope scope(length+10);
+zodiac::Project project;
+project.root=folder;
+project.main_script=folder/"main.zs";
+project.name="memory_test";
+zodiac::Diagnostics diagnostics;
+diagnostics.add_sink(std::make_unique<MemorySink>(lines));
+zodiac::ScriptRuntime runtime(diagnostics,{});
+CHECK(runtime.build(project)==1);
+CHECK(refused==1);
+}
+std::error_code error;
+fs::remove_all(folder,error);
+REQUIRE(lines.size()==2);
+CHECK(lines[0]=="main.zs:6:5: error: Failed to initialize global variable 'g_early'");
+CHECK((lines[1]=="main.zs:3: runtime error: <"+std::string(kept-before.size()-1,'x')));
+}
