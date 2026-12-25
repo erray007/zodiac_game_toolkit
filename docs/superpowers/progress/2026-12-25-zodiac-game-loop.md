@@ -28,5 +28,7 @@ First review of 15a728b..422785b: not ready, no critical finding. To fix:
 - Minor 5: `restart_as_admin` after a `wait` has no test.
 - Nit 1: an empty exception text in an initializer prints nothing after "runtime error:". Nit 2: a lasting `ppoll` error would become a busy loop.
 
-1. The fix round is running. Then a green CI and a review of the fixes.
+Fix round for all eight findings, not yet reviewed: 65faa0d (tests), f9a10aa (fixes), 5542e8b (docs and the array test), 2835abf (an empty commit that only started CI; hold back a real commit for that from now on). The engine crash is fixed by `cmake/patches/angelscript-long-format.patch`. The implementer reports 44 of 44 on the Linux preset and clean AddressSanitizer runs.
+
+1. Wait for CI 51771196345 on 2835abf, then have 58add42..2835abf reviewed.
 2. Ask the owner before starting Task 2.
