@@ -118,13 +118,17 @@ std::unordered_set<std::string> included_;
 std::vector<ScriptFile> script_files_;
 // True when the script module came from bytecode saved without debug info.
 bool debug_info_stripped_=false;
-// While set, engine messages are kept here instead of being reported (load_bytecode decides afterwards whether they are meaningful).
+// Where the global variable of the engine's last "Failed to initialize global variable" message is declared: an empty section and row 0
+// when the engine gave none (stripped bytecode). on_message takes it for a reason that has no section of its own.
+std::string failed_variable_section_;
+int failed_variable_row_=0;
 struct HeldMessage{
 zodiac_log_level level;
 std::string line;
-// A runtime error the engine gave no line for: " (line unknown)" belongs to it when the bytecode turns out to be stripped.
+// A runtime error no line is known for: " (line unknown)" belongs to it when the bytecode turns out to be stripped.
 bool without_line;
 };
+// While set, engine messages are kept here instead of being reported (load_bytecode decides afterwards whether they are meaningful).
 std::vector<HeldMessage>* held_messages_=nullptr;
 };
 // Makes root (dev: the project root, release: the executable's folder) the process's working directory, so relative file access behaves the same in both.

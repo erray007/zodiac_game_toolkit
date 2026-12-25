@@ -323,6 +323,22 @@ CHECK((ran.lines[1]=="main.zs:3: runtime error: <"+std::string(length,'x')+">"))
 }
 }
 
+TEST_CASE("a failed global initializer names its variable whole, whatever its length")
+{
+// This message ends with the name, so a lost last character shows, which the test above cannot see: it only reads the text
+// inside its message. Every message length around the end of the engine's first buffer.
+constexpr std::string_view before="Failed to initialize global variable '";
+for(std::size_t message=1015;message<=1030;++message){
+CAPTURE(message);
+const std::string name(message-before.size()-1,'g');
+const Ran ran=run_project("int early()\n{\nthrow(\"stop\");\nreturn 1;\n}\nint "+name+"=early();\nvoid main(){}\n");
+CHECK(ran.build==1);
+REQUIRE(ran.lines.size()==2);
+CHECK((ran.lines[0]=="main.zs:6:5: error: "+std::string(before)+name+"'"));
+CHECK(ran.lines[1]=="main.zs:3: runtime error: stop");
+}
+}
+
 TEST_CASE("the before-main text comes back when a runtime builds again after a run")
 {
 const Ran ran=run_project("int early(){string text;try{wait(5);}catch{text=exception_info();}return text==\"wait() cannot be used before main() starts\"?7:3;}\nint g_early=early();\nint main(){wait(1);return g_early;}\n",2);

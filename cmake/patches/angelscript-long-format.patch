@@ -7,15 +7,20 @@ variable's initializer threw a text of about 1000 characters ended the program t
 The first attempt also took a text of exactly 1023 characters as complete. vsnprintf is told the buffer holds 1023 with the
 terminator, so it had cut the last character off. Only a result below the size given to vsnprintf is complete, as the second loop
 already has it; that also holds for _vsnprintf, which returns the size itself when the text fits without a terminator.
+The second loop crashed on a text of 1 GiB or more: its size as an int turned negative, so it doubled until an allocation failed,
+and then used a buffer it did not have. The same happened when vsnprintf cannot succeed at all (a result above INT_MAX). It now
+takes the size vsnprintf asks for, stops at INT_MAX and at a failed allocation, and then keeps the start of the text, which the
+first attempt has written (at most 1022 characters).
 
 diff --git a/angelscript/source/as_string.cpp b/angelscript/source/as_string.cpp
 --- a/angelscript/source/as_string.cpp
 +++ b/angelscript/source/as_string.cpp
-@@ -285,26 +285,34 @@ size_t asCString::Format(const char *format, ...)
+@@ -285,28 +285,55 @@ size_t asCString::Format(const char *format, ...)
 
  	const size_t startSize = 1024;
  	char tmp[startSize];
 -	int r = asVSNPRINTF(tmp, startSize-1, format, args);
++	tmp[0] = 0;
 +// Zodiac (altered source): every attempt reads its own copy of the arguments, since vsnprintf uses a va_list up, and the text is
 +// complete only below the size vsnprintf was given (startSize-1), not at it.
 +	va_list attempt;
@@ -33,23 +38,46 @@ diff --git a/angelscript/source/as_string.cpp b/angelscript/source/as_string.cpp
 -		// TODO: For some reason this doesn't work properly on Linux. Perhaps the
 -		//       problem is related to vsnprintf not keeping the state of va_arg.
 -		//       Perhaps I need to rewrite this in some way to keep the state
++// Zodiac (altered source): sizes are compared as size_t and stop at INT_MAX, the longest result vsnprintf can report, and a buffer
++// that could not be allocated is not used.
++		const size_t maxSize = 0x7FFFFFFF;
  		size_t n = startSize*2;
  		asCString str; // Use temporary string in case the current buffer is a parameter
- 		str.Allocate(n, false);
-
+-		str.Allocate(n, false);
+-
 -		while( (r = asVSNPRINTF(str.AddressOf(), n, format, args)) < 0 || r >= int(n) )
 +		for(;;)
  		{
+-			n *= 2;
++			r = -1;
+ 			str.Allocate(n, false);
++			if( str.length != n )
++				break;
++
 +			va_copy(attempt, args);
 +			r = asVSNPRINTF(str.AddressOf(), n, format, attempt);
 +			va_end(attempt);
-+			if( r >= 0 && r < int(n) )
++			if( r >= 0 && size_t(r) < n )
 +				break;
 +
- 			n *= 2;
- 			str.Allocate(n, false);
++			// A result tells the size needed; an error may only mean that the buffer is too small
++			const size_t needed = r >= 0 ? size_t(r)+1 : n*2;
++			r = -1;
++			if( n == maxSize )
++				break;
++			n = needed < maxSize ? needed : maxSize;
  		}
 
- 		Assign(str.AddressOf(), r);
+-		Assign(str.AddressOf(), r);
++		if( r >= 0 )
++			Assign(str.AddressOf(), r);
++
++		// Without the whole text, its start is what the first attempt wrote
++		if( r < 0 || length != size_t(r) )
++		{
++			tmp[startSize-1] = 0;
++			Assign(tmp, strlen(tmp));
++		}
  	}
 
+ 	va_end(args);

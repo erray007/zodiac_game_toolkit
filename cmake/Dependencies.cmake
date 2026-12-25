@@ -2,8 +2,8 @@ include(FetchContent)
 set(FETCHCONTENT_QUIET ON)
 # Zodiac's changes to AngelScript (marked in the source and in THIRD_PARTY_LICENSES, as its zlib license asks): decimal literals compile to the
 # nearest double or float, an exception in a nested call is no longer cleaned up twice (heap corruption) when an outer frame is in a try
-# block, and an engine message longer than about 1000 characters no longer crashes. The hashes of the patches and of the script that applies them are on the command line (the script ignores them) so that FetchContent
-# applies the patches again when one changes.
+# block, and an engine message longer than about 1000 characters no longer crashes. The hashes of the patches and of the script that applies
+# them are on the command line (the script ignores them) so that FetchContent applies the patches again when one changes.
 find_package(Git REQUIRED)
 set(ZODIAC_AS_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-exact-literals.patch")
 set(ZODIAC_AS_NESTED_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-nested-exception.patch")

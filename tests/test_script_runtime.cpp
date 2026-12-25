@@ -536,6 +536,56 @@ CHECK(lines[1].level==ZODIAC_LOG_ERROR);
 }
 }
 
+TEST_CASE("an exception from an array creating a global variable's objects is reported at the variable, in its own file")
+{
+// The engine's generated array factory has no section and no row, so the reason takes the variable's: directly, and through a function.
+for(const std::string declaration:{"array<maker> g_made(2);","int g_made=make();"}){
+CAPTURE(declaration);
+const TempDir folder;
+fs::create_directories(folder.dir()/"flags");
+std::ofstream(folder.dir()/"flags"/"fail").put('x');
+std::ofstream(folder.dir()/"main.zs",std::ios::binary)<<"#include \"lib.zs\"\nvoid main(){}\n";
+std::ofstream(folder.dir()/"lib.zs",std::ios::binary)<<"class maker{maker(){if(file_exists(\"fail\"))throw(\"stop\");}}\nint make()\n{\narray<maker> made(2);\nreturn 1;\n}\n"<<declaration<<'\n';
+zodiac::Project project;
+project.root=folder.dir();
+project.main_script=folder.dir()/"main.zs";
+project.name="made";
+const auto check=[](const std::vector<Line>& lines,bool strip){
+INFO(join(lines));
+REQUIRE(lines.size()==2);
+CHECK(lines[0].text.starts_with(strip?"error: Failed to initialize global variable 'g_made'":"lib.zs:7:"));
+CHECK(lines[1].text==(strip?"main.zs: runtime error: An exception occurred in a nested call (line unknown)":"lib.zs:7: runtime error: An exception occurred in a nested call"));
+};
+{
+std::vector<Line> lines;
+zodiac::Diagnostics diagnostics;
+diagnostics.add_sink(std::make_unique<MemorySink>(lines));
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.vfs().mount_folder("/",folder.dir()/"flags",false));
+CHECK(runtime.build(project)==1);
+check(lines,false);
+}
+for(const bool strip:{false,true}){
+CAPTURE(strip);
+std::vector<Line> lines;
+zodiac::Diagnostics diagnostics;
+diagnostics.add_sink(std::make_unique<MemorySink>(lines));
+std::string bytecode;
+{
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.build(project)==0);
+auto saved=runtime.save_bytecode(strip);
+REQUIRE(saved.has_value());
+bytecode=std::move(*saved);
+}
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.vfs().mount_folder("/",folder.dir()/"flags",false));
+CHECK(runtime.load_bytecode(project,bytecode,{})==1);
+check(lines,strip);
+}
+}
+}
+
 TEST_CASE("bytecode built against another module set is refused")
 {
 const BytecodeOutcome bytecode=execute_bytecode("int_main",bytecode_of("uses_module"));

@@ -213,10 +213,20 @@ if(info.type==asMSGTYPE_INFORMATION){
 // Compiler information messages ("Compiling void main()") are noise for screen-reader users, so they are not reported. One is not
 // noise: "Exception '<text>' in '<function>'", the reason after "Failed to initialize global variable".
 constexpr std::string_view before="Exception '";
-const std::size_t end=message.rfind("' in '");
-if(!message.starts_with(before)||end==std::string_view::npos||end<before.size())return;
-report(ZODIAC_LOG_ERROR,runtime_error_line(info.section,info.row,message.substr(before.size(),end-before.size())),info.row<=0);
+if(!message.starts_with(before))return;
+std::string_view text=message.substr(before.size());
+// A message too long for the engine is cut and may have lost its end (cmake/patches/angelscript-long-format.patch).
+if(const std::size_t end=text.rfind("' in '");end!=std::string_view::npos)text=text.substr(0,end);
+// The functions the engine generates to create an array's objects have no place in a script, so what fails in them is reported at the
+// variable whose first value they were called for.
+const bool placed=!section.empty();
+const int row=placed?info.row:failed_variable_row_;
+report(ZODIAC_LOG_ERROR,runtime_error_line(placed?info.section:failed_variable_section_.c_str(),row,text),row<=0);
 return;
+}
+if(message.starts_with("Failed to initialize global variable '")){
+failed_variable_section_=section;
+failed_variable_row_=info.row;
 }
 const bool error=info.type==asMSGTYPE_ERROR;
 std::string line;
