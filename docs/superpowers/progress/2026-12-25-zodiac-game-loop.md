@@ -102,4 +102,27 @@ First review of b11498b..ea84b6a: not ready. Task 1's two nits are fixed, and no
 
 For the owner, older than this branch: a function that calls itself without end is not stopped in reasonable time, because the engine has no stack size limit. `zodiac run` printed nothing within 60 seconds. A limit would turn it into a script error; it is not part of this plan.
 
-1. The first fix round of Task 2 is running. Then a green CI and a review of it.
+First fix round for all three, not yet reviewed: 66f2a1e (engine patch, scheduler, tests), 203c48f (abort checks out of the instruction loop, one more test, docs). The implementer reports 45 of 45 on the Linux preset, 61 cases in `test_loop`, clean AddressSanitizer runs, and the loop, nested exception and runtime tests passing under Wine. The search for more of the same found and fixed these:
+
+- After an abort, native calls later in the same statement or in a loop's condition still ran, and an array assignment went on calling `opAssign`, after an exception too.
+- An exception from a native function that had also asked to suspend was lost, and its returned value was destroyed twice.
+- An abort just before a function returned a string leaked the string.
+- An abort from a destructor on a context of its own reached nobody.
+
+To know when reviewing: 32 of 33 changes made to the patch on purpose are caught by the tests; the survivor is a safety rule in `CanAbortAt`. Local benchmarks were noisy (medians from 2 % faster to 11 % slower), so CI's gate decides about speed.
+
+The implementer's choices, for the owner to look at:
+
+- A script asked to stop before its end counts as stopped, even if nothing was left to run.
+- A request made only by the garbage collection after a script has ended is ignored, so its result or its crash stands.
+- A destructor that stops its own context also stops the script it interrupted.
+- A destructor on a context of its own that cancels the coroutine still finishes first.
+
+For the owner to decide, two AngelScript bugs reported by the implementer, older than this round and not fixed:
+
+- When a member's constructor throws, the base class's destructor runs although its constructor never did. Reading a string member there crashes the game.
+- In a function with two `try` blocks that each catch an exception, the locals of the second are never destroyed. One string in each leaks 80 bytes.
+
+For Task 3: `Scheduler::cancel` aborts the running coroutine's context, not the active one. If `exit()` must also cut short a destructor on a context of its own, it has to abort both.
+
+1. CI 51833542422 on 203c48f is running. When it is green, a review of e1a7a46..203c48f.
