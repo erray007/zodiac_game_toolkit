@@ -16,5 +16,7 @@ Read this file first when you resume. Write down after every step worth keeping:
 
 ## Next
 
-1. Wait for CI 51762983532, then have 15a728b..422785b reviewed, fix every finding and review the fixes.
+CI 51762983532 on 422785b is green on every job (the release job is skipped on branches). Hello is 3 662 848 bytes, 5 632 more than main. All 47 benchmark operations are within their limits, with a geometric mean of 0.9983 against main, on an EPYC 7763. The sleeper's median is not in the CI logs, because ctest hides the output of a passing test, so the Windows figure Task 1 asks for is still missing.
+
+1. The review of 15a728b..422785b is running. Fix every finding, get the sleeper's median printed on CI, and review the fixes.
 2. Ask the owner before starting Task 2.
