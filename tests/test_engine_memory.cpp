@@ -115,6 +115,8 @@ const wchar_t text[]{static_cast<wchar_t>(0xD800),0};
 asCString string("old");
 const LimitScope scope(1000000);
 const std::size_t returned=string.Format("<%ls>",text);
+// It tried ever larger buffers up to the one it did not get.
+CHECK(refused==1);
 CHECK(returned<=kept);
 CHECK(std::strlen(string.AddressOf())==returned);
 }
