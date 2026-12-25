@@ -9,9 +9,11 @@ Three places joined a line of one file with the name of another:
   bytecode, have no section.
 - The copy constructor the engine generates turned a mixin member's position into a line with the line table of the class's file.
   asCCompiler::CompileMemberInitializationCopy now switches to the member's script, as CompileMemberInitialization does.
-- The call of the base class's constructor (or copy constructor) that the compiler adds to a constructor had no line. When it came
-  first, it got the line of the first member after it with the class's file; otherwise it got the place of the member before it.
-  It now has a line of its own: the class's declaration, or the start of the body of a constructor the script declares.
+- The call of the base class's constructor (or copy constructor) that the compiler adds to a constructor had no line of its own. It
+  counted as part of the member initialized before it. Without one, it got the next line the constructor has, with the class's file:
+  that of the first member after it or, in a constructor the script declares, of the body. The constructor the engine generates for a
+  class without members has no other line, so the call had none at all. It now has a line of its own: the class's declaration, or
+  the start of the body of a constructor the script declares.
 
 diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
 --- a/angelscript/source/as_compiler.cpp
@@ -20,7 +22,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  	// If the class is derived from another, then the base class' copy constructor must be called
  	if (outFunc->objectType->derivedFrom)
  	{
-+// Zodiac (altered source): the call has a line of its own, the class's. Without it, it took that of a neighbouring member.
++// Zodiac (altered source): the call has a line of its own, the class's. Without it, it had a neighbouring line of the constructor's, or none.
 +		LineInstr(&byteCode, in_node->tokenPos);
  		if (outFunc->objectType->derivedFrom->beh.copyconstruct)
  		{

@@ -624,7 +624,17 @@ const Case cases[]{
 {"main.zs:2: runtime error: stop","  at base::base (main.zs:2)","  at thing::thing (main.zs:6)","  at thing (main.zs)","  at main (main.zs:11)"}},
 {"the generated copy constructor calls the base class's",
 "#include \"lib.zs\"\nclass base{base(){}base(const base&in o){throw(\"stop\");}}\nclass thing:base,part{}\nvoid main()\n{\nthing a;\nthing b(a);\n}\n",numbers,
-{"main.zs:2: runtime error: stop","  at base::base (main.zs:2)","  at thing::thing (main.zs:3)","  at thing (main.zs)","  at main (main.zs:7)"}}};
+{"main.zs:2: runtime error: stop","  at base::base (main.zs:2)","  at thing::thing (main.zs:3)","  at thing (main.zs)","  at main (main.zs:7)"}},
+// Without a member there is no other line in a generated constructor, and in a written one the next line is the body's.
+{"the generated constructor of a class without members or a mixin calls the base class's",
+"class base{base(){throw(\"stop\");}}\nclass thing:base{}\nvoid main()\n{\nthing a;\n}\n","",
+{"main.zs:1: runtime error: stop","  at base::base (main.zs:1)","  at thing::thing (main.zs:2)","  at thing (main.zs)","  at main (main.zs:5)"}},
+{"the generated copy constructor of a class without members or a mixin calls the base class's",
+"class base{base(){}base(const base&in o){throw(\"stop\");}}\nclass thing:base{}\nvoid main()\n{\nthing a;\nthing b(a);\n}\n","",
+{"main.zs:1: runtime error: stop","  at base::base (main.zs:1)","  at thing::thing (main.zs:2)","  at thing (main.zs)","  at main (main.zs:6)"}},
+{"a written constructor of a class without members or a mixin calls the base class's",
+"class base{base(){throw(\"stop\");}}\nclass thing:base\n{\nthing()\n{\nint first=5;\n}\n}\nvoid main()\n{\nthing a;\n}\n","",
+{"main.zs:1: runtime error: stop","  at base::base (main.zs:1)","  at thing::thing (main.zs:5)","  at thing (main.zs)","  at main (main.zs:11)"}}};
 for(const Case& one:cases){
 CAPTURE(one.what);
 const TempDir folder;

@@ -11,6 +11,8 @@
 # (every LF as CRLF on Windows), so files are written by file(CONFIGURE ... NEWLINE_STYLE LF), with every @ escaped so nothing is substituted.
 # git apply runs outside any repository: GIT_CEILING_DIRECTORIES keeps git from finding the checkout that may hold the dependency folder (.deps is
 # inside it), in which git would read the patch's paths from the checkout's root and skip every file outside the working directory.
+# A script run with -P has no policy version of its own, and if(... IN_LIST ...) needs one before CMake 4.
+cmake_minimum_required(VERSION 3.25)
 foreach(variable GIT PATCH SOURCE_DIR)
 if(NOT DEFINED ${variable})
 message(FATAL_ERROR "ZodiacApplyPatch.cmake needs -D${variable}=...")
