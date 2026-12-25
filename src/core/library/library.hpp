@@ -59,7 +59,7 @@ class asIScriptEngine;
 namespace zodiac {
 // The state restart_as_admin needs, owned by the ScriptRuntime (which outlives its engine's script calls).
 struct SystemLibrary{
-// The runtime's main() context: where it is kept, since the runtime makes it on its first run.
+// The runtime's main() context: where the game loop keeps it (Scheduler::main_context_slot). Null while the runtime does not run main().
 asIScriptContext* const* main_context=nullptr;
 // Set when restart_as_admin started the elevated copy and aborted main().
 bool restarting=false;

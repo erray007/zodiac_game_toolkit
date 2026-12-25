@@ -261,13 +261,13 @@ const std::string call=name=="wait"?"wait(5)":"yield()";
 const Ran ran=run_project("int early(){"+call+";return 1;}\nint g_early=early();\nvoid main(){}\n");
 INFO(joined(ran.lines));
 CHECK(ran.build==1);
-CHECK(joined(ran.lines).find(name+"() cannot be used before main() starts")!=std::string::npos);
+CHECK(ran.lines==std::vector<std::string>{"main.zs:2:5: error: Failed to initialize global variable 'g_early'","main.zs:1: runtime error: "+name+"() cannot be used before main() starts"});
 }
 }
 
 TEST_CASE("the before-main text comes back when a runtime builds again after a run")
 {
-const Ran ran=run_project("string g_text;\nint early(){try{wait(5);}catch{g_text=exception_info();}return 1;}\nint g_early=early();\nint main(){wait(1);return g_text==\"wait() cannot be used before main() starts\"?7:3;}\n",2);
+const Ran ran=run_project("int early(){string text;try{wait(5);}catch{text=exception_info();}return text==\"wait() cannot be used before main() starts\"?7:3;}\nint g_early=early();\nint main(){wait(1);return g_early;}\n",2);
 INFO(joined(ran.lines));
 CHECK(ran.build==0);
 CHECK(ran.run==7);

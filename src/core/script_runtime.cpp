@@ -8,6 +8,8 @@
 #include <core/types/dictionary.hpp>
 #include <core/types/string_binding.hpp>
 #include <core/vfs/files.hpp>
+#include <platform/clock.hpp>
+#include <platform/sleeper.hpp>
 #include <angelscript.h>
 #include <scriptbuilder/scriptbuilder.h>
 #include <algorithm>
@@ -114,6 +116,17 @@ int Write(const void*,asUINT) override{return -1;}
 private:
 std::string_view rest_;
 };
+// The game loop without a window: the system's clock and sleep, and no events.
+class SystemLoopHost final:public loop::LoopHost{
+public:
+std::int64_t now_us() noexcept override{return platform::monotonic_us();}
+void begin_turn(std::int64_t) noexcept override{}
+void end_turn(bool) noexcept override{}
+void sleep_until(std::int64_t deadline_us) noexcept override{sleeper_.sleep_until(deadline_us);}
+void wake() noexcept override{sleeper_.wake();}
+private:
+platform::Sleeper sleeper_;
+};
 // Appends "namespace::Object::name" of a script function.
 void append_function_name(std::string& text,const asIScriptFunction& function)
 {
@@ -141,7 +154,7 @@ return -1;
 };
 
 ScriptRuntime::ScriptRuntime(Diagnostics& diagnostics,ModuleSearchPaths search_paths)
-:diagnostics_(diagnostics),search_paths_(std::move(search_paths)),engine_(create_engine()),host_(engine_)
+:diagnostics_(diagnostics),search_paths_(std::move(search_paths)),engine_(create_engine()),host_(engine_),loop_host_(std::make_unique<SystemLoopHost>()),loop_(engine_,diagnostics,*loop_host_)
 {
 engine_->SetMessageCallback(asFUNCTION(RuntimeCallbacks::message),this,asCALL_CDECL);
 // Zodiac's array first: string's split and join use array<string>; the dictionary after both, since keys() returns
@@ -160,6 +173,7 @@ register_files(engine_,vfs_);
 register_pack(engine_,vfs_);
 register_system(engine_,system_);
 register_exception_helpers(engine_);
+loop::register_loop(engine_,loop_);
 host_.set_log_handler([this](zodiac_log_level level,std::string_view message){diagnostics_.report(level,message);});
 // Plugins read the game's files through the same Vfs as scripts (plugin.h, VFS rules); vfs_ outlives host_.
 host_.set_vfs(&vfs_);
@@ -175,8 +189,7 @@ ScriptRuntime::~ScriptRuntime()
 {
 // Release every script-held object before shutdown_module runs (plugin.h lifetime rules): the context, then the script module
 // with its global variables, then a full garbage collection for objects kept alive only by reference cycles.
-if(context_)context_->Release();
-context_=nullptr;
+loop_.release();
 main_=nullptr;
 if(asIScriptModule* module=engine_->GetModule(kModuleName,asGM_ONLY_IF_EXISTS))module->Discard();
 engine_->GarbageCollect(asGC_FULL_CYCLE);
@@ -187,14 +200,20 @@ asUnprepareMultithread();
 
 void ScriptRuntime::on_message(const asSMessageInfo& info) noexcept
 {
-// Compiler information messages ("Compiling void main()") are noise for screen-reader users, so only errors and warnings are reported.
-if(info.type==asMSGTYPE_INFORMATION)return;
-try{
-const bool error=info.type==asMSGTYPE_ERROR;
-const zodiac_log_level level=error?ZODIAC_LOG_ERROR:ZODIAC_LOG_WARNING;
-const std::string_view kind=error?"error":"warning";
 const std::string_view section=info.section?info.section:"";
-const std::string_view message=info.message?info.message:"";
+std::string_view message=info.message?info.message:"";
+std::string_view kind=info.type==asMSGTYPE_ERROR?"error":"warning";
+if(info.type==asMSGTYPE_INFORMATION){
+// Compiler information messages ("Compiling void main()") are noise for screen-reader users, so they are not reported. One is not
+// noise: "Exception '<text>' in '<function>'", the reason after "Failed to initialize global variable".
+constexpr std::string_view before="Exception '";
+const std::size_t end=message.rfind("' in '");
+if(!message.starts_with(before)||end==std::string_view::npos||end<before.size())return;
+message=message.substr(before.size(),end-before.size());
+kind="runtime error";
+}
+try{
+const zodiac_log_level level=info.type==asMSGTYPE_WARNING?ZODIAC_LOG_WARNING:ZODIAC_LOG_ERROR;
 std::string line;
 line.reserve(section.size()+message.size()+32);
 if(!section.empty()){
@@ -283,7 +302,7 @@ int ScriptRuntime::prepare(const Project& project,std::span<const zodiac_module_
 main_=nullptr;
 debug_info_stripped_=false;
 script_files_.clear();
-if(context_)context_->Unprepare();
+loop_.reset();
 root_=project.root;
 if(const int modules=load_modules(project,linked,check))return modules;
 main_section_=section_name(project.main_script);
@@ -396,10 +415,11 @@ return 1;
 
 void ScriptRuntime::report_exception()
 {
+asIScriptContext* const context=loop_.main_context();
 const char* section=nullptr;
 int col=0;
-const int row=context_->GetExceptionLineNumber(&col,&section);
-const char* exception=context_->GetExceptionString();
+const int row=context->GetExceptionLineNumber(&col,&section);
+const char* exception=context->GetExceptionString();
 std::string line;
 line.reserve(128);
 line.append(section?section:main_section_);
@@ -410,14 +430,14 @@ append_number(line,row);
 line.append(": runtime error: ").append(exception&&*exception?exception:"unknown exception");
 if(row<=0&&debug_info_stripped_)line.append(" (line unknown)");
 diagnostics_.report(ZODIAC_LOG_ERROR,line);
-const asUINT frames=context_->GetCallstackSize();
+const asUINT frames=context->GetCallstackSize();
 for(asUINT i=0;i<frames;++i){
-const asIScriptFunction* function=context_->GetFunction(i);
+const asIScriptFunction* function=context->GetFunction(i);
 if(!function)continue;
 line.assign("  at ");
 append_function_name(line,*function);
 const char* frame_section=nullptr;
-const int frame_row=context_->GetLineNumber(i,nullptr,&frame_section);
+const int frame_row=context->GetLineNumber(i,nullptr,&frame_section);
 if(frame_section){
 line.append(" (").append(frame_section);
 if(frame_row>0){
@@ -436,25 +456,36 @@ if(!main_){
 diagnostics_.report(ZODIAC_LOG_ERROR,"error: no script has been built");
 return 1;
 }
-if(!context_)context_=engine_->CreateContext();
-if(!context_||context_->Prepare(main_)<0){
-diagnostics_.report(ZODIAC_LOG_ERROR,"error: cannot prepare main() for execution");
-return 1;
-}
-const int state=context_->Execute();
+// restart_as_admin may end the game while main() runs here, and at no other time.
+system_.main_context=loop_.main_context_slot();
+const loop::MainEnd end=loop_.run_main(main_);
+system_.main_context=nullptr;
+asIScriptContext* const context=loop_.main_context();
 int result=1;
-if(state==asEXECUTION_FINISHED)result=main_->GetReturnTypeId()==asTYPEID_INT32?static_cast<int>(context_->GetReturnDWord()):0;
+switch(end){
+case loop::MainEnd::finished:
+result=main_->GetReturnTypeId()==asTYPEID_INT32?static_cast<int>(context->GetReturnDWord()):0;
+break;
+case loop::MainEnd::exception:
+report_exception();
+break;
+case loop::MainEnd::exited:
+case loop::MainEnd::aborted:
+// Never prepared: the scheduler has reported why.
+if(!context||context->GetState()==asEXECUTION_UNINITIALIZED)return 1;
 // restart_as_admin started the elevated copy and stopped main(): this game ends normally, its copy carries on.
-else if(state==asEXECUTION_ABORTED&&system_.restarting)result=0;
-else if(state==asEXECUTION_EXCEPTION)report_exception();
-else{
+if(system_.restarting){
+result=0;
+break;
+}
 std::string line=main_section_;
 line.append(": runtime error: main() did not finish (execution state ");
-append_number(line,state);
+append_number(line,context->GetState());
 line.push_back(')');
 diagnostics_.report(ZODIAC_LOG_ERROR,line);
+break;
 }
-context_->Unprepare();
+context->Unprepare();
 return result;
 }
 

@@ -13,7 +13,7 @@
 // match the registered interface or is incomplete, such as a module replaced by one with the same version but another interface:
 // "error: the game data does not match the modules it was built with").
 // Never reads outside bytecode, which only has to stay alive during the call.
-// run(): executes "int main()" or "void main()" and returns its value (0 for void), or 1 on an uncaught exception. Never exits the process.
+// run(): executes "int main()" or "void main()" in the game loop (core/loop/scheduler.hpp) and returns its value (0 for void), or 1 on an uncaught exception. Never exits the process.
 // When main() ended through restart_as_admin starting the elevated copy (core/library/library.hpp), it returns 0 and reports nothing.
 // Runtime errors are reported identically from source and from bytecode with debug info; from stripped bytecode, a location without a line ends with " (line unknown)".
 // enter_root() and exit_code_of() are the start-up rules zodiac run and the release stub share.
@@ -21,6 +21,7 @@
 #pragma once
 #include <core/host.hpp>
 #include <core/library/library.hpp>
+#include <core/loop/scheduler.hpp>
 #include <core/module_registry.hpp>
 #include <core/vfs/vfs.hpp>
 #include <expected>
@@ -34,7 +35,6 @@
 #include <utility>
 #include <vector>
 
-class asIScriptContext;
 class asIScriptEngine;
 class asIScriptFunction;
 class CScriptBuilder;
@@ -55,6 +55,8 @@ ScriptRuntime& operator=(const ScriptRuntime&)=delete;
 Host& host() noexcept{return host_;}
 // The game's virtual file system. Its log reports to the Diagnostics; the caller mounts it (vfs::mount_project, vfs::mount_game_folders) before build or load_bytecode.
 vfs::Vfs& vfs() noexcept{return vfs_;}
+// The game loop run() runs main() in, on the real clock. A test may run another function in it; restart_as_admin then does nothing.
+loop::Scheduler& loop() noexcept{return loop_;}
 // The release stub, after pack::mount_release mounted a writable release pack: the storage compact_release_pack compacts, and its
 // name in texts (core/vfs/files.hpp, set_release_pack).
 void set_release_pack(std::shared_ptr<pack::PackStorage> storage,std::string name);
@@ -89,19 +91,23 @@ int prepare(const Project& project,std::span<const zodiac_module_info* const> li
 // Sets main_ from the script module "main", or reports why it cannot. Returns 0 or 1.
 int find_main();
 std::string section_name(const std::filesystem::path& file) const;
+// Reports the uncaught exception main()'s context stopped at, and its call stack.
 void report_exception();
 Diagnostics& diagnostics_;
 ModuleSearchPaths search_paths_;
-// Teardown contract: the destructor releases the context, discards the script module and runs a full garbage collection (so no script
+// Teardown contract: the destructor releases main()'s context, discards the script module and runs a full garbage collection (so no script
 // object outlives its module), calls registry_.shutdown_all(), shuts the engine down, then host_ and registry_ (last, unloading module code) are destroyed in reverse declaration order.
 ModuleRegistry registry_;
 // Destroyed after the engine is shut down, so no script or module call can reach it afterwards.
 vfs::Vfs vfs_;
 asIScriptEngine* engine_;
 Host host_;
-asIScriptContext* context_=nullptr;
-// is_admin and restart_as_admin (core/library/library.hpp): restart_as_admin acts on context_ only.
-SystemLibrary system_{&context_};
+// The scheduler's clock and sleep. Both outlive the engine, whose last destructors may still call wait().
+std::unique_ptr<loop::LoopHost> loop_host_;
+// Owns main()'s context.
+loop::Scheduler loop_;
+// is_admin and restart_as_admin (core/library/library.hpp): restart_as_admin acts on main()'s context only, and only during run().
+SystemLibrary system_;
 asIScriptFunction* main_=nullptr;
 std::filesystem::path root_;
 std::string main_section_;
