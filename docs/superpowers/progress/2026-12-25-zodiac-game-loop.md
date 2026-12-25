@@ -8,6 +8,7 @@ Read this file first when you resume. Write down after every step worth keeping:
 
 - 2026-12-25: the owner approved the design. The plan is written. No code yet.
 - Baseline on main 8773efe (CI 51750073471, green): hello 3 657 216 bytes, 47 benchmark operations within their limits.
+- 2026-12-25: a new cloud session took over. Its git identity was set to the author of main's latest commit, and it can read the CI runs.
 
 ## Next
 
