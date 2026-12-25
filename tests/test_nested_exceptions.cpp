@@ -8,8 +8,9 @@
 // dictionary.clone's phase two, opAssign run by array assignment, a constructor run by array resize, a destructor that throws,
 // and dictionary sort. AngelScript's CallScriptObjectMethod (script constructors of value type templates) is not reachable from
 // Zodiac's types. Also: an abort and a suspend in a callback run on a pooled context (the caller's context belongs to another
-// engine) reach the caller, an abort outlasts the nested calls that follow it (cmake/patches/angelscript-pending-abort.patch), and
-// the context pool reuses its contexts.
+// engine) reach the caller, and the context pool reuses its contexts. And of cmake/patches/angelscript-pending-abort.patch: an abort
+// outlasts the nested calls that follow it, giving up a suspended nested call leaves its caller alone, an exception wins over a
+// request to suspend made by the same native function, and an array assignment ends at the first exception (test_loop has the rest).
 #include "script_fixture.hpp"
 #include <core/types/array.hpp>
 #include <core/types/dictionary.hpp>
@@ -207,6 +208,87 @@ const auto value=[&](const char* name){return *static_cast<const int*>(module->G
 CHECK(value("g_after")==0);
 // Four each from the last four objects; the first one's own statement, and its two inner objects as its stack was cleaned up.
 CHECK(value("g_destroyed")==4*4+1+2);
+}
+
+namespace {
+// Calls the script function nested() on the caller's context and gives it up when it suspends itself.
+void call_and_give_up()
+{
+asIScriptContext* context=asGetActiveContext();
+asIScriptFunction* function=context->GetEngine()->GetModule("test")->GetFunctionByName("nested");
+REQUIRE(context->PushState()>=0);
+REQUIRE(context->Prepare(function)>=0);
+CHECK(context->Execute()==asEXECUTION_SUSPENDED);
+CHECK(context->Abort()>=0);
+CHECK(context->PopState()>=0);
+}
+// A value type whose constructor and a method with one int (the engine calls those by an instruction of their own) both ask to suspend
+// and raise an exception.
+struct Odd{
+int value=0;
+int& poke(int)
+{
+asGetActiveContext()->Suspend();
+zodiac::raise_script_exception("poked");
+return value;
+}
+};
+int g_odd_destroyed=0;
+void construct_odd(int fail,Odd* memory)
+{
+new(memory) Odd;
+if(!fail)return;
+asGetActiveContext()->Suspend();
+zodiac::raise_script_exception("not made");
+}
+void copy_odd(const Odd&,Odd* memory)
+{
+construct_odd(1,memory);
+}
+void destroy_odd(Odd*)
+{
+++g_odd_destroyed;
+}
+}
+
+TEST_CASE("giving up a suspended nested call does not abort its caller")
+{
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void suspend_now()",asFUNCTION(suspend_now),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void call_and_give_up()",asFUNCTION(call_and_give_up),asCALL_CDECL)>=0);
+CHECK(fixture.run("void nested(){string kept=\"a text long enough to live on the heap, so that a leak shows\";suspend_now();}\n"
+"int main(){int n=0;for(int i=0;i<3;++i){call_and_give_up();++n;}return n;}","int main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==3);
+}
+
+TEST_CASE("an exception is not lost to a request to suspend made by the same native constructor or method")
+{
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void suspend_now()",asFUNCTION(suspend_now),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterObjectType("odd",sizeof(Odd),asOBJ_VALUE|asOBJ_APP_CLASS_CD)>=0);
+REQUIRE(fixture.engine->RegisterObjectBehaviour("odd",asBEHAVE_CONSTRUCT,"void f(int fail)",asFUNCTION(construct_odd),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(fixture.engine->RegisterObjectBehaviour("odd",asBEHAVE_CONSTRUCT,"void f(const odd&in)",asFUNCTION(copy_odd),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(fixture.engine->RegisterObjectBehaviour("odd",asBEHAVE_DESTRUCT,"void f()",asFUNCTION(destroy_odd),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(fixture.engine->RegisterObjectMethod("odd","int& poke(int)",asMETHOD(Odd,poke),asCALL_THISCALL)>=0);
+g_odd_destroyed=0;
+// In functions of their own: the engine forgets the locals of a function's second try block when an exception is caught there.
+int state=fixture.run("string make(){try{odd o(1);return \"made\";}catch{return exception_info();}}\nstring poke(){try{odd o(0);o.poke(1);return \"on\";}catch{return exception_info();}}\n"
+// An argument by value is copied to the heap, by another instruction.
+"void take(odd o){}\nstring give(){odd made(0);try{take(made);return \"made\";}catch{return exception_info();}}\n"
+"string main(){string r=make();r+=\" \"+poke();r+=\" \"+give();return r;}","string main()");
+// The request still stands in the catch block.
+while(state==asEXECUTION_SUSPENDED)state=fixture.context->Execute();
+REQUIRE(state==asEXECUTION_FINISHED);
+CHECK(fixture.returned_string()=="not made poked not made");
+// The two that were not made are not destroyed.
+CHECK(g_odd_destroyed==2);
+}
+
+TEST_CASE("an array assignment stops at the first opAssign that throws")
+{
+ScriptFixture fixture;
+CHECK(run_rounds(fixture,"array<Counted> source(5);array<Counted> target(5);try{target=source;}catch{}return \"\"+assigned;",
+"int assigned=0;class Counted{Counted& opAssign(const Counted&in o){Tracked t;++assigned;throw(thrown);return this;}}\n")=="1|live=0");
 }
 
 TEST_CASE("the context pool gives contexts back for reuse: sorting in a loop makes at most one context per thread")

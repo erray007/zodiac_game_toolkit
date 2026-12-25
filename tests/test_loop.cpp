@@ -74,9 +74,23 @@ void suspend_active()
 {
 asGetActiveContext()->Suspend();
 }
+// Each also returns a string, which the engine destroys because of the exception.
+zodiac::String abort_and_fail()
+{
+asGetActiveContext()->Abort();
+zodiac::raise_script_exception("failed");
+return zodiac::String("a text long enough to live on the heap, so that a second release shows");
+}
+zodiac::String suspend_and_fail()
+{
+asGetActiveContext()->Suspend();
+zodiac::raise_script_exception("failed");
+return zodiac::String("a text long enough to live on the heap, so that a second release shows");
+}
 // A script engine with the loop's functions on a fake host. advance(ms) in a script moves the fake clock, as work would; note(text)
-// adds text to noted; collect() runs a full garbage collection; abort_context() and suspend_context() stop the running script as a
-// plugin could. The uncaught exceptions the scheduler hands over are noted too, as "!<text>! ".
+// adds text to noted, and said(text) does so and returns true; collect() runs a full garbage collection; abort_context() and
+// suspend_context() stop the running script as a plugin could, and with _and_fail they raise an exception as well; abort_main() aborts
+// main() from anywhere. The uncaught exceptions the scheduler hands over are noted too, as "!<text>! ".
 struct LoopFixture{
 std::string noted;
 zodiac_test::ScriptFixture script;
@@ -93,6 +107,12 @@ REQUIRE(script.engine->RegisterGlobalFunction("void advance(int ms)",asMETHOD(Lo
 REQUIRE(script.engine->RegisterGlobalFunction("void note(const string&in text)",asMETHOD(LoopFixture,note),asCALL_THISCALL_ASGLOBAL,this)>=0);
 REQUIRE(script.engine->RegisterGlobalFunction("void abort_context()",asFUNCTION(abort_active),asCALL_CDECL)>=0);
 REQUIRE(script.engine->RegisterGlobalFunction("void suspend_context()",asFUNCTION(suspend_active),asCALL_CDECL)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("bool said(const string&in text)",asMETHOD(LoopFixture,said),asCALL_THISCALL_ASGLOBAL,this)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("int used(int n)",asMETHOD(LoopFixture,used),asCALL_THISCALL_ASGLOBAL,this)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("string used_text()",asMETHOD(LoopFixture,used_text),asCALL_THISCALL_ASGLOBAL,this)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("void abort_main()",asMETHOD(LoopFixture,abort_main),asCALL_THISCALL_ASGLOBAL,this)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("string abort_and_fail()",asFUNCTION(abort_and_fail),asCALL_CDECL)>=0);
+REQUIRE(script.engine->RegisterGlobalFunction("string suspend_and_fail()",asFUNCTION(suspend_and_fail),asCALL_CDECL)>=0);
 REQUIRE(script.engine->RegisterGlobalFunction("void collect()",asMETHOD(LoopFixture,collected_objects),asCALL_THISCALL_ASGLOBAL,this)>=0);
 }
 ~LoopFixture()
@@ -104,6 +124,28 @@ script.engine->GarbageCollect(asGC_FULL_CYCLE);
 }
 void advance_clock(int ms){host.clock_us+=std::int64_t{ms}*1000;}
 void note(const zodiac::String& text){noted.append(text.bytes()).push_back(' ');}
+bool said(const zodiac::String& text)
+{
+note(text);
+return true;
+}
+// Counts the calls of used() while *stopped is true, and gives back its argument.
+const bool* stopped=nullptr;
+int used_late=0;
+int used(int n)
+{
+if(stopped&&*stopped)++used_late;
+return n;
+}
+zodiac::String used_text()
+{
+used(0);
+return zodiac::String("used");
+}
+void abort_main()
+{
+if(scheduler.main_context())scheduler.main_context()->Abort();
+}
 // The objects the garbage collector knows, after a full collection.
 asUINT collected_objects()
 {
@@ -135,6 +177,7 @@ return module->GetAddressOfGlobalVar(static_cast<asUINT>(index));
 }
 std::string text(const char* name){return std::string(static_cast<const zodiac::String*>(variable(name))->bytes());}
 int number(const char* name){return *static_cast<const int*>(variable(name));}
+void set_number(const char* name,int value){*static_cast<int*>(const_cast<void*>(variable(name)))=value;}
 };
 
 // Builds and runs script as a project of its own through a ScriptRuntime, on the real clock. From bytecode, it is built first and then
@@ -642,9 +685,23 @@ Case{"maker m;","in "},
 Case{"{array<killer> v(3);}","in in in "},
 Case{"{array<once> v(3);}","in more more "},
 Case{"{array<array<once>> v(2);v[0].resize(2);v[1].resize(2);}","in more more more "},
-// The stack is being cleaned up for the catch block: that goes on to its end. The catch block may get as far as its first call,
-// because the engine enters it just behind the instruction that would stop it.
-Case{"try{killer k;throw(\"x\");}catch{note(\"caught\");note(\"more\");}","in still caught "}}){
+// The abort comes as the nested function ends, with nothing left in it that would stop.
+Case{"array<int> v={3,1,2};v.sort(less);","less in "},
+Case{"{outer o;}","in "},
+Case{"array<inner> v(3);","make in "},
+Case{"array<same> v(3);v.find(same());","same in "},
+Case{"array<same> v(3);array<same> w(3);w=v;","assign in "},
+// The destructor of the base class still runs, but the stack of the derived one's is cleaned up before it.
+Case{"{derived d;}","in still base "},
+// Native calls later in the same statement or in the condition of the loop.
+Case{"while(said(\"round\")){killer k;}","round in "},
+Case{"if(last()&&said(\"late\"))note(\"late\");","in "},
+Case{"killer@ k=killer();if((@k=null)is null&&said(\"late\"))note(\"late\");","in "},
+Case{"coroutine_function@ f=coroutine_function(g_self.cancel);f();note(\"late\");",""},
+// The stack is being cleaned up for the catch block: that goes on to its end, and the catch block does not begin.
+Case{"try{killer k;throw(\"x\");}catch{g_caught=true;note(\"caught\");}","in still "},
+Case{"try{killer k;throw(\"x\");}catch{note(\"caught\");}","in still "},
+Case{"try{killer k;array<int> none;none[1]=1;}catch{note(\"caught\");}","in still "}}){
 CAPTURE(one.body);
 LoopFixture loop;
 CHECK(loop.run((std::string(
@@ -655,11 +712,249 @@ CHECK(loop.run((std::string(
 "bool g_done=false;\n"
 "class once{~once(){if(g_done){note(\"more\");return;}g_done=true;note(\"in\");g_self.cancel();note(\"still\");}}\n"
 "class maker{maker(){note(\"in\");g_self.cancel();note(\"still\");}}\n"
+"bool g_caught=false;\n"
+"bool less(const int&in a,const int&in b){note(\"less\");killer k;return a<b;}\n"
+"class outer{~outer(){killer k;}}\n"
+"class inner{inner(){note(\"make\");killer k;}}\n"
+"class same{bool opEquals(const same&in o)const{note(\"same\");killer k;return false;}same& opAssign(const same&in o){note(\"assign\");killer k;return this;}}\n"
+"class base{~base(){note(\"base\");}}\n"
+"class derived:base{~derived(){killer k;throw(\"ignored\");}}\n"
+"bool last(){killer k;return true;}\n"
 "void job(){thing t;")+one.body+"note(\"after\");}\n"
-"void main(){@g_self=coroutine(job);wait(5);note(g_self.running?\"alive\":\"dead\");note(g_self.error);}").c_str())==MainEnd::finished);
+"void main(){@g_self=coroutine(job);wait(5);if(g_caught)note(\"caught\");note(g_self.running?\"alive\":\"dead\");note(g_self.error);}").c_str())==MainEnd::finished);
 CHECK(loop.noted==one.expected+"gone dead  ");
 CHECK(loop.lines.empty());
 }
+}
+
+TEST_CASE("something else's request to stop reaches the script from a destructor on a context of its own")
+{
+// While a stack is unwound to a catch block, destructors run on another context, and the request is made there.
+LoopFixture loop;
+CHECK(loop.run(
+"class thing{~thing(){note(\"gone\");}}\n"
+"class aborter{~aborter(){note(\"in\");abort_context();note(\"still\");}}\n"
+"void job(){thing t;try{aborter a;throw(\"x\");}catch{note(\"caught\");}note(\"after\");}\n"
+"void main(){coroutine c(job);wait(5);note(c.running?\"alive\":\"dead\");note(c.error);}")==MainEnd::finished);
+CHECK(loop.noted=="in gone dead the coroutine did not finish (execution state 2) ");
+CHECK(loop.lines.size()==1);
+}
+
+TEST_CASE("a crash is never lost to a request to stop that comes behind it")
+{
+// The engine collects garbage right after an execution ended: a destructor it runs there cancels the crashed coroutine, or aborts
+// main() whose exception is not reported yet.
+LoopFixture loop;
+CHECK(loop.run(
+"coroutine@ g_job;int g_thrown=0;int g_late=0;int g_kept=0;\n"
+"class watch{watch@ me;watch(){@me=this;}~watch(){g_job.cancel();if(g_job.running)g_late++;}}\n"
+"void job(){watch();g_thrown++;throw(\"crash\");}\n"
+"void main(){for(int i=0;i<200;i++){@g_job=coroutine(job);int before=g_thrown;yield();yield();if(g_thrown==before+1&&g_job.error==\"crash\")g_kept++;}}")==MainEnd::finished);
+std::size_t reported=0;
+for(std::size_t at=loop.noted.find("!crash! ");at!=std::string::npos;at=loop.noted.find("!crash! ",at+1))++reported;
+// The rest were cancelled before their throw, by the collection of a call in the coroutine.
+CHECK(loop.number("g_kept")==static_cast<int>(reported));
+CHECK(loop.number("g_thrown")==static_cast<int>(reported));
+CHECK(reported>100);
+// Some destructors did run between the crash and its report.
+CHECK(loop.number("g_late")>0);
+for(const char* request:{"abort_main();","abort_context();"}){
+CAPTURE(request);
+LoopFixture ending;
+const std::string source=std::string("bool g_ending=false;int g_late=0;\nclass watch{watch@ me;watch(){@me=this;}~watch(){if(g_ending){g_late++;")+request+"}}}\n"
+"void main(){g_ending=false;for(int i=0;i<30;i++)watch();g_ending=true;throw(\"crash\");}";
+CHECK(ending.run(source.c_str())==MainEnd::exception);
+for(int i=0;i<50;++i)CHECK(ending.scheduler.run_main(ending.script.engine->GetModule("test")->GetFunctionByName("main"))==MainEnd::exception);
+CHECK(ending.noted.length()==51*std::string_view("!crash! ").length());
+CHECK(ending.number("g_late")>0);
+}
+}
+
+TEST_CASE("a cancel out of a garbage collection behind a callback stops the coroutine, and the callback is not called again")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"coroutine@ g_self;bool g_cancelled=false;int g_late=0;int g_stopped=0;\n"
+"class watch{watch@ me;watch(){@me=this;}~watch(){g_cancelled=true;g_self.cancel();}}\n"
+"bool less(const int&in a,const int&in b){if(g_cancelled)g_late++;watch();return a<b;}\n"
+"void job(){array<int> v(64);for(int i=0;i<64;i++)v[i]=(i*37)%64;for(int i=0;i<20;i++)v.sort(less);}\n"
+"void main(){for(int i=0;i<50;i++){g_cancelled=false;@g_self=coroutine(job);yield();yield();if(!g_cancelled)continue;if(g_self.running)g_late++;else g_stopped++;}}")==MainEnd::finished);
+// The first jobs end before there is garbage to collect.
+CHECK(loop.number("g_stopped")>40);
+CHECK(loop.number("g_late")==0);
+}
+
+TEST_CASE("a request to stop that comes after main ended does not reach its next run")
+{
+for(const char* body:{"coroutine(job);yield();yield();","for(int i=0;i<30;i++)watch();"}){
+INFO(std::string(body));
+LoopFixture loop;
+const std::string source=std::string("int g_late=0;\nclass late{~late(){g_late++;abort_main();}}\nclass watch{watch@ me;watch(){@me=this;}~watch(){if(g_ended){g_late++;abort_main();}}}\n"
+"bool g_ended=false;\nvoid job(){late l;wait(100);}\nvoid main(){g_ended=false;")+body+"g_ended=true;}";
+CHECK(loop.run(source.c_str())==MainEnd::finished);
+const std::size_t turns=loop.host.turns.size();
+for(std::size_t run=2;run<100;++run){
+CAPTURE(run);
+CHECK(loop.scheduler.run_main(loop.script.engine->GetModule("test")->GetFunctionByName("main"))==MainEnd::finished);
+CHECK(loop.host.turns.size()==run*turns);
+}
+CHECK(loop.number("g_late")>0);
+}
+}
+
+TEST_CASE("a native function that aborts as it is a coroutine's own function, and a callback that suspends")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"void job(){array<int> v={2,1};try{v.sort(function(a,b){suspend_context();return a<b;});}catch{note(exception_info());}note(\"on\");}\n"
+"void main(){coroutine c(abort_context);coroutine(job);wait(5);note(c.error);}")==MainEnd::finished);
+CHECK(loop.noted=="the script function did not finish on the coroutine did not finish (execution state 2) ");
+}
+
+TEST_CASE("an exception a native function raises wins over its request to suspend, and an abort over both")
+{
+LoopFixture loop;
+CHECK(loop.run(
+"void first(){suspend_and_fail();note(\"never\");}\n"
+"void second(){try{string s=suspend_and_fail();note(\"never\");}catch{note(exception_info());}note(\"on\");}\n"
+"void third(){try{string s=abort_and_fail()+\"x\";note(\"never\");}catch{note(\"never\");}note(\"never\");}\n"
+"void fourth(){string s=abort_and_fail();note(\"never\");}\n"
+"void main(){coroutine a(first);coroutine b(second);coroutine c(third);coroutine d(fourth);wait(5);note(a.error);note(b.error);note(c.error);note(d.error);}")==MainEnd::finished);
+CHECK(loop.noted=="!failed! failed on failed  the coroutine did not finish (execution state 2) the coroutine did not finish (execution state 2) ");
+}
+
+TEST_CASE("wherever a script stops, nothing it had left to run runs, nothing leaks and no crash is lost")
+{
+// Each body runs again and again: the first time it stops at the first call of point(), then at the second, until it comes through.
+// point() is called by constructors, copies, destructors, operators and callbacks, so the stop comes in the middle of whatever the
+// engine or a native function is doing there. used() is everything that must not happen any more once the script was stopped; it is a
+// native function, as a script function would stop as it begins.
+constexpr std::string_view prelude=
+"coroutine@ g_self;int g_target=0;int g_points=0;int g_how=0;bool g_hit=false;int g_objects=0;\n"
+"const string long_text=\"a text long enough to live on the heap, so that a leak or a second release shows\";\n"
+"void stop(){g_hit=true;if(g_how==0)g_self.cancel();else if(g_how==1)abort_context();else throw(\"boom\");}\n"
+"void point(){if(++g_points==g_target)stop();}\n"
+// AngelScript ignores an exception in a destructor.
+"void point_in_destructor(){if(++g_points==g_target&&g_how!=2)stop();}\n"
+"class thing{string name;int n=0;thing(){g_objects++;name=long_text;point();}thing(int i){g_objects++;n=i;name=long_text;point();}\n"
+"thing(const thing&in o){g_objects++;name=o.name;n=o.n;point();}~thing(){g_objects--;point_in_destructor();}\n"
+"thing& opAssign(const thing&in o){string s=o.name+\"\";point();name=s;n=o.n;return this;}\n"
+"bool opEquals(const thing&in o)const{end e;return n==o.n;}int opCmp(const thing&in o)const{end e;return n-o.n;}\n"
+"thing@ self(){end e;return this;}string text(){end e;return name;}int number(){end e;return n;}void number_as_job(){end e;}\n"
+"thing opAdd(const thing&in o)const{end e;return thing(n+o.n);}}\n"
+"class end{~end(){point_in_destructor();}}\n"
+"class nested{~nested(){end e;string s=long_text+\"x\";}}\n"
+// The engine also runs the destructor of a base class whose constructor was never reached, so this one has nothing to look at.
+"class base{base(int i){end e;point();}~base(){end e;}}\n"
+"class derived:base{end member;thing other;derived(){super(3);end e;}~derived(){end e;}}\n"
+"thing@ handle(){end e;return thing(1);}\n"
+"thing@ handle_of(string s,thing@ t){string kept=s+s;end e;return t;}\n"
+"string text(){string a=long_text+\"1\";end e;string b=long_text+\"2\";return a+b;}\n"
+"string text_of(string s,int n){end e;if(n==1){string t=s+\"3\";return t;}for(int i=0;i<2;i++){end f;if(i==1)return s+i;}return s;}\n"
+"string direct(){end e;return text();}\n"
+"array<int> numbers(){end e;array<int> v={1,2};return v;}\n"
+"dictionary pairs(){end e;dictionary d={{\"a\",thing(1)},{\"b\",long_text}};return d;}\n"
+"int number(){end e;return 1;}bool yes(){end e;return true;}\n"
+"bool by_value(string a,thing b,int n){end e;return a!=\"\"&&b.n>=0;}\n"
+"bool by_reference(const string&in a,const thing&in b,thing@ c){end e;return true;}\n"
+"void give(string&out a,int&out b){end e;a=long_text;b=1;}\n"
+// The parameter, or the caller's temporary object, is destroyed while the returned handle is on its way to a variable.
+"thing@ exchange(thing@ a){end e;return thing(9);}\n"
+"thing@ replace(const thing&in a){end e;return thing(9);}\n"
+"string busy(){if(yes()&&used(1)==1)used(1);int i=0;while(used(1)==1){end e;if(++i>1)break;}return long_text+\"4\";}\n"
+"string marked(){return text()+used_text();}\n"
+"thing@ g_kept;funcdef void sizer(int);\n"
+"bool less(const int&in a,const int&in b){end e;return a<b;}\n"
+"bool pair_less(const string&in a,const dictionary_value&in x,const string&in b,const dictionary_value&in y){end e;string s=a+b;return a<b;}\n"
+"funcdef string maker();funcdef bool nothing(int);\n"
+"class counter{int opIndex(int i){end e;return i;}int get_p()property{end e;return 1;}void set_p(int v)property{end e;}}\n";
+int stops=0;
+for(const char* const body:{
+"thing a;used(1);thing b(a);used(1);a=b;used(1);",
+"{nested n;}used(1);derived d;used(1);",
+"derived@ d=derived();@d=null;used(1);",
+"thing@ a=handle();@a=handle();used(1);handle();used(1);handle().self().number();used(1);",
+"if(yes()&&used(1)==1)used(1);bool b=used(1)==1&&yes()&&used(1)==1;",
+"int n=number()+used(1)+number()*used(1);n+=used(1);",
+"string s=text();used(1);s=text_of(s,1)+text_of(text(),2);used(1);s+=direct();used(1);text();used(1);",
+"string s=text()+(used(1)==1?text():direct())+used(1);",
+"used(handle_of(text(),handle()).number());used(handle_of(long_text,null)is null?1:0);",
+"by_value(text(),thing(2),used(1));used(1);by_value(handle().text(),handle().self(),used(number()));",
+"by_reference(text(),handle().self(),handle());used(1);by_reference(text()+text(),thing(1)+thing(2),null);used(1);",
+"string s;int n;give(s,n);used(n);",
+"int i=0;while(used(1)==1){end e;if(++i>2)break;}used(1);",
+"for(int i=0;i<2&&used(1)==1;i+=used(1)){end e;thing t(i);if(i==1)continue;}used(1);",
+"int i=0;do{end e;string s=text();}while(used(1)==1&&++i<2);",
+"switch(number()+used(1)){case 2:{end e;}used(1);break;default:used(1);}",
+"int n=yes()?used(number()):used(2);thing@ t=yes()?handle():null;used(1);",
+"array<thing> v(3);used(1);v.resize(5);used(1);v.resize(1);used(1);v.clear();used(1);",
+"array<thing> v={thing(3),thing(1),thing(2)};used(1);v.sort();used(1);used(v.find(thing(2)));used(v.contains(v[0])?1:0);",
+"array<thing> v(2);array<thing> w=v;used(1);v.insert_last(thing(4));used(1);w=v;used(1);v[0]=w[1];used(1);v.insert_at(0,w[0]);used(1);bool b=v==w;used(1);",
+"array<thing@> v={thing(1),handle(),null};used(1);@v[0]=null;used(1);v.remove_at(1);used(1);v.resize(0);used(1);",
+"array<array<thing>> v(2);v[0].resize(2);used(1);v[1]=v[0];used(1);",
+"array<int> v={number(),used(1),number()};v.sort(less);used(1);v=numbers();used(1);used(numbers()[1]);",
+"dictionary d=pairs();used(1);d.set(\"c\",thing(5));used(1);d[\"d\"]=thing(6);used(1);dictionary@ e=d.clone();used(1);d.sort(pair_less);used(1);",
+"dictionary d={{\"a\",handle()},{text(),used(1)}};d.remove(\"a\");used(1);d.clear();used(1);",
+"dictionary d;d.set(\"t\",thing(1));thing t;d.get(\"t\",t);used(1);d=pairs();used(1);thing@ h=cast<thing>(d[\"a\"]);used(1);",
+"maker@ m=text;string s=m();used(1);@m=maker(handle().text);used(1);s=m()+used(1);@m=null;used(1);",
+"nothing@ f=function(n){end e;return n==1;};used(f(1)&&used(1)==1?1:0);",
+"coroutine_function@ f=coroutine_function(thing(1).number_as_job);f();used(1);",
+"counter c;c.p=c[1]+used(1);used(c.p);c.p+=used(1);",
+"if(exchange(handle())!is null&&used(1)==1)used(1);if(replace(thing(1))!is null&&used(1)==1)used(1);exchange(thing(1)).number();used(1);",
+"string s=busy()+marked();used(1);",
+"array<thing> v;sizer@ f=sizer(v.resize);int i=0;while(used(1)==1&&i<3){i++;f(i);}used(1);",
+"used(exchange(handle()).n);thing@ t=handle();thing@ u=handle();used((@t=u).n);@g_kept=handle();used((@g_kept=u).n);",
+"@g_kept=handle();used(1);bool b=(@g_kept=null)is null&&used(1)==1;thing@ t=handle();b=(@t=null)is null&&used(1)==1;used(1);",
+"thing a=thing(1)+thing(2)+thing(3);used(1);string s=(thing(1)+thing(2)).text();used(1);",
+"try{end e;thing t;string s=text();used(1);throw(\"inner\");}catch{used(1);thing t;string s=text();}used(1);",
+"try{try{end e;throw(text());}catch{end e;used(1);throw(\"again\");}}catch{used(1);}used(1);",
+"for(int i=0;i<2;i++){try{end e;array<int> none;none[number()]=1;}catch{end e;continue;}used(1);}used(1);",
+"try{array<int> v={2,1,3};v.sort(function(a,b){end e;thing t;throw(\"inner\");return a<b;});}catch{used(1);}used(1);",
+"yield();{nested n;}yield();thing t;yield();used(1);",
+"coroutine c(function(){end e;used(1);yield();used(1);});yield();c.cancel();used(1);",
+}){
+INFO(std::string(body));
+// One engine for all of them, so a request that outlived its context would show in the next run.
+LoopFixture loop;
+std::string source(prelude);
+source.append("void job(){string first=long_text+\"0\";thing one;").append(body).append("used(1);}\n"
+"void main(){g_points=0;g_hit=false;@g_self=coroutine(job);for(int i=0;i<8;i++)yield();@g_kept=null;collect();note(g_self.running?\"alive\":g_self.error);}\n");
+MainEnd end=loop.run(source.c_str());
+REQUIRE(end==MainEnd::finished);
+asIScriptFunction* const main_function=loop.script.engine->GetModule("test")->GetFunctionByName("main");
+const bool* const hit=static_cast<const bool*>(loop.variable("g_hit"));
+for(int how=0;how<3;++how){
+// A script may go on after an exception, in a catch block.
+loop.stopped=how==2?nullptr:hit;
+for(int target=1;;++target){
+CAPTURE(how);
+CAPTURE(target);
+loop.set_number("g_how",how);
+loop.set_number("g_target",target);
+loop.noted.clear();
+loop.lines.clear();
+end=loop.scheduler.run_main(main_function);
+++stops;
+// A destructor main()'s own garbage collection runs aborts main().
+if(how==1&&end==MainEnd::aborted)continue;
+REQUIRE(end==MainEnd::finished);
+CHECK(loop.used_late==0);
+CHECK(loop.number("g_objects")==0);
+CHECK(loop.noted!="alive ");
+if(how==0){
+CHECK(loop.noted==" ");
+CHECK(loop.lines.empty());
+}
+if(how==1)CHECK(loop.lines.size()<=1);
+if(how==2&&!std::string_view(body).contains("try")&&!std::string_view(body).contains("coroutine c(")){
+const bool named=loop.noted=="!boom! boom "||loop.noted=="!An exception occurred in a nested call! An exception occurred in a nested call ";
+CHECK((*hit?named:loop.noted==" "));
+}
+if(!*hit&&loop.number("g_points")<target)break;
+}
+}
+}
+CHECK(stops>1000);
 }
 
 TEST_CASE("a coroutine is cancelled from a callback of another one")

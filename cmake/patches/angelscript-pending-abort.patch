@@ -1,12 +1,35 @@
 Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
 Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-initializer-section.patch.
 
-A native function that makes several nested calls (an array destroying its script objects one by one) lost a request to abort. When
-a nested call is aborted, its caller asks the execution it interrupted to abort too, which takes effect once the native function
-returns. But the next nested call begins with Prepare on the same context, which clears the request, so the script went on behind the
-native function as if nothing had happened. PushState now notes a pending request in the nested call's marker, and PopState makes it
-again. The nested call itself starts without it, as before, so the remaining objects are still destroyed by their destructors.
-The note is the top bit of the marker's arguments size; GetStateRegisters leaves it out.
+asIScriptContext::Abort() on the context that is executing (a coroutine that cancels itself, also from a destructor or a function that a
+native function calls back) could be lost, take effect late, or take the place of an exception. With this patch the script stops at that
+call: apart from the destructors that clean up, nothing else of it runs, and the request never reaches a later use of the context.
+
+Lost requests:
+- A native function that makes several nested calls (an array destroying its script objects one by one): Prepare for the next one cleared
+  the request. Prepare now notes it in the nested call's marker (the top bit of its arguments size, which GetStateRegisters leaves out),
+  and PopState makes it again. The nested call itself starts without it, so the remaining objects still get their destructors.
+- A request made at the very end of a nested call (by the destructor of a local variable, or by the clean up in Prepare or Unprepare) had
+  nothing left to stop in it, and PopState dropped it. Execute now returns asEXECUTION_ABORTED for it, so that a sort does not call its
+  comparator again, and PopState leaves the request to the execution it interrupted.
+- A destructor on a context of its own, used while the active one unwinds to a catch block or collects garbage, passed an abort of its
+  context on to nobody. The active context is now asked to abort.
+
+Late stops:
+- The catch block began although a destructor had asked to abort while the stack was unwound to it.
+- After a destructor (at the end of a function, of a temporary object, of an object a handle let go) or a native function called through a
+  function handle, the rest of the statement or a loop's condition could still call native functions. RET, FREE, REFCPY, RefCpyV, CallPtr
+  and STOREOBJ now stop there. The assignment of an array went on calling opAssign, after an exception as well (CopyFromAs).
+- An abort just before a function returned an object lost that object: the stop came while nothing held it. CanAbortAt finds those few
+  instructions, and the script stops behind them.
+
+Requests that took the place of something else:
+- One from a destructor that the garbage collection at the end of Execute runs, after the script had ended: the result was
+  asEXECUTION_ABORTED, and an uncaught exception was lost. The result stands now; within a nested call the request is passed on.
+- An exception raised by a native function that had also asked to suspend or abort: the execution counted as suspended, and the value the
+  function had not returned was destroyed. The exception wins; an abort still keeps the catch block from beginning.
+
+Abort() on a suspended execution still gives only that one up, whether Prepare or PopState follows.
 
 diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
 --- a/angelscript/source/as_context.cpp
@@ -15,8 +38,8 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  	return tld->activeContexts[tld->activeContexts.GetLength()-1];
  }
 
-+// Zodiac (altered source): the bit PushState adds to a nested call's marker (its arguments size, which never reaches it) while the
-+// execution it interrupts has been asked to abort.
++// Zodiac (altered source): the bit of a nested call's marker (in its arguments size, which never reaches it) that notes a request
++// to abort the execution the call interrupted. PopState makes the request again.
 +static const asPWORD PENDING_ABORT = asPWORD(1) << (sizeof(asPWORD)*8 - 1);
 +
  // internal
@@ -27,23 +50,117 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  		initialFunction       = reinterpret_cast<asCScriptFunction*>(tmp[2]);
  		originalStackPointer  = (asDWORD*)tmp[3];
 -		argumentsSize         = (int)tmp[4];
-+// Zodiac (altered source): without the bit of PushState.
++// Zodiac (altered source): without the bit of PENDING_ABORT.
 +		argumentsSize         = (int)(tmp[4] & ~PENDING_ABORT);
 
  		valueRegister   = asQWORD(asDWORD(tmp[5]));
  		valueRegister  |= asQWORD(tmp[6])<<32;
-@@ -1766,7 +1771,9 @@ int asCContext::PushState()
- 	tmp[1] = (asPWORD)m_callingSystemFunction;
- 	tmp[2] = (asPWORD)m_initialFunction;
- 	tmp[3] = (asPWORD)m_originalStackPointer;
--	tmp[4] = (asPWORD)m_argumentsSize;
-+// Zodiac (altered source): Prepare clears an abort request for the nested call, but the request is for the execution interrupted
-+// here (an earlier nested call of the same native function made it), so PopState makes it again.
-+	tmp[4] = (asPWORD)m_argumentsSize | (m_doAbort ? PENDING_ABORT : 0);
+@@ -708,6 +713,10 @@ int asCContext::Prepare(asIScriptFunction *func)
+ 		return asCONTEXT_ACTIVE;
+ 	}
 
- 	// Need to push the value of registers so they can be restored
- 	tmp[5] = (asPWORD)asDWORD(m_regs.valueRegister);
-@@ -1815,7 +1822,8 @@ int asCContext::PopState()
++// Zodiac (altered source): Abort() on a suspended execution only gives that one up; the new one starts without the request.
++	if( m_status == asEXECUTION_ABORTED )
++		m_doAbort = false;
++
+ 	// Clean the stack if not done before
+ 	if( m_status != asEXECUTION_FINISHED && m_status != asEXECUTION_UNINITIALIZED )
+ 		CleanStack();
+@@ -791,6 +800,20 @@ int asCContext::Prepare(asIScriptFunction *func)
+ 	// Reset state
+ 	// Most of the time the previous state will be asEXECUTION_FINISHED, in which case the values are already initialized
+ 	ClearException();
++// Zodiac (altered source): a request made before a nested call (by an earlier call of the same native function) or since the last
++// execution ended (by a destructor the clean up above ran) is for everything on this context. It is noted for the execution the nested
++// call interrupted, and dropped where there is none, as what it was for has ended.
++	if( m_doAbort )
++	{
++		asPWORD *marker = m_callStack.GetLength() ? m_callStack.AddressOf() + m_callStack.GetLength() - CALLSTACK_FRAME_SIZE : 0;
++		if( marker && marker[0] == 0 )
++			marker[4] |= PENDING_ABORT;
++		else
++		{
++			m_doAbort   = false;
++			m_doSuspend = false;
++		}
++	}
+ 	if( m_status != asEXECUTION_FINISHED )
+ 	{
+ 		m_doAbort                 = false;
+@@ -1554,7 +1577,13 @@ int asCContext::Execute()
+ 		// If an exception was raised that will be caught, then unwind the stack
+ 		// and move the program pointer to the catch block before proceeding
+ 		if (m_status == asEXECUTION_EXCEPTION && m_exceptionWillBeCaught)
++		{
+ 			CleanStack(true);
++
++// Zodiac (altered source): the catch block does not begin when a destructor asked to abort meanwhile.
++			if( m_doAbort && m_status == asEXECUTION_ACTIVE )
++				m_status = asEXECUTION_SUSPENDED;
++		}
+ 	}
+
+ 	if( m_lineCallback )
+@@ -1569,6 +1598,9 @@ int asCContext::Execute()
+
+ 	m_doSuspend = false;
+
++// Zodiac (altered source): whether a request to abort still finds something to stop, see below.
++	const bool stoppable = m_doAbort || m_status == asEXECUTION_SUSPENDED;
++
+ 	if( m_engine->ep.autoGarbageCollect )
+ 	{
+ 		asUINT gcPosObjects = 0;
+@@ -1591,15 +1623,30 @@ int asCContext::Execute()
+ 	if( m_status == asEXECUTION_FINISHED )
+ 	{
+ 		m_regs.objectType = m_initialFunction->returnType.GetTypeInfo();
+-		return asEXECUTION_FINISHED;
++// Zodiac (altered source): one that was asked to abort says so below even when it had nothing left to run.
++		if( !m_doAbort )
++			return asEXECUTION_FINISHED;
+ 	}
+
+ 	if( m_doAbort )
+ 	{
+ 		m_doAbort = false;
+
+-		m_status = asEXECUTION_ABORTED;
+-		return asEXECUTION_ABORTED;
++// Zodiac (altered source): the request is done with here, so it cannot reach a later use of the context.
++		m_doSuspend = false;
++		m_regs.doProcessSuspend = m_lineCallback;
++
++// A destructor the garbage collection above ran may have made the request after the execution had ended. A nested call still passes it on
++// to the execution it interrupted; otherwise the result stands, so that an exception is not lost.
++		if( stoppable || IsNested() )
++		{
++// A finished execution and one with an exception keep their state, which decides what there is to clean up.
++			if( m_status == asEXECUTION_SUSPENDED )
++				m_status = asEXECUTION_ABORTED;
++			return asEXECUTION_ABORTED;
++		}
++		if( m_status == asEXECUTION_FINISHED )
++			return asEXECUTION_FINISHED;
+ 	}
+
+ 	if( m_status == asEXECUTION_SUSPENDED )
+@@ -1800,6 +1847,14 @@ int asCContext::PopState()
+ 	if( !IsNested() )
+ 		return asERROR;
+
++// Zodiac (altered source): Abort() on a suspended nested call only gives that call up, as in Prepare. Any other request that came
++// since it ended, also from a destructor run by Unprepare, is for the execution it interrupted too.
++	if( m_status == asEXECUTION_ABORTED )
++	{
++		m_doAbort   = false;
++		m_doSuspend = false;
++	}
++
+ 	// Clean up the current execution
+ 	Unprepare();
+
+@@ -1815,7 +1870,8 @@ int asCContext::PopState()
  	m_initialFunction      = reinterpret_cast<asCScriptFunction*>(tmp[2]);
  	m_originalStackPointer = (asDWORD*)tmp[3];
  	m_originalStackIndex   = DetermineStackIndex(m_originalStackPointer);
@@ -53,14 +170,252 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 
  	m_regs.valueRegister   = asQWORD(asDWORD(tmp[5]));
  	m_regs.valueRegister  |= asQWORD(tmp[6])<<32;
-@@ -1833,6 +1841,10 @@ int asCContext::PopState()
+@@ -1833,6 +1889,10 @@ int asCContext::PopState()
 
  	m_status = asEXECUTION_ACTIVE;
 
-+// Zodiac (altered source): see PushState.
++// Zodiac (altered source): the request Prepare noted. One made later is still set.
 +	if( pendingAbort )
 +		Abort();
 +
  	return asSUCCESS;
  }
 
+@@ -2168,6 +2228,50 @@ void asCContext::PrepareScriptFunction()
+ 	}
+ }
+
++// Zodiac (altered source): whether the running function can stop before the instruction at bc without losing an object that no variable
++// holds yet: a returned object still in the object register without its type, or the value it returns on its caller's stack, complete
++// once only destructors are left before its RET. In both cases the execution goes on for a few instructions, which call nothing but
++// destructors, and stops behind the STOREOBJ or the RET. Only asked while there is a request to abort.
++// internal
++bool asCContext::CanAbortAt(const asDWORD *bc) const
++{
++	if( m_regs.objectRegister && !m_regs.objectType )
++		return false;
++	if( !m_currentFunction->DoesReturnOnStack() )
++		return true;
++
++	// The limit only guards against a loop of jumps
++	for( asUINT n = 0; n < 100000; n++ )
++	{
++		asEBCInstr op = asEBCInstr(*(const asBYTE*)bc);
++		switch( op )
++		{
++		case asBC_RET:
++			return false;
++		case asBC_JMP:
++			bc += 2 + asBC_INTARG(bc);
++			break;
++		case asBC_CALLSYS:
++		{
++			// Destructors of the function's values
++			const asCScriptFunction *func = m_engine->scriptFunctions[asBC_INTARG(bc)];
++			if( !func->objectType || func->objectType->beh.destruct != func->id )
++				return true;
++			bc += 2;
++			break;
++		}
++		case asBC_FREE:
++		case asBC_PSF:
++		case asBC_PshVPtr:
++			bc += asBCTypeSize[asBCInfo[op].type];
++			break;
++		default:
++			return true;
++		}
++	}
++	return true;
++}
++
+ void asCContext::CallInterfaceMethod(asCScriptFunction *func)
+ {
+ 	// Resolve the interface method using the current script type
+@@ -2478,6 +2582,18 @@ static const void *const dispatch_table[256] = {
+
+ 			// Pop arguments from stack
+ 			l_sp += w;
++
++// Zodiac (altered source): a destructor at the end of the function may have asked to abort, and nothing else would stop before the
++// next statement.
++			if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
++			{
++				m_regs.programPointer    = l_bc;
++				m_regs.stackPointer      = l_sp;
++				m_regs.stackFramePointer = l_fp;
++
++				m_status = asEXECUTION_SUSPENDED;
++				return;
++			}
+ 		}
+ 		NEXT_INSTRUCTION();
+
+@@ -3024,7 +3140,8 @@ static const void *const dispatch_table[256] = {
+ 			if( m_regs.doProcessSuspend )
+ 			{
+ 				// Should the execution be suspended?
+-				if( m_doSuspend )
++// Zodiac (altered source): not in place of an exception, and an abort waits while an object would be lost.
++				if( m_doSuspend && m_status == asEXECUTION_ACTIVE && (!m_doAbort || CanAbortAt(l_bc)) )
+ 				{
+ 					m_regs.programPointer    = l_bc;
+ 					m_regs.stackPointer      = l_sp;
+@@ -3207,7 +3324,8 @@ static const void *const dispatch_table[256] = {
+ 				if( m_regs.doProcessSuspend )
+ 				{
+ 					// Should the execution be suspended?
+-					if( m_doSuspend )
++// Zodiac (altered source): not in place of an exception.
++					if( m_doSuspend && m_status == asEXECUTION_ACTIVE )
+ 					{
+ 						m_regs.programPointer    = l_bc;
+ 						m_regs.stackPointer      = l_sp;
+@@ -3269,6 +3387,18 @@ static const void *const dispatch_table[256] = {
+ 			}
+ 		}
+ 		l_bc += 1+AS_PTR_SIZE;
++
++// Zodiac (altered source): the destructor may have asked to abort, and a native function could be called before the next
++// statement.
++		if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
++		{
++			m_regs.programPointer    = l_bc;
++			m_regs.stackPointer      = l_sp;
++			m_regs.stackFramePointer = l_fp;
++
++			m_status = asEXECUTION_SUSPENDED;
++			return;
++		}
+ 		NEXT_INSTRUCTION();
+
+ 	INSTRUCTION(asBC_LOADOBJ):
+@@ -3287,6 +3417,17 @@ static const void *const dispatch_table[256] = {
+ 		*(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asPWORD(m_regs.objectRegister);
+ 		m_regs.objectRegister = 0;
+ 		l_bc++;
++
++// Zodiac (altered source): here an abort that waited for the returned object to be stored takes effect, see CanAbortAt.
++		if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
++		{
++			m_regs.programPointer    = l_bc;
++			m_regs.stackPointer      = l_sp;
++			m_regs.stackFramePointer = l_fp;
++
++			m_status = asEXECUTION_SUSPENDED;
++			return;
++		}
+ 		NEXT_INSTRUCTION();
+
+ 	INSTRUCTION(asBC_GETOBJ):
+@@ -3336,6 +3477,17 @@ static const void *const dispatch_table[256] = {
+ 			*d = s;
+ 		}
+ 		l_bc += 1+AS_PTR_SIZE;
++
++// Zodiac (altered source): as in FREE.
++		if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
++		{
++			m_regs.programPointer    = l_bc;
++			m_regs.stackPointer      = l_sp;
++			m_regs.stackFramePointer = l_fp;
++
++			m_status = asEXECUTION_SUSPENDED;
++			return;
++		}
+ 		NEXT_INSTRUCTION();
+
+ 	INSTRUCTION(asBC_CHKREF):
+@@ -4454,6 +4606,17 @@ static const void *const dispatch_table[256] = {
+ 			l_sp = m_regs.stackPointer;
+ 			l_fp = m_regs.stackFramePointer;
+
++// Zodiac (altered source): a native function called through a handle may have asked to abort.
++			if( m_status == asEXECUTION_ACTIVE && m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
++			{
++				m_regs.programPointer    = l_bc;
++				m_regs.stackPointer      = l_sp;
++				m_regs.stackFramePointer = l_fp;
++
++				m_status = asEXECUTION_SUSPENDED;
++				return;
++			}
++
+ 			// If status isn't active anymore then we must stop
+ 			if( m_status != asEXECUTION_ACTIVE )
+ 				return;
+@@ -4651,6 +4814,17 @@ static const void *const dispatch_table[256] = {
+ 			*d = s;
+ 		}
+ 		l_bc += 1+AS_PTR_SIZE;
++
++// Zodiac (altered source): as in FREE.
++		if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
++		{
++			m_regs.programPointer    = l_bc;
++			m_regs.stackPointer      = l_sp;
++			m_regs.stackFramePointer = l_fp;
++
++			m_status = asEXECUTION_SUSPENDED;
++			return;
++		}
+ 		NEXT_INSTRUCTION();
+
+ 	INSTRUCTION(asBC_JLowZ):
+@@ -4928,7 +5102,8 @@ static const void *const dispatch_table[256] = {
+ 			if( m_regs.doProcessSuspend )
+ 			{
+ 				// Should the execution be suspended?
+-				if( m_doSuspend )
++// Zodiac (altered source): not in place of an exception.
++				if( m_doSuspend && m_status == asEXECUTION_ACTIVE )
+ 				{
+ 					m_regs.programPointer    = l_bc;
+ 					m_regs.stackPointer      = l_sp;
+diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
+--- a/angelscript/source/as_context.h
++++ b/angelscript/source/as_context.h
+@@ -174,6 +174,11 @@ public:
+ 	void CallScriptFunction(asCScriptFunction *func);
+ 	void CallInterfaceMethod(asCScriptFunction *func);
+ 	void PrepareScriptFunction();
++// Zodiac (altered source): see its definition.
++	bool CanAbortAt(const asDWORD *bc) const;
++// Zodiac (altered source): whether the execution is about to stop, so a native function that assigns object after object has no more
++// opAssign to call. The result of an assignment does not reach it.
++	bool IsStopping() const { return m_doAbort || m_status == asEXECUTION_EXCEPTION; }
+
+ 	void SetProgramPointer();
+
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -33,6 +33,7 @@
+ #include "as_config.h"
+ #include "as_scriptengine.h"
+ #include "as_scriptobject.h"
++#include "as_context.h" // Zodiac (altered source): IsStopping
+ #include "as_texts.h"
+
+ BEGIN_AS_NAMESPACE
+@@ -747,6 +748,10 @@ void asCScriptObject::CallDestructor()
+ 		{
+ 			// Return the context to engine
+ 			objType->engine->ReturnContext(ctx);
++
++// Zodiac (altered source): also from a context of its own, used while the active one cleans up its stack or collects garbage.
++			if( doAbort && (ctx = asGetActiveContext()) != 0 )
++				ctx->Abort();
+ 		}
+ 	}
+ }
+@@ -967,6 +972,9 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 			bool isNested = false;
+
+ 			ctx = asGetActiveContext();
++// Zodiac (altered source): no further opAssign once the script is about to stop, see IsStopping.
++			if( ctx && static_cast<asCContext*>(ctx)->IsStopping() )
++				return asERROR;
+ 			if( ctx )
+ 			{
+ 				if( ctx->GetEngine() == engine && ctx->PushState() == asSUCCESS )
