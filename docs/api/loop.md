@@ -55,7 +55,7 @@ void wait(int ms)
 Waits for a number of milliseconds; the rest of the game goes on meanwhile. Your script continues after the call.
 
 - Parameters: `ms`, how long to wait. The time counts from the call. 0 or less does not wait: it is the same as [yield](#yield).
-- A wait never ends early. It may end a little late: well under a millisecond when the computer has nothing else to do, longer when it is busy or when another part of the game is still working. For things that must keep an exact pace, measure the time that has really passed with [ticks](time.md#ticks) or a [timer](time.md#timer).
+- A wait never ends early. It may end a little late: well under a millisecond when the computer has nothing else to do, longer when it is busy or when another part of the game is still working. Windows 10 before version 1803 has only a coarser timer, which moves in steps of about 15.6 milliseconds, so a wait there may end up to about that much late. For things that must keep an exact pace, measure the time that has really passed with [ticks](time.md#ticks) or a [timer](time.md#timer).
 - The time goes on while the computer sleeps: a wait whose time ran out meanwhile ends within a second of waking up.
 - Errors: `wait() cannot be used inside a callback called by native code` and `wait() cannot be used before main() starts`; see [Where waiting is impossible](#where-waiting-is-impossible).
 
@@ -103,7 +103,9 @@ yield();
 
 In two places a script cannot wait. `wait` and `yield` throw an exception there, which you can catch, and nothing waits.
 
-`wait() cannot be used inside a callback called by native code`, or the same with `yield()`: Zodiac itself is calling your function and needs its answer before it can go on. This is so in the compare function you give to an array's `sort`, and in a class's destructor. Do the waiting before or after.
+`wait() cannot be used inside a callback called by native code`, or the same with `yield()`: Zodiac itself is calling your function and needs its answer before it can go on. For example, this is so in the compare function you give to an array's `sort`, in a class's `opEquals` or `opCmp` when an array's `find` or `sort` calls it, and in a class's destructor. Do the waiting before or after.
+
+Sometimes the text you catch is `An exception occurred in a nested call` instead, although the reason is the same. That happens when Zodiac creates or copies objects of your class and its constructor, its copy constructor or its `opAssign` waits, for example with `array<Enemy> enemies(2)`, `resize`, `insert_last` or an assignment from one array to another. Creating a single object yourself, as in `Enemy enemy;`, is no such place: its constructor may wait.
 
 ```angelscript
 bool smaller(const int&in a, const int&in b)

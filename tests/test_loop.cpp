@@ -222,6 +222,35 @@ CHECK(loop.text("g_text")=="yield() cannot be used inside a callback called by n
 CHECK(loop.host.turns.size()==1);
 }
 
+TEST_CASE("wait in a method an array calls fails, with the nested text where the engine creates or copies the object")
+{
+const std::string callback="wait() cannot be used inside a callback called by native code";
+const std::string nested="An exception occurred in a nested call";
+const std::vector<std::pair<const char*,std::string>> cases{
+{"array<finder> a(2);finder f;a.find(f);",callback},
+{"array<sorted> a(2);a.sort();",callback},
+{"array<maker> a(2);",nested},
+{"array<maker> a;a.resize(2);",nested},
+{"array<copied> a;copied one;a.insert_last(one);",nested},
+{"array<assigned> a(2);array<assigned> b;b=a;",nested},
+// An object the script creates itself is no callback: its constructor waits.
+{"maker one;",""}};
+for(const auto& [body,text]:cases){
+CAPTURE(body);
+LoopFixture loop;
+CHECK(loop.run((std::string(
+"string g_text;\n"
+"class finder{bool opEquals(const finder&in o)const{wait(1);return true;}}\n"
+"class sorted{int opCmp(const sorted&in o)const{wait(1);return 0;}}\n"
+"class maker{maker(){wait(1);}}\n"
+"class copied{copied(){} copied(const copied&in o){wait(1);}}\n"
+"class assigned{assigned(){} assigned&opAssign(const assigned&in o){wait(1);return this;}}\n"
+"void main(){try{")+body+"}catch{g_text=exception_info();}}").c_str())==MainEnd::finished);
+CHECK(loop.text("g_text")==text);
+CHECK(loop.host.sleeps.size()==(text.empty()?1:0));
+}
+}
+
 TEST_CASE("wait in a destructor raises the callback text, while main runs, as its stack is cleaned up and after it has ended")
 {
 const char* kind="string g_text;\nclass waiter{~waiter(){try{wait(5);}catch{g_text=exception_info();}}}\n";
