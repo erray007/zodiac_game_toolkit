@@ -157,4 +157,6 @@ The implementer's choices, for the owner to look at:
 - An exception an outer `try` would have caught counts as caught. When the clean-up behind it cancels the coroutine, the coroutine ends as cancelled, with an empty `error` and no report.
 - When a destructor of a cancelled coroutine stops "its" script, that stops the script that called `cancel()`. Before, the request was lost. Not in `loop.md`.
 
-1. CI 51854265091 on 9c6677e is running. When it is green, a review of 184dae4..9c6677e.
+CI 51854265091 on 9c6677e is green on every job. The Windows gate drew the Xeon 8573C for the first time on this branch, the processor of the earlier dictionary slowdown, and passes there: 47 operations within their limits, geometric mean 0.9984 against main. The Linux benchmark passes all 47 operations on an EPYC 9V45, so the slow string construction noted above does not show on every AMD processor. Hello is 3 675 648 bytes. A 5 ms wait, median of 200: 5.105 ms on Windows, 5.063 ms on Linux. The slow test in `test_pack_mount` took 14.9 s.
+
+1. The third review of Task 2, of 184dae4..9c6677e, is running.
