@@ -188,6 +188,26 @@ g_other_array->release();
 g_other_array=nullptr;
 }
 
+TEST_CASE("an abort in one nested call is not lost when the native function goes on with others")
+{
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void abort_now()",asFUNCTION(abort_now),asCALL_CDECL)>=0);
+// The array destroys five objects, one nested call each: the first one aborts, the others still have to run to their end, through a
+// nested call of their own as well.
+CHECK(fixture.run("int g_destroyed=0;int g_after=0;\n"
+"class Inner{~Inner(){++g_destroyed;}}\n"
+"class Aborting{~Aborting(){array<Inner> inner(2);if(++g_destroyed==1)abort_now();inner.resize(0);++g_destroyed;}}\n"
+"void drop(array<Aborting@>& all){all.resize(0);g_after=1;}\n"
+"void main(){array<Aborting@> all;for(int i=0;i<5;++i)all.insert_last(Aborting());try{drop(all);g_after=2;}catch{g_after=3;}g_after=4;}\n"
+,"void main()")==asEXECUTION_ABORTED);
+fixture.release_context();
+asIScriptModule* module=fixture.engine->GetModule("test");
+const auto value=[&](const char* name){return *static_cast<const int*>(module->GetAddressOfGlobalVar(static_cast<asUINT>(module->GetGlobalVarIndexByName(name))));};
+CHECK(value("g_after")==0);
+// Four each from the last four objects; the first one's own statement, and its two inner objects as its stack was cleaned up.
+CHECK(value("g_destroyed")==4*4+1+2);
+}
+
 TEST_CASE("the context pool gives contexts back for reuse: sorting in a loop makes at most one context per thread")
 {
 ScriptFixture fixture;

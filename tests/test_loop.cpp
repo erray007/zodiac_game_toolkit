@@ -124,14 +124,16 @@ REQUIRE(function!=nullptr);
 return scheduler.run_main(function);
 }
 int returned() const{return static_cast<int>(scheduler.main_context()->GetReturnDWord());}
-// The value of the script's global string variable.
-std::string text(const char* name)
+// The script's global variable.
+const void* variable(const char* name)
 {
 asIScriptModule* module=script.engine->GetModule("test");
 const int index=module->GetGlobalVarIndexByName(name);
 REQUIRE(index>=0);
-return std::string(static_cast<const zodiac::String*>(module->GetAddressOfGlobalVar(static_cast<asUINT>(index)))->bytes());
+return module->GetAddressOfGlobalVar(static_cast<asUINT>(index));
 }
+std::string text(const char* name){return std::string(static_cast<const zodiac::String*>(variable(name))->bytes());}
+int number(const char* name){return *static_cast<const int*>(variable(name));}
 };
 
 // Builds and runs script as a project of its own through a ScriptRuntime, on the real clock. From bytecode, it is built first and then
@@ -627,7 +629,7 @@ CHECK(loop.noted=="");
 TEST_CASE("a coroutine that cancels itself inside a callback, a destructor or a constructor ends as a whole")
 {
 struct Case{
-const char* body;
+std::string body;
 std::string expected;
 };
 for(const Case& one:{
@@ -635,6 +637,10 @@ Case{"array<int> v={3,1,2};try{v.sort(killing);}catch{note(\"caught\");}","in "}
 Case{"{killer k;}","in "},
 Case{"try{array<maker> v(2);}catch{note(\"caught\");}","in "},
 Case{"maker m;","in "},
+// The array goes on destroying: later calls of destructors on the same context do not make it forget the abort.
+Case{"{array<killer> v(3);}","in in in "},
+Case{"{array<once> v(3);}","in more more "},
+Case{"{array<array<once>> v(2);v[0].resize(2);v[1].resize(2);}","in more more more "},
 // The stack is being cleaned up for the catch block: that goes on to its end. The catch block may get as far as its first call,
 // because the engine enters it just behind the instruction that would stop it.
 Case{"try{killer k;throw(\"x\");}catch{note(\"caught\");note(\"more\");}","in still caught "}}){
@@ -645,6 +651,8 @@ CHECK(loop.run((std::string(
 "class thing{~thing(){note(\"gone\");}}\n"
 "bool killing(const int&in a,const int&in b){note(\"in\");g_self.cancel();note(\"still\");return a<b;}\n"
 "class killer{~killer(){note(\"in\");g_self.cancel();note(\"still\");}}\n"
+"bool g_done=false;\n"
+"class once{~once(){if(g_done){note(\"more\");return;}g_done=true;note(\"in\");g_self.cancel();note(\"still\");}}\n"
 "class maker{maker(){note(\"in\");g_self.cancel();note(\"still\");}}\n"
 "void job(){thing t;")+one.body+"note(\"after\");}\n"
 "void main(){@g_self=coroutine(job);wait(5);note(g_self.running?\"alive\":\"dead\");note(g_self.error);}").c_str())==MainEnd::finished);
@@ -743,17 +751,12 @@ CHECK(loop.run(
 "class door{coroutine@ job;coroutine@ other;string end;door(const string&in e){g_alive++;end=e;@job=coroutine(coroutine_function(open));}~door(){g_alive--;}\n"
 "void open(){door@ me=this;dictionary args;@args[\"me\"]=me;@other=coroutine(coroutine_args_function(walk),args);@args[\"job\"]=other;wait(2);if(end==\"throw\")throw(end);if(end==\"wait\")wait(1000);}\n"
 "void walk(dictionary@ args){door@ me=this;wait(1);}}\n"
-"int main(){for(int i=0;i<10;i++){door(\"return\");door(\"throw\");door(\"wait\");}wait(10);return g_alive;}\n"
-"int alive(){return g_alive;}")==MainEnd::finished);
-// The ten that still waited were cancelled at the end; the handles and the objects then only point at each other.
+"int main(){for(int i=0;i<10;i++){door(\"return\");door(\"throw\");door(\"wait\");}wait(10);collect();return g_alive;}")==MainEnd::finished);
+// The ten that still wait are alive, and cancelled at the end.
+CHECK(loop.returned()==10);
 loop.scheduler.release();
-const asUINT after=loop.collected_objects();
-asIScriptContext* context=loop.script.engine->CreateContext();
-REQUIRE(context->Prepare(loop.script.engine->GetModule("test")->GetFunctionByName("alive"))>=0);
-CHECK(context->Execute()==asEXECUTION_FINISHED);
-CHECK(context->GetReturnDWord()==0);
-context->Release();
-CHECK(after==before);
+CHECK(loop.collected_objects()==before);
+CHECK(loop.number("g_alive")==0);
 }
 
 TEST_CASE("starting a coroutine in a global initializer raises the before-main text")
@@ -853,6 +856,54 @@ CHECK(loop.lines==std::vector<std::string>{"runtime error: the coroutine job() c
 CHECK(loop.noted=="");
 }
 
+TEST_CASE("jobs, callbacks and destructors that start, cancel, wait and throw at random leave nothing behind")
+{
+// Under AddressSanitizer this looks for a context, function, delegate or dictionary released twice or used after its release. Half of
+// the things are garbage only a collection can find, so their destructors also run in the engine's own collections, at the end of any
+// turn and while other objects are created.
+for(int seed=1;seed<=8;++seed){
+CAPTURE(seed);
+LoopFixture loop;
+const asUINT before=loop.collected_objects();
+CHECK(loop.run((std::string(
+"int g_alive=0;int g_turns=0;int g_started=0;int g_stopped=0;array<coroutine@> g_jobs(20);random_generator g_random(")+std::to_string(seed)+");\n"
+"int dice(int sides){return g_random.random(1,sides);}\n"
+// A constructor that is to run when its coroutine has just been cancelled does not get to its body, but the destructor runs.
+"class thing{thing@ self;coroutine@ job;bool made=false;thing(){made=true;g_alive++;if(dice(2)==1)@self=this;}\n"
+"~thing(){if(made)g_alive--;if(dice(3)==1)act(1);}\n"
+"void run(){work(null);}void run_with(dictionary@ args){work(args);}}\n"
+"bool less(const int&in a,const int&in b){if(dice(8)==1)act(1);return a<b;}\n"
+"void plain(){work(null);}void with(dictionary@ args){work(args);}\n"
+"void start(){g_started++;coroutine@ job;thing t;dictionary args;@args[\"t\"]=thing();\n"
+"switch(dice(4)){case 1:@job=coroutine(plain);break;case 2:@job=coroutine(with,args);break;\n"
+"case 3:@job=coroutine(coroutine_function(t.run));break;default:@job=coroutine(coroutine_args_function(t.run_with),args);}\n"
+"@args[\"job\"]=job;@t.job=job;if(dice(4)!=1)@g_jobs[dice(20)-1]=job;}\n"
+"void act(int depth){\n"
+"switch(dice(9)){\n"
+"case 1:case 2:{coroutine@ job=g_jobs[dice(20)-1];if(job !is null){job.cancel();g_stopped++;}break;}\n"
+"case 3:@g_jobs[dice(20)-1]=null;break;\n"
+"case 4:if(g_started<4000)start();break;\n"
+"case 5:throw(\"dice\");break;\n"
+"case 6:wait(dice(3)-1);break;\n"
+"case 7:{array<int> v={3,1,2};v.sort(less);break;}\n"
+"case 8:{array<thing> many(2);break;}\n"
+"default:if(depth<4){thing t;act(depth+1);}}}\n"
+"void work(dictionary@ args){thing t;for(int i=dice(20);i>0;i--){if(dice(6)==1){try{act(1);}catch{thing u;act(1);}}else act(1);if(dice(2)==1)wait(dice(4)-1);}}\n"
+"void main(){while(g_turns<2000){g_turns++;for(int i=0;i<2;i++)start();try{act(1);}catch{}wait(dice(3)-1);}}").c_str())==MainEnd::finished);
+loop.scheduler.release();
+// The destructors a collection runs make new garbage, on average less than they were.
+asUINT after=loop.collected_objects();
+for(int i=0;i<1000&&after!=before;++i)after=loop.collected_objects();
+// The handles in g_jobs are still there, but nothing hangs on them any more.
+CHECK(after==before);
+CHECK(loop.number("g_alive")==0);
+CHECK(loop.number("g_started")>4000);
+CHECK(loop.number("g_stopped")>1000);
+// Every line is one the scheduler wrote about an ended job; a job stopped by anything but an exception or cancel would write one.
+CHECK(loop.lines.empty());
+}
+}
+
 TEST_CASE("1000 coroutines with different waits run in deadline order across turns")
 {
 LoopFixture loop;
@@ -882,18 +933,13 @@ CHECK(loop.run(
 "for(int i=0;i<50000;i++)coroutine(job);yield();yield();\n"
 "for(int i=0;i<4900;i++){for(int j=0;j<10;j++)coroutine(job);yield();}\n"
 "for(int i=0;i<100;i++){for(int j=0;j<5;j++){coroutine(job_with,dictionary={{\"x\",thing()}});coroutine(coroutine_function(thing().job));}yield();}\n"
-"yield();yield();return g_ran;}\n"
-"int alive(){return g_alive;}")==MainEnd::finished);
+"yield();yield();return g_ran;}")==MainEnd::finished);
 CHECK(loop.returned()==100000);
 // Started all at once, they still ran one after the other on the same few contexts.
 CHECK(zodiac::context_pool_created(engine)-contexts<=zodiac::context_pool_limit);
 loop.scheduler.release();
 CHECK(loop.collected_objects()==before);
-asIScriptContext* context=engine->CreateContext();
-REQUIRE(context->Prepare(engine->GetModule("test")->GetFunctionByName("alive"))>=0);
-CHECK(context->Execute()==asEXECUTION_FINISHED);
-CHECK(context->GetReturnDWord()==0);
-context->Release();
+CHECK(loop.number("g_alive")==0);
 }
 
 TEST_CASE("the real sleeper: 200 waits of 5 ms, and wake() from another thread ends a long sleep")

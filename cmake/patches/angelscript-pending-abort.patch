@@ -1,0 +1,66 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-initializer-section.patch.
+
+A native function that makes several nested calls (an array destroying its script objects one by one) lost a request to abort. When
+a nested call is aborted, its caller asks the execution it interrupted to abort too, which takes effect once the native function
+returns. But the next nested call begins with Prepare on the same context, which clears the request, so the script went on behind the
+native function as if nothing had happened. PushState now notes a pending request in the nested call's marker, and PopState makes it
+again. The nested call itself starts without it, as before, so the remaining objects are still destroyed by their destructors.
+The note is the top bit of the marker's arguments size; GetStateRegisters leaves it out.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -163,6 +163,10 @@ AS_API asIScriptContext *asGetActiveContext()
+ 	return tld->activeContexts[tld->activeContexts.GetLength()-1];
+ }
+
++// Zodiac (altered source): the bit PushState adds to a nested call's marker (its arguments size, which never reaches it) while the
++// execution it interrupts has been asked to abort.
++static const asPWORD PENDING_ABORT = asPWORD(1) << (sizeof(asPWORD)*8 - 1);
++
+ // internal
+ asCThreadLocalData *asPushActiveContext(asIScriptContext *ctx)
+ {
+@@ -486,7 +490,8 @@ int asCContext::GetStateRegisters(asUINT stackLevel, asIScriptFunction **_callin
+ 		callingSystemFunction = reinterpret_cast<asCScriptFunction*>(tmp[1]);
+ 		initialFunction       = reinterpret_cast<asCScriptFunction*>(tmp[2]);
+ 		originalStackPointer  = (asDWORD*)tmp[3];
+-		argumentsSize         = (int)tmp[4];
++// Zodiac (altered source): without the bit of PushState.
++		argumentsSize         = (int)(tmp[4] & ~PENDING_ABORT);
+
+ 		valueRegister   = asQWORD(asDWORD(tmp[5]));
+ 		valueRegister  |= asQWORD(tmp[6])<<32;
+@@ -1766,7 +1771,9 @@ int asCContext::PushState()
+ 	tmp[1] = (asPWORD)m_callingSystemFunction;
+ 	tmp[2] = (asPWORD)m_initialFunction;
+ 	tmp[3] = (asPWORD)m_originalStackPointer;
+-	tmp[4] = (asPWORD)m_argumentsSize;
++// Zodiac (altered source): Prepare clears an abort request for the nested call, but the request is for the execution interrupted
++// here (an earlier nested call of the same native function made it), so PopState makes it again.
++	tmp[4] = (asPWORD)m_argumentsSize | (m_doAbort ? PENDING_ABORT : 0);
+
+ 	// Need to push the value of registers so they can be restored
+ 	tmp[5] = (asPWORD)asDWORD(m_regs.valueRegister);
+@@ -1815,7 +1822,8 @@ int asCContext::PopState()
+ 	m_initialFunction      = reinterpret_cast<asCScriptFunction*>(tmp[2]);
+ 	m_originalStackPointer = (asDWORD*)tmp[3];
+ 	m_originalStackIndex   = DetermineStackIndex(m_originalStackPointer);
+-	m_argumentsSize        = (int)tmp[4];
++	m_argumentsSize        = (int)(tmp[4] & ~PENDING_ABORT);
++	const bool pendingAbort = (tmp[4] & PENDING_ABORT) != 0;
+
+ 	m_regs.valueRegister   = asQWORD(asDWORD(tmp[5]));
+ 	m_regs.valueRegister  |= asQWORD(tmp[6])<<32;
+@@ -1833,6 +1841,10 @@ int asCContext::PopState()
+
+ 	m_status = asEXECUTION_ACTIVE;
+
++// Zodiac (altered source): see PushState.
++	if( pendingAbort )
++		Abort();
++
+ 	return asSUCCESS;
+ }
+
