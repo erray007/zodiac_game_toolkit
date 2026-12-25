@@ -131,4 +131,8 @@ CI 51833542422 on 203c48f, first attempt: Windows, the kit and the clean machine
 - ea84b6a and 203c48f built side by side under AddressSanitizer on one machine, three runs each, take the same time: 14.7 to 16.7 s and 14.9 to 19.3 s for this test, and no slowdown in `test_array`, `test_dictionary` or `test_pack`. So this branch is not the cause; the slow runner is the likely one.
 - The limit is unchanged and the failed job was started again on the same commit. The test is older than this branch and has little room on a slow runner, so it can fail again.
 
-1. The second attempt of CI 51833542422 is running. When it is green, a review of e1a7a46..203c48f.
+The second attempt of CI 51833542422, on the same commit, is green on every job. The slow test took 27.6 s this time, on an EPYC 7763.
+
+The Linux benchmark, which only reports, put `string_construct_long` at 1.146 and `string_construct_short` at 1.127 against the sample add-ons (limit 1.05) on that EPYC 7763. This is older than the branch and answers the open question under Task 1's second fix round: on Linux with an AMD processor the two were over the limit before it too (1.127 and 1.131 on 5674f0b, 2026-12-18), and on Intel they pass. The Windows gate against main shows no change in them (1.000 and 1.019, EPYC 7763). For the owner: whether to look into it, outside this plan.
+
+1. The second review of Task 2, of e1a7a46..203c48f, is running.
