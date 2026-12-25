@@ -14,10 +14,7 @@ if(args_)args_->release();
 
 void Coroutine::cancel() noexcept
 {
-if(!scheduler_)return;
-// The destructors of what it held may let go of the last handle.
-add_ref();
-scheduler_->cancel(*this);
-release();
+// The last handle may go meanwhile, in a destructor of something the coroutine held. The scheduler's own reference goes last.
+if(scheduler_)scheduler_->cancel(*this);
 }
 }

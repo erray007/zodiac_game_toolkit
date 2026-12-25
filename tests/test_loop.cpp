@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -734,6 +735,14 @@ CHECK(loop.run(
 CHECK(loop.noted=="dropped null ");
 }
 
+TEST_CASE("ended and waiting coroutines are told apart at the last moment of the clock")
+{
+LoopFixture loop;
+loop.host.clock_us=std::numeric_limits<std::int64_t>::max()-2000;
+CHECK(loop.run("void brief(){}\nvoid job(){wait(5);note(\"job\");}\nvoid main(){coroutine(brief);coroutine(job);coroutine(job);wait(5);note(\"main\");yield();}")==MainEnd::finished);
+CHECK(loop.noted=="main job job ");
+}
+
 TEST_CASE("dropping the last handle does not stop the job")
 {
 LoopFixture loop;
@@ -835,11 +844,13 @@ TEST_CASE("a coroutine something else stops is reported with an error, and one s
 LoopFixture loop;
 CHECK(loop.run(
 "class thing{~thing(){note(\"gone\");}}\n"
-"void job(){thing t;abort_context();note(\"never\");}\n"
+"void deeper(){abort_context();note(\"never\");}\n"
+"void job(){thing t;deeper();note(\"never\");}\n"
+"class door{void open(){thing t;deeper();}}\n"
 "void paused(){suspend_context();note(\"on\");}\n"
-"void main(){coroutine c(job);coroutine(paused);wait(5);note(c.running?\"alive\":c.error);}")==MainEnd::finished);
-CHECK(loop.noted=="gone on the coroutine did not finish (execution state 2) ");
-CHECK(loop.lines==std::vector<std::string>{"runtime error: the coroutine job() did not finish (execution state 2)"});
+"void main(){coroutine c(job);coroutine(coroutine_function(door().open));coroutine(paused);wait(5);note(c.running?\"alive\":c.error);}")==MainEnd::finished);
+CHECK(loop.noted=="gone gone on the coroutine did not finish (execution state 2) ");
+CHECK(loop.lines==std::vector<std::string>{"runtime error: the coroutine job() did not finish (execution state 2)","runtime error: the coroutine open() did not finish (execution state 2)"});
 }
 
 TEST_CASE("a coroutine the engine has no context for is reported with an error")
@@ -891,9 +902,14 @@ CHECK(loop.run((std::string(
 "void work(dictionary@ args){thing t;for(int i=dice(20);i>0;i--){if(dice(6)==1){try{act(1);}catch{thing u;act(1);}}else act(1);if(dice(2)==1)wait(dice(4)-1);}}\n"
 "void main(){while(g_turns<2000){g_turns++;for(int i=0;i<2;i++)start();try{act(1);}catch{}wait(dice(3)-1);}}").c_str())==MainEnd::finished);
 loop.scheduler.release();
-// The destructors a collection runs make new garbage, on average less than they were.
+// The destructors a collection runs make new garbage, on average less than they were. What twenty collections in a row leave as it is
+// has leaked.
 asUINT after=loop.collected_objects();
-for(int i=0;i<1000&&after!=before;++i)after=loop.collected_objects();
+for(int same=0;after!=before&&same<20;){
+const asUINT next=loop.collected_objects();
+same=next==after?same+1:0;
+after=next;
+}
 // The handles in g_jobs are still there, but nothing hangs on them any more.
 CHECK(after==before);
 CHECK(loop.number("g_alive")==0);
@@ -940,6 +956,24 @@ CHECK(zodiac::context_pool_created(engine)-contexts<=zodiac::context_pool_limit)
 loop.scheduler.release();
 CHECK(loop.collected_objects()==before);
 CHECK(loop.number("g_alive")==0);
+}
+
+TEST_CASE("the context and the place of a coroutine that was cancelled, crashed or returned are used again")
+{
+LoopFixture loop;
+asIScriptEngine* const engine=loop.script.engine;
+const std::uint64_t contexts=zodiac::context_pool_created(engine);
+REQUIRE(engine->RegisterGlobalFunction("uint entries()",asFUNCTION(+[](asIScriptGeneric* generic){
+generic->SetReturnDWord(static_cast<asUINT>(static_cast<zodiac::loop::Scheduler*>(generic->GetAuxiliary())->entry_count()));
+}),asCALL_GENERIC,&loop.scheduler)>=0);
+CHECK(loop.run(
+"void cancelled(){wait(100);}\nvoid crashed(){throw(\"x\");}\nvoid itself(){g_self.cancel();}\nvoid returned(){}\ncoroutine@ g_self;\n"
+"int main(){uint most=0;for(int i=0;i<100;i++){\n"
+"coroutine c(cancelled);wait(1);c.cancel();coroutine(crashed);wait(1);@g_self=coroutine(itself);wait(1);coroutine(returned);wait(1);\n"
+"if(entries()>most)most=entries();}return most;}")==MainEnd::finished);
+CHECK(zodiac::context_pool_created(engine)-contexts==1);
+// main()'s, a new one, and as many ended ones at most.
+CHECK(loop.returned()<=4);
 }
 
 TEST_CASE("the real sleeper: 200 waits of 5 ms, and wake() from another thread ends a long sleep")

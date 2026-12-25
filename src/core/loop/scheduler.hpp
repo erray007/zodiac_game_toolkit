@@ -94,8 +94,10 @@ const char* start_refusal() const noexcept;
 // Makes coroutine, which was never started, run from the next turn on, and keeps a reference to it until it has ended. Only while
 // start_refusal() is null. Throws std::bad_alloc, and then nothing has changed.
 void start(Coroutine& coroutine);
-// Coroutine::cancel for one that runs on this scheduler. The caller holds a reference to it.
+// Coroutine::cancel for one that runs on this scheduler. It may be destroyed when this returns.
 void cancel(Coroutine& coroutine) noexcept;
+// How many entries the list has, with main()'s and those of ended coroutines not dropped yet (for tests).
+std::size_t entry_count() const noexcept{return entries_.size();}
 private:
 // A wake_us that every turn has reached: due on the next turn.
 static constexpr std::int64_t next_turn=std::numeric_limits<std::int64_t>::min();
@@ -121,7 +123,7 @@ bool prepare(Coroutine& coroutine) noexcept;
 // Sets coroutine's error to "the coroutine <what>" and reports it with the name of function.
 void fail(Coroutine& coroutine,const asIScriptFunction* function,const char* what) noexcept;
 void report(asIScriptContext& context) noexcept;
-// Takes coroutine out of the list, then releases all it holds and the list's reference.
+// Takes coroutine out of the list, then releases all it holds and, last, the list's reference, which may destroy it.
 void end(Coroutine& coroutine) noexcept;
 // Refuses new coroutines, then ends every one but main().
 void end_all() noexcept;
