@@ -135,4 +135,14 @@ The second attempt of CI 51833542422, on the same commit, is green on every job.
 
 The Linux benchmark, which only reports, put `string_construct_long` at 1.146 and `string_construct_short` at 1.127 against the sample add-ons (limit 1.05) on that EPYC 7763. This is older than the branch and answers the open question under Task 1's second fix round: on Linux with an AMD processor the two were over the limit before it too (1.127 and 1.131 on 5674f0b, 2026-12-18), and on Intel they pass. The Windows gate against main shows no change in them (1.000 and 1.019, EPYC 7763). For the owner: whether to look into it, outside this plan.
 
-1. The second review of Task 2, of e1a7a46..203c48f, is running.
+Second review, of e1a7a46..203c48f: not ready. The first two findings are fixed at their cause, the third only when the crash is not inside a callback. No leak, double release or stale request was found, and the reviewer's own 12 deliberate faults were all caught. To fix:
+
+- Important: a crash inside a callback, such as a sort comparator, is still lost when the clean-up behind it cancels or aborts the same script. For a coroutine this is older than the round and contradicts `loop.md` ("cannot fail without a trace"). For `main()` it is new in this round: no script can reach it today, but a crashing callback whose clean-up calls `exit(0)` would end the game with 0 and no trace.
+- Minor: an abort is still lost two contexts deep, when a destructor on a context of its own throws and one of its locals aborts. `coroutine::cancel` is not affected; `exit()` could be.
+- Nit 1: the comment on `WillExceptionBeCaught` in `script_calls.hpp` says Zodiac never asks it; the scheduler now does.
+- Nit 2: by reading only, the line for `MainEnd::aborted` could name a wrong execution state. Nothing reaches it today; to settle with `exit()` at the latest.
+- Seen by reading, not tested: `CALLBND` (imported script functions) has no abort stop after a native call.
+
+The reviewer confirmed that the two AngelScript bugs above are real and also in unpatched AngelScript 2.39.0. The first is a crash that ordinary game code can reach.
+
+1. The second fix round of Task 2 is running. Then a green CI and a review of it.
