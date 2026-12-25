@@ -57,5 +57,7 @@ For the owner to decide, both in `report_exception` and left as they are:
 - An uncaught exception in `main()` from an array's constructor names only the main script in its first line; the place is in the call stack.
 - For one from `resize` in a function that `main()` calls, the first line names the call's line and the call stack the line after it.
 
-1. Wait for CI 51787892380 on ba03d3e, then have 4c73b8e..ba03d3e reviewed.
+CI 51787892380 on ba03d3e is green on every job, `test_engine_memory` included on both systems. A 5 ms wait, median of 200: 5.264 ms on Windows (at most 5.787) and 5.069 ms on Linux (at most 5.174). Hello is unchanged at 3 663 872 bytes. The Windows gate passes on an EPYC 9V45, geometric mean 0.9917 against main; the Linux benchmark passes all 47 operations on a Xeon 8573C.
+
+1. The review of 4c73b8e..ba03d3e is running.
 2. Ask the owner before starting Task 2.
