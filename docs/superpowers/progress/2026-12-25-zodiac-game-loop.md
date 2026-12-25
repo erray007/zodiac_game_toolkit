@@ -125,4 +125,10 @@ For the owner to decide, two AngelScript bugs reported by the implementer, older
 
 For Task 3: `Scheduler::cancel` aborts the running coroutine's context, not the active one. If `exit()` must also cut short a destructor on a context of its own, it has to abort both.
 
-1. CI 51833542422 on 203c48f is running. When it is green, a review of e1a7a46..203c48f.
+CI 51833542422 on 203c48f, first attempt: Windows, the kit and the clean machine are green. The Windows gate passes on an EPYC 7763, geometric mean 1.0099 against main. Hello is 3 675 136 bytes, 512 more than ea84b6a. A 5 ms wait has a median of 5.066 ms on Windows and 5.072 ms on Linux. The Linux job failed in the AddressSanitizer step, on time alone: "concurrent random reads through a mount" in `test_pack_mount` took 37.7 s against its limit of 30 s, with every read right. The steps after it, the Linux benchmark among them, did not run.
+
+- The six runs before took 16.3 to 24.4 s there. This runner was slow from the start: the Python unit tests took 9 s instead of 4 to 6, and all of ctest 251 s instead of 102 to 166.
+- ea84b6a and 203c48f built side by side under AddressSanitizer on one machine, three runs each, take the same time: 14.7 to 16.7 s and 14.9 to 19.3 s for this test, and no slowdown in `test_array`, `test_dictionary` or `test_pack`. So this branch is not the cause; the slow runner is the likely one.
+- The limit is unchanged and the failed job was started again on the same commit. The test is older than this branch and has little room on a slow runner, so it can fail again.
+
+1. The second attempt of CI 51833542422 is running. When it is green, a review of e1a7a46..203c48f.
