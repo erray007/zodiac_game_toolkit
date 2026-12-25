@@ -68,4 +68,6 @@ Fourth review, of 4c73b8e..ba03d3e: five of the six findings are fixed, but not 
 
 Fourth fix round for both, not yet reviewed: 6dc3d81 (patch and tests), 47da9a3 (test check). The search for more of the same found one: the base class's constructor call had no line of its own, so a call stack could name a neighbouring member's line. It now names the class's declaration, or the start of a written constructor's body. The implementer reports 45 of 45 on the Linux preset and clean AddressSanitizer runs.
 
-1. Wait for CI 51800259688 on 47da9a3, have 24a203a..47da9a3 reviewed, then Task 2.
+CI 51800259688 on 47da9a3 is green on every job. A 5 ms wait, median of 200: 5.263 ms on Windows (at most 5.581, EPYC 9V45) and 5.083 ms on Linux (at most 5.238). Hello is 3 664 384 bytes, 7 168 more than main. The Windows gate passes with a geometric mean of 1.0036 against main; the Linux benchmark passes all 47 operations.
+
+1. The review of 24a203a..47da9a3 is running. Then Task 2.
