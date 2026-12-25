@@ -91,6 +91,9 @@ int prepare(const Project& project,std::span<const zodiac_module_info* const> li
 // Sets main_ from the script module "main", or reports why it cannot. Returns 0 or 1.
 int find_main();
 std::string section_name(const std::filesystem::path& file) const;
+// "<section>:<row>: runtime error: <text>": the main script's section when section is null or empty, no row when it is not positive, and
+// "unknown exception" for a null or empty text.
+std::string runtime_error_line(const char* section,int row,std::string_view text) const;
 // Reports the uncaught exception main()'s context stopped at, and its call stack.
 void report_exception();
 Diagnostics& diagnostics_;
@@ -116,7 +119,13 @@ std::vector<ScriptFile> script_files_;
 // True when the script module came from bytecode saved without debug info.
 bool debug_info_stripped_=false;
 // While set, engine messages are kept here instead of being reported (load_bytecode decides afterwards whether they are meaningful).
-std::vector<std::pair<zodiac_log_level,std::string>>* held_messages_=nullptr;
+struct HeldMessage{
+zodiac_log_level level;
+std::string line;
+// A runtime error the engine gave no line for: " (line unknown)" belongs to it when the bytecode turns out to be stripped.
+bool without_line;
+};
+std::vector<HeldMessage>* held_messages_=nullptr;
 };
 // Makes root (dev: the project root, release: the executable's folder) the process's working directory, so relative file access behaves the same in both.
 // Returns 0, or 2 after reporting "error: cannot use "<root>" as the working directory: <reason>".

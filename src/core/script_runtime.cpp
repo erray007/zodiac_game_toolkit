@@ -30,6 +30,8 @@ namespace zodiac {
 namespace {
 namespace fs=std::filesystem;
 constexpr const char* kModuleName="main";
+// Ends a runtime error from stripped bytecode, which names no line.
+constexpr std::string_view line_unknown=" (line unknown)";
 fs::path from_utf8(std::string_view text)
 {
 return fs::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()),text.size()));
@@ -201,19 +203,22 @@ asUnprepareMultithread();
 void ScriptRuntime::on_message(const asSMessageInfo& info) noexcept
 {
 const std::string_view section=info.section?info.section:"";
-std::string_view message=info.message?info.message:"";
-std::string_view kind=info.type==asMSGTYPE_ERROR?"error":"warning";
+const std::string_view message=info.message?info.message:"";
+const auto report=[this](zodiac_log_level level,std::string line,bool without_line){
+if(held_messages_)held_messages_->push_back({level,std::move(line),without_line});
+else diagnostics_.report(level,line);
+};
+try{
 if(info.type==asMSGTYPE_INFORMATION){
 // Compiler information messages ("Compiling void main()") are noise for screen-reader users, so they are not reported. One is not
 // noise: "Exception '<text>' in '<function>'", the reason after "Failed to initialize global variable".
 constexpr std::string_view before="Exception '";
 const std::size_t end=message.rfind("' in '");
 if(!message.starts_with(before)||end==std::string_view::npos||end<before.size())return;
-message=message.substr(before.size(),end-before.size());
-kind="runtime error";
+report(ZODIAC_LOG_ERROR,runtime_error_line(info.section,info.row,message.substr(before.size(),end-before.size())),info.row<=0);
+return;
 }
-try{
-const zodiac_log_level level=info.type==asMSGTYPE_WARNING?ZODIAC_LOG_WARNING:ZODIAC_LOG_ERROR;
+const bool error=info.type==asMSGTYPE_ERROR;
 std::string line;
 line.reserve(section.size()+message.size()+32);
 if(!section.empty()){
@@ -228,12 +233,24 @@ append_number(line,info.col);
 }
 line.append(": ");
 }
-line.append(kind).append(": ").append(message);
-if(held_messages_)held_messages_->emplace_back(level,std::move(line));
-else diagnostics_.report(level,line);
+line.append(error?"error":"warning").append(": ").append(message);
+report(error?ZODIAC_LOG_ERROR:ZODIAC_LOG_WARNING,std::move(line),false);
 }
 catch(...){
 }
+}
+
+std::string ScriptRuntime::runtime_error_line(const char* section,int row,std::string_view text) const
+{
+std::string line;
+line.reserve(text.size()+128);
+line.append(section&&*section?std::string_view(section):std::string_view(main_section_));
+if(row>0){
+line.push_back(':');
+append_number(line,row);
+}
+line.append(": runtime error: ").append(text.empty()?std::string_view("unknown exception"):text);
+return line;
 }
 
 std::string ScriptRuntime::section_name(const fs::path& file) const
@@ -351,14 +368,14 @@ diagnostics_.report(ZODIAC_LOG_ERROR,"error: cannot create the script module");
 return 1;
 }
 StringReadStream stream(bytecode);
-std::vector<std::pair<zodiac_log_level,std::string>> held;
+std::vector<HeldMessage> held;
 bool stripped=false;
 int loaded=0;
 {
 // Points the message callback at held for exactly the LoadByteCode call, and back at diagnostics on every exit (an
 // exception from the engine or a module included), so no later message can land in the destroyed vector.
 struct HeldMessagesScope{
-std::vector<std::pair<zodiac_log_level,std::string>>*& target;
+std::vector<HeldMessage>*& target;
 ~HeldMessagesScope(){target=nullptr;}
 };
 const HeldMessagesScope scope{held_messages_};
@@ -366,8 +383,12 @@ held_messages_=&held;
 loaded=module->LoadByteCode(&stream,&stripped);
 }
 if(loaded==asINIT_GLOBAL_VARS_FAILED){
-// The interface matched; a global variable initializer failed, which the engine has described like build() would.
-for(const auto& [level,line]:held)diagnostics_.report(level,line);
+// The interface matched; a global variable initializer failed, which the engine has described like build() would. Only now, after
+// the initializers ran, is it known whether the bytecode is stripped.
+for(HeldMessage& message:held){
+if(message.without_line&&stripped)message.line.append(line_unknown);
+diagnostics_.report(message.level,message.line);
+}
 return 1;
 }
 if(loaded<0){
@@ -376,7 +397,7 @@ diagnostics_.report(ZODIAC_LOG_ERROR,"error: the game data does not match the mo
 // A module mismatch (exit 2), unlike a global initializer failure (a script error, exit 1).
 return 2;
 }
-for(const auto& [level,line]:held)diagnostics_.report(level,line);
+for(const HeldMessage& message:held)diagnostics_.report(message.level,message.line);
 debug_info_stripped_=stripped;
 return find_main();
 }
@@ -420,15 +441,8 @@ const char* section=nullptr;
 int col=0;
 const int row=context->GetExceptionLineNumber(&col,&section);
 const char* exception=context->GetExceptionString();
-std::string line;
-line.reserve(128);
-line.append(section?section:main_section_);
-if(row>0){
-line.push_back(':');
-append_number(line,row);
-}
-line.append(": runtime error: ").append(exception&&*exception?exception:"unknown exception");
-if(row<=0&&debug_info_stripped_)line.append(" (line unknown)");
+std::string line=runtime_error_line(section,row,exception?exception:"");
+if(row<=0&&debug_info_stripped_)line.append(line_unknown);
 diagnostics_.report(ZODIAC_LOG_ERROR,line);
 const asUINT frames=context->GetCallstackSize();
 for(asUINT i=0;i<frames;++i){

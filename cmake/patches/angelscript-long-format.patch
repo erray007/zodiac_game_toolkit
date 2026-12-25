@@ -1,0 +1,55 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-nested-exception.patch.
+
+asCString::Format, which writes every message of the engine, crashed on a text longer than its first buffer: it gave the same
+va_list to vsnprintf again for the larger one, and on x86-64 Linux the first call has used the arguments up. A script whose global
+variable's initializer threw a text of about 1000 characters ended the program this way. Each attempt now reads a copy.
+The first attempt also took a text of exactly 1023 characters as complete. vsnprintf is told the buffer holds 1023 with the
+terminator, so it had cut the last character off. Only a result below the size given to vsnprintf is complete, as the second loop
+already has it; that also holds for _vsnprintf, which returns the size itself when the text fits without a terminator.
+
+diff --git a/angelscript/source/as_string.cpp b/angelscript/source/as_string.cpp
+--- a/angelscript/source/as_string.cpp
++++ b/angelscript/source/as_string.cpp
+@@ -285,26 +285,34 @@ size_t asCString::Format(const char *format, ...)
+
+ 	const size_t startSize = 1024;
+ 	char tmp[startSize];
+-	int r = asVSNPRINTF(tmp, startSize-1, format, args);
++// Zodiac (altered source): every attempt reads its own copy of the arguments, since vsnprintf uses a va_list up, and the text is
++// complete only below the size vsnprintf was given (startSize-1), not at it.
++	va_list attempt;
++	va_copy(attempt, args);
++	int r = asVSNPRINTF(tmp, startSize-1, format, attempt);
++	va_end(attempt);
+
+-	if( r > 0 && r < int(startSize) )
++	if( r > 0 && r < int(startSize-1) )
+ 	{
+ 		Assign(tmp, r);
+ 	}
+ 	else
+ 	{
+-		// TODO: For some reason this doesn't work properly on Linux. Perhaps the
+-		//       problem is related to vsnprintf not keeping the state of va_arg.
+-		//       Perhaps I need to rewrite this in some way to keep the state
+ 		size_t n = startSize*2;
+ 		asCString str; // Use temporary string in case the current buffer is a parameter
+ 		str.Allocate(n, false);
+
+-		while( (r = asVSNPRINTF(str.AddressOf(), n, format, args)) < 0 || r >= int(n) )
++		for(;;)
+ 		{
++			va_copy(attempt, args);
++			r = asVSNPRINTF(str.AddressOf(), n, format, attempt);
++			va_end(attempt);
++			if( r >= 0 && r < int(n) )
++				break;
++
+ 			n *= 2;
+ 			str.Allocate(n, false);
+ 		}
+
+ 		Assign(str.AddressOf(), r);
+ 	}
+
