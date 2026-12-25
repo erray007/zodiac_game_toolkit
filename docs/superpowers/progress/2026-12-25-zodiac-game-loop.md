@@ -92,4 +92,6 @@ For the owner to look at, all easy to change; the implementer chose them because
 - `main()`'s own exception is reported before the other coroutines are cancelled, in the order they were started.
 - Seen and left as it is: after a `throw()`, the first line of the report is right, but the top line of the call stack names the line after it. This is the second point under Task 1's "For the owner to decide", and more common than thought there.
 
-1. Wait for CI 51815063976 on ea84b6a, then have b11498b..ea84b6a reviewed.
+CI 51815063976 on ea84b6a is green on every job, `test_loop` under AddressSanitizer included. Hello is 3 674 624 bytes, 10 240 more than after Task 1. The Windows gate passes on an EPYC 9V74: 47 operations within their limits, geometric mean 1.0074 against main; the Linux benchmark passes on a Xeon 6975P-C. A 5 ms wait, median of 200: 5.056 ms on Windows, 5.085 ms on Linux.
+
+1. The review of b11498b..ea84b6a is running.
