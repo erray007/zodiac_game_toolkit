@@ -145,4 +145,16 @@ Second review, of e1a7a46..203c48f: not ready. The first two findings are fixed 
 
 The reviewer confirmed that the two AngelScript bugs above are real and also in unpatched AngelScript 2.39.0. The first is a crash that ordinary game code can reach.
 
-1. The second fix round of Task 2 is running. Then a green CI and a review of it.
+Second fix round for all five, not yet reviewed: 08dc485 (engine patch, scheduler, tests), 9c6677e (docs, the state in `main()`'s line). The engine now remembers whether a request to stop came before or behind an exception. Reported by the implementer:
+
+- A request before the exception: the script ends as stopped. A request from the clean-up behind an exception that nothing would have caught: the crash is reported and `error` says how. A request that comes after an execution has ended goes to the one below it, from any depth.
+- `CALLBND` cannot reach a native function: Zodiac never binds imported functions, and calling one raises "Unbound function called".
+- 45 of 45 on the Linux preset, clean AddressSanitizer runs (65 cases in `test_loop`, 15 in `test_nested_exceptions`), the loop, nested exception and runtime tests pass under Wine. `bench_types` against the engine before both rounds is 2 % faster on average, the slowest operation 4 % slower.
+- Two of the changes made to the patch on purpose are not caught by a test: "pass on: active always behind" makes no difference with today's callers, and "can: any call" has no test that catches it.
+
+The implementer's choices, for the owner to look at:
+
+- An exception an outer `try` would have caught counts as caught. When the clean-up behind it cancels the coroutine, the coroutine ends as cancelled, with an empty `error` and no report.
+- When a destructor of a cancelled coroutine stops "its" script, that stops the script that called `cancel()`. Before, the request was lost. Not in `loop.md`.
+
+1. CI 51854265091 on 9c6677e is running. When it is green, a review of 184dae4..9c6677e.
