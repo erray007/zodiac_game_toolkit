@@ -32,5 +32,12 @@ Fix round for all eight findings, not yet reviewed: 65faa0d (tests), f9a10aa (fi
 
 CI 51771196345 on 2835abf is green on every job. A 5 ms wait, median of 200: 5.054 ms on Windows (at most 5.570) and 5.079 ms on Linux (at most 5.101). Hello is 3 663 360 bytes, 6 144 more than main. The Windows gate passes on an EPYC 9V74: 47 operations within their limits, geometric mean 0.9979 against main. The Linux benchmark, which only reports, put `string_construct_short` at 1.051 and `string_construct_long` at 1.089 against the sample add-ons (limit 1.05, one process, EPYC 9V74). Main and 422785b passed there, but on another processor (Xeon 6975P-C), so whether this branch has any part in it is not known.
 
-1. The review of 58add42..2835abf is running.
+Second review, of 58add42..2835abf: the eight findings are fixed at their cause, but not ready. No critical or important finding. To fix:
+
+- Minor 1, new in the fix round: a failed initializer in an included file can name `main.zs`, when the engine gives its reason no section (`array<maker> g(2);` whose constructor waits).
+- Minor 2: no test notices if the patch loses its second fix, the cut last character of a text of exactly 1023 characters.
+- Nit 1: an engine message of 1 GiB or more still crashes (`r < int(n)` overflows), against what `THIRD_PARTY_LICENSES` says.
+- Nit 2: the comment about held messages in `script_runtime.hpp` now stands above the wrong declaration.
+
+1. The second fix round is running. Then a green CI and a review of it.
 2. Ask the owner before starting Task 2.
