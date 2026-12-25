@@ -70,7 +70,9 @@ value=load_le32(reinterpret_cast<const unsigned char*>(rest_.data()));
 rest_.remove_prefix(4);
 return true;
 }
-bool str(std::string& text)
+// Into a std::string or a SecretString: one assign of the exact size, so no smaller buffer is left behind.
+template<class Text>
+bool str(Text& text)
 {
 uint32_t size=0;
 if(!u32(size)||size>rest_.size())return false;

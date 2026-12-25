@@ -20,13 +20,24 @@ jobs:
     timeout-minutes: 90
     # Every GitHub-hosted x86-64 runner runs AVX2: test_array fails if the detection (platform/cpu.hpp) says otherwise, rather than
     # quietly leaving the AVX2 searches and their tests off.
+    # ZODIAC_REQUIRE_8DOT3: test_vfs's 8.3 short-name tests fail instead of skipping when the volume makes no 8.3 names (the step
+    # below turns them on for the temporary folder's volume).
     env:
       ZODIAC_EXPECT_AVX2: "1"
+      ZODIAC_REQUIRE_8DOT3: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # The runner is elevated, so it can turn on 8.3 name creation for the volume the tests' temporary folders are on.
+      - name: Turn on 8.3 names for the temporary folder's volume
+        shell: pwsh
+        run: |
+          $drive = (Get-Item -LiteralPath $env:TEMP).PSDrive.Name + ':'
+          fsutil 8dot3name set $drive 0
+          if ($LASTEXITCODE -ne 0) { throw "fsutil 8dot3name set $drive failed with exit code $LASTEXITCODE" }
+          fsutil 8dot3name query $drive
       - name: Cache toolchain
         uses: actions/cache@v4
         with:
@@ -61,6 +72,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "test_files failed with exit code $LASTEXITCODE" }
           # A renamed test would match no case and pass: the line itself must be there.
           if (-not $out.Contains("link test ran with a real symbolic link")) { throw "the link test did not run" }
+          # The encrypted copy test (EFS) likewise: it fails rather than skip on CI, and prints its line when it ran.
+          $out = & build/windows-debug/tests/test_files.exe "--test-case=Windows: an encrypted source*" 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { throw "test_files failed with exit code $LASTEXITCODE" }
+          if (-not $out.Contains("encrypted copy checks ran")) { throw "the encrypted copy test did not run" }
+      # The same for test_vfs's 8.3 short-name tests (a create that the file system takes for another file is ambiguous): each
+      # prints its line when it ran, and fails rather than skip here (ZODIAC_REQUIRE_8DOT3).
+      - name: Show that the 8.3 name tests ran
+        shell: pwsh
+        run: |
+          $out = & build/windows-debug/tests/test_vfs.exe "--test-case=*8.3*,plain folders before a non-ASCII*" 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { throw "test_vfs failed with exit code $LASTEXITCODE" }
+          foreach ($line in @("8.3 read checks ran", "8.3 plain folder checks ran", "8.3 create checks ran")) {
+            if (-not $out.Contains($line)) { throw "an 8.3 test did not run ($line)" }
+          }
       # AngelScript's number literal scanner (cmake/patches/angelscript-exact-literals.patch): which way this build reads literals, then its strtod_l
       # fallback and the branch for a null "C" locale handle, which a toolchain with a correctly rounded floating-point from_chars never compiles:
       # test_script_literals alone, built with ZODIAC_AS_STRTOD_FALLBACK in a tree of its own that reuses the sources the step above fetched and patched.
@@ -120,11 +147,31 @@ jobs:
         run: Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed | Format-List
       # Report-only (Task 6), about 8 s: bench_files' crypto_chunk, one 64 KiB seal plus open with each vectorized ChaCha20 against
       # Monocypher's scalar one in A B B A rounds within one process on this runner, poly1305_chunk, Poly1305 over 64 KiB after
-      # poly1305-donna-64 against Monocypher's, and kdf_open, Argon2id with the pack defaults (at most 50 ms expected). It fails the job
-      # only when a keystream or a tag disagrees with the reference (exit 3).
-      - name: Measure the pack cryptography (report-only)
+      # poly1305-donna-64 against Monocypher's, and kdf_open, Argon2id with the pack defaults (at most 50 ms expected). Then file_copy,
+      # about 10 s: platform::copy_file's handle-to-handle copy against the CopyFileExW copy with its reset that it replaced, for 4 KiB,
+      # 1 MiB and 32 MiB files. It fails the job only when a keystream, a tag or a copy's bytes disagree (exit 3), or a copy fails.
+      - name: Measure the pack cryptography and the file copy (report-only)
         shell: bash
-        run: build/windows-release/tests/bench/bench_files.exe --op crypto_chunk --op poly1305_chunk --op kdf_open --out bench-files.json
+        run: build/windows-release/tests/bench/bench_files.exe --op crypto_chunk --op poly1305_chunk --op kdf_open --op file_copy --out bench-files.json
+      # The copy's paths that this runner never takes by itself, through the copy faults (platform::testing::set_copy_faults, in a
+      # ZODIAC_TEST_HOOKS tree of the release preset that reuses the sources the release build fetched and patched): test_files'
+      # byte-exact copies without NtCopyFileChunk (the buffered copy of Windows 10 and Windows 11 before 24H2), from wherever the
+      # kernel stops, of a source that shrank and into a target without named streams, which prints a line; then bench_files'
+      # file_copy with its fallback candidate, report-only, about 15 s.
+      - name: Test and measure the copy without NtCopyFileChunk (test hooks)
+        shell: pwsh
+        run: |
+          $deps = "$PWD/.deps/windows-release"
+          .tools/cmake/bin/cmake --preset windows-release -B build/hooks-release -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks-release/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          if ($LASTEXITCODE -ne 0) { throw "configure failed with exit code $LASTEXITCODE" }
+          .tools/cmake/bin/cmake --build build/hooks-release --target test_files bench_files
+          if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
+          $out = & build/hooks-release/tests/test_files.exe "--test-case=Windows: the platform copy*,Windows: a copy over an existing file*" 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { throw "test_files failed with exit code $LASTEXITCODE" }
+          if (-not $out.Contains("copy fault paths checked")) { throw "the copy fault test did not run" }
+          & build/hooks-release/tests/bench/bench_files.exe --op file_copy --out bench-files-fallback.json
+          if ($LASTEXITCODE -ne 0) { throw "bench_files failed with exit code $LASTEXITCODE" }
       # Pack reads against disk (Task 13, spec 9 of the library-and-packs design), about 30 s: bench_files' gated read operations, a
       # 32 MiB file read sequentially in 64 KiB reads and in 2 000 seeks of 4 KiB, from a mounted pack and from a mounted folder,
       # through Vfs::open_read. As the bench_types gate (spec 8.4): each side equal-time calibrated, 3 processes each from its own copy
@@ -144,6 +191,7 @@ jobs:
           name: bench-files-windows
           path: |
             bench-files.json
+            bench-files-fallback.json
             bench-files-gate/*.json
             bench-files-gate/*.txt
           if-no-files-found: ignore
@@ -324,18 +372,26 @@ jobs:
           .tools/cmake/bin/cmake --build build/literal-fallback --target test_script_literals
           build/literal-fallback/tests/test_script_literals
       # The hook-only tests, in a ZODIAC_TEST_HOOKS tree that reuses the sources the first step fetched and patched: test_pack's
-      # stress test of every (file key, nonce) pair sealed (the pack nonce rule end to end, from the seal log), test_pack_mount's
-      # one-moment lookup tests and test_elevation's hook paths; zodiac_core_release is built for the check that the hooks are
-      # there. Each test prints a line, so a renamed test that matches nothing cannot pass. Pack writing is the same code on both
-      # systems, so this runs here only.
+      # stress test of every (file key, nonce) pair sealed (the pack nonce rule end to end, from the seal log) and its check that
+      # close wipes the pack's keys, test_pack_mount's one-moment lookup tests, test_vfs's check of the folder cache's stamp rule
+      # (a scan that a change or a drop came after stores nothing) and test_elevation's hook paths; zodiac_core_release is built
+      # for the check that the hooks are there. Each test prints a line, so a renamed test that matches nothing cannot pass. Pack
+      # writing and the folder cache are the same code on both systems, so this runs here only.
       - name: Test the pack nonce rule and the elevation paths with the test hooks
         run: |
           set -o pipefail
           deps="$PWD/.deps/linux-debug"
           .tools/cmake/bin/cmake --preset linux-debug -B build/hooks -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
-          .tools/cmake/bin/cmake --build build/hooks --target test_pack test_pack_mount test_elevation zodiac_core_release
-          build/hooks/tests/test_pack "--test-case=no file key and nonce pair is ever sealed twice" | tee pack-hooks.txt
+          .tools/cmake/bin/cmake --build build/hooks --target test_pack test_pack_mount test_vfs test_elevation zodiac_core_release
+          build/hooks/tests/test_vfs "--test-case=a scan that a change or a drop of its folder came after*" | tee vfs-hooks.txt
+          grep -q "folder cache stamp rule checked" vfs-hooks.txt || { echo "::error::the folder cache stamp test did not run"; exit 1; }
+          build/hooks/tests/test_pack "--test-case=no file key and nonce pair is ever sealed twice,closing a pack wipes its file key and index key,an open that meets the same pack closing*,a reader made just as the pack closes*" | tee pack-hooks.txt
           grep -q "pack seal log checked" pack-hooks.txt || { echo "::error::the pack nonce test did not run"; exit 1; }
+          # The pack's keys read zero once it closes (pack_keys_wiped); an open that meets the pack closing (forced by set_pack_hook)
+          # waits and loads it again; a reader made as the pack closes keeps the key it copied under the lock.
+          for line in "pack keys wiped checked" "pack open closing branch checked" "pack reader key checked"; do
+            grep -q "$line" pack-hooks.txt || { echo "::error::a pack hook test did not run ($line)"; exit 1; }
+          done
           # The Vfs's one-moment lookups: a hook changes the packs under every optimistic attempt, so the held fallback decides.
           # Also: a dropped attempt's state never reaches the answer, and a writer on another thread waits for a fallback's hold.
           build/hooks/tests/test_pack_mount "--test-case=a lookup whose packs change under every optimistic attempt*,a dropped attempt leaves nothing*,a fallback's hold keeps*" -s | tee lookup-hooks.txt
@@ -354,7 +410,9 @@ jobs:
       #   cmake/patches/angelscript-nested-exception.patch, a context the pool leaks), and test_array and test_dictionary, whose
       #   callbacks run nested.
       # - The packs, the VFS and elevation, the branch's most concurrent code: test_pack, test_pack_mount, test_vfs, test_files and
-      #   test_elevation (the hook-only cases skip themselves in this tree, which has no hooks).
+      #   test_elevation. The tree has the test hooks (ZODIAC_TEST_HOOKS), so their hook-only cases run under the sanitizer too: the
+      #   pack's forced open-while-closing and reader-snapshot cases, the seal log, the one-moment lookups and the scan hook.
+      # - test_payload, which looks at SecretString's buffers as they are freed, through replaced allocation functions.
       # Zodiac's block caches step aside under the sanitizer (core/types/heap.hpp).
       - name: Test script callbacks, packs and the VFS under AddressSanitizer
         env:
@@ -362,11 +420,16 @@ jobs:
         run: |
           deps="$PWD/.deps/linux-debug"
           lld=$(command -v ld.lld-18)
-          .tools/cmake/bin/cmake --preset linux-debug -B build/asan "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
-          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation
-          for test in test_nested_exceptions test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation; do
+          .tools/cmake/bin/cmake --preset linux-debug -B build/asan -DZODIAC_TEST_HOOKS=ON "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload
+          for test in test_nested_exceptions test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload; do
             echo "== $test"
-            build/asan/tests/$test || { echo "::error::$test failed under AddressSanitizer"; exit 1; }
+            build/asan/tests/$test | tee "asan-$test.txt"
+            [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::$test failed under AddressSanitizer"; exit 1; }
+          done
+          # The hook-only cases ran here too, not just compiled: each prints its line.
+          for line in "pack seal log checked" "pack keys wiped checked" "pack open closing branch checked" "pack reader key checked"; do
+            grep -q "$line" asan-test_pack.txt || { echo "::error::a pack hook test did not run under AddressSanitizer ($line)"; exit 1; }
           done
       # The benchmark of spec 8.4 on an optimized build, as in the windows job, with only its speed gate report-only: GitHub's
       # Linux runners vary from job to job, and one noisy runner failed operations no commit had touched, so the windows job

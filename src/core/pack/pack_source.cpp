@@ -22,7 +22,9 @@ using vfs::WriteMode;
 // A file being written through a mount: its bytes in memory, stored as one entry by PackStorage::add.
 class PackWriteTarget final:public vfs::WriteTarget{
 public:
-PackWriteTarget(std::shared_ptr<PackStorage> storage,std::string name,bool changed) noexcept:storage_(std::move(storage)),name_(std::move(name)),changed_(changed){}
+// made: the pack held no entry of the name (WriteTarget::made).
+PackWriteTarget(std::shared_ptr<PackStorage> storage,std::string name,bool changed,bool made) noexcept:storage_(std::move(storage)),name_(std::move(name)),changed_(changed),made_(made){}
+bool made() const override{return made_;}
 std::int64_t read_at(std::uint64_t offset,std::span<std::byte> buffer) override;
 std::expected<void,FileError> write_at(std::uint64_t offset,std::span<const std::byte> bytes) override;
 std::uint64_t size() const override{return size_;}
@@ -43,6 +45,7 @@ std::unique_ptr<std::byte[]> bytes_;
 std::size_t size_=0;
 std::size_t capacity_=0;
 bool changed_;
+bool made_;
 };
 
 std::int64_t PackWriteTarget::read_at(std::uint64_t offset,std::span<std::byte> buffer)
@@ -192,10 +195,11 @@ if(*place==EntryKind::directory)return std::unexpected(FileError::is_directory);
 std::optional<std::string> name=*place==EntryKind::file?storage_->stored_name(relative):std::nullopt;
 if(!name){
 if(mode==WriteMode::update)return std::unexpected(FileError::not_found);
-return std::make_unique<PackWriteTarget>(storage_,std::string(relative),true);
+return std::make_unique<PackWriteTarget>(storage_,std::string(relative),true,true);
 }
+// seed, like update, continues an entry that is there (another writer stored it since the Vfs looked).
 const bool truncating=mode==WriteMode::truncate;
-auto target=std::make_unique<PackWriteTarget>(storage_,*name,truncating);
+auto target=std::make_unique<PackWriteTarget>(storage_,*name,truncating,false);
 if(!truncating){
 const auto reader=storage_->open_reader(*name);
 if(!reader)return std::unexpected(reader.error());

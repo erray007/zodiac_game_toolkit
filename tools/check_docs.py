@@ -11,9 +11,19 @@ check reports every problem as one line "<page>:<line>: <problem>" and exits 1 w
   anchor must name a heading of the page it points into. Anchors follow GitHub's rules (github-slugger): the heading's text (inline code
   marks and link syntax dropped) in lower case, every character but letters, digits, spaces, "-" and "_" dropped, each space made "-";
   a repeated slug gets "-1", "-2" and so on, in page order. Links with a scheme (https:, mailto:) and links inside code are not checked.
-- The Markdown subset (what tools/render_docs.py renders the way GitHub does): heading text outside code spans is ASCII without "<"
-  (GitHub reads "<x>" as HTML, and slugs non-ASCII punctuation by rules this checker does not copy); prose outside code spans holds no "<"
-  (HTML) and no "*" (emphasis); a heading's closing "#" run needs a space before it, so "## C#" keeps its "#".
+- The Markdown subset (what tools/render_docs.py renders the way GitHub does), so a page that passes renders as GitHub shows it:
+  - heading text outside code spans is ASCII without "<" (GitHub reads "<x>" as HTML, and slugs non-ASCII punctuation by rules this
+    checker does not copy); a heading's closing "#" run needs a space before it, so "## C#" keeps its "#";
+  - prose outside code spans (a link's text included, its target not) holds no "<" (HTML), no "*" emphasis, no "_" emphasis (a "_"
+    inside a word is none; read across the lines of a paragraph too, and with a code span counting as punctuation), no "~"
+    strikethrough, no backslash before punctuation (an escape) or before a backtick, no character reference ("&amp;", a name HTML5
+    defines, or a number), no bare web or e-mail address (GitHub links it), no reference link or definition, and no link with a
+    space or a title in its target;
+  - blocks: a list line is "- " after an even number of spaces, one level deeper at most, and every line up to the next blank one
+    belongs to the list; an item's own text starts no block (a heading, a quote, a nested list, a rule, a task box "[ ]"); no
+    paragraph line starts another block GitHub renders (indented code, a quote, a table, a numbered or "*"
+    or "+" list, HTML, a thematic break or setext underline, a heading indented by spaces, a "~~~" fence); no line outside code
+    blocks ends in a hard break (two spaces or a backslash) or holds a tab.
 - Page shape (so NVDA's heading and link lists work): one H1, on the first line; the second heading is "## Contents", whose section links
   to every other heading of the page; every other heading's section (up to the next heading) ends with the line
   "[Back to contents](#contents)"; every page but index.md links to index.md, and index.md links to every page; heading texts are unique
@@ -36,6 +46,7 @@ Exit 0, or 2 on a usage error.
 import argparse
 import re
 import sys
+from html.entities import html5
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -49,6 +60,110 @@ SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 # github-slugger's removal set, restricted to ASCII (headings must be ASCII, see check): every punctuation mark but "-" and "_".
 SLUG_DROP = re.compile(r"[\x00-\x1f!-,./:-@\[-^`{-~]")
 BACK_LINK = "[Back to contents](#contents)"
+# The block structure render_docs.py reads: a list line is "- " after an even number of spaces (two per level), and a paragraph line
+# may not start another block construct GitHub would render (indented code, a quote, a table, a numbered or "*"/"+" list, HTML, a
+# thematic break or a setext underline, a heading indented by one to three spaces, a "~~~" fence).
+LIST_ITEM = re.compile(r"^( *)- (.*)$")
+UNSUPPORTED = re.compile(r"^(?: {4,}\S|\s*>|\s*\||\s*\d+[.)] |\s*[*+] |\s*<|\s*(?:-+|\*{3,}|_{3,})\s*$|=+\s*$| {1,3}#{1,6}(?:[ \t]|$)| {0,3}~{3,})")
+LIST_LINE = 'a list line must be "- " after an even number of spaces'
+LIST_DEPTH = "a list may go only one level deeper at a time"
+OUTSIDE = "this Markdown is outside the subset the manual renders"
+# Inline Markdown that GitHub renders and render_docs.py prints as it is, looked for outside code spans and link targets:
+# - "_" emphasis: a run that may open (not after a letter, digit or "_", before a non-space) and a later one that may close;
+#   "_" inside a word, as in host_paths, is no emphasis;
+# - "~" strikethrough (GitHub's extension), one or two tildes around text;
+# - a backslash before ASCII punctuation, which GitHub drops (the escape), and one at the end of a line (a hard break);
+# - a character reference ("&amp;", "&#38;", "&#x26;"), which GitHub turns into its character;
+# - a reference link ("[text][label]", "[text][]") or its definition ("[label]: target"), and a link whose target has a space or a
+#   title ("[text](a b)", "[text](a "t")"), which the subset's LINK does not read.
+# - a bare web or e-mail address, which GitHub turns into a link (its autolink extension).
+# The rules read the text with each code span replaced by NEUTRAL, a character that is neither a word character nor white space, as
+# the span's backtick is to GitHub: "`x`_bar_" is emphasis there, which removing the span would hide.
+NEUTRAL = "\x01"
+UNDERSCORE_EMPHASIS = re.compile(r"(?<!\w)_+(?=[^\s_]).*?(?<=[^\s_])_+(?!\w)", re.S)
+STRIKETHROUGH = re.compile(r"(?<!~)(~~?)(?=[^\s~]).*?(?<=[^\s~])\1(?!~)", re.S)
+ESCAPE = re.compile(r"\\[!-/:-@\[-`{-~]")
+ENTITY = re.compile(r"&(?:(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));")
+# cmark-gfm's extended autolinks: http://, https:// and ftp:// addresses, www. ones and e-mail addresses (the left look-behinds
+# let each run of address characters be tried once, so a long word costs linear time).
+AUTOLINK = re.compile(r"(?i)(?<![\w/])(?:https?://|ftp://|www\.)\S|(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+REFERENCE_DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]:")
+# A list item's own text that GitHub reads as a block inside the item: a heading, a nested "- " list, a task box, a fence. The item's
+# content starts at its first non-space character when one to four spaces follow the marker, so up to three more spaces may lead
+# (four or more are an indented code block, which UNSUPPORTED reports).
+ITEM_UNSUPPORTED = re.compile(r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|- |\[[ xX]\](?: |$)|`{3,})")
+TABLE = "tables read badly in a screen reader; use a list"
+EMPHASIS_PROBLEM = 'GitHub reads "_" around text as emphasis; put the text in a code span'
+STRIKETHROUGH_PROBLEM = 'GitHub reads "~" around text as strikethrough; put the text in a code span'
+ESCAPE_PROBLEM = "GitHub drops a backslash before punctuation; put the text in a code span"
+ENTITY_PROBLEM = 'GitHub reads "&name;" as a character reference; put the text in a code span'
+AUTOLINK_PROBLEM = "GitHub turns a bare address into a link; write [text](address) or put it in a code span"
+ESCAPED_BACKTICK_PROBLEM = "GitHub reads a backslash before a backtick as an escape, so no code span starts there; remove it"
+INLINE_RULES = (
+    (UNDERSCORE_EMPHASIS, EMPHASIS_PROBLEM),
+    (STRIKETHROUGH, STRIKETHROUGH_PROBLEM),
+    (ESCAPE, ESCAPE_PROBLEM),
+)
+REFERENCE_LINK = 'reference links are outside the subset; write "[text](target)"'
+LINK_SYNTAX = "a link the subset cannot read (a space or a title in its target); write \"[text](target)\""
+HARD_BREAK = "a line ending in two spaces or a backslash is a hard break on GitHub; remove it"
+TAB = "a tab outside a code block counts as four spaces on GitHub; use spaces"
+
+
+def escaped_backtick(line: str) -> bool:
+    """Whether a backslash outside a code span escapes a backtick: GitHub then starts no code span there, while CODE_SPAN (and so
+    render_docs.py) still reads one. Read left to right as CommonMark reads it: a backslash escapes the character after it, and a
+    code span's content (a backslash in it included) is literal."""
+    at = 0
+    while at < len(line):
+        if line[at] == "\\":
+            if line.startswith("`", at + 1):
+                return True
+            at += 2
+            continue
+        if line[at] == "`":
+            span = CODE_SPAN.match(line, at)
+            if span:
+                at = span.end()
+                continue
+            while at < len(line) and line[at] == "`":
+                at += 1
+            continue
+        at += 1
+    return False
+
+
+def character_reference(match) -> bool:
+    """Whether an ENTITY match is one GitHub converts: any numeric one, and a named one HTML5 defines (only those)."""
+    return match.group(1) is not None or match.group(2) + ";" in html5
+
+
+def prose_of(text: str) -> str:
+    """The prose of a line whose code spans are NEUTRAL: link targets left out (only the text of a link is prose)."""
+    return LINK.sub(lambda link: link.group(1), text)
+
+
+def inline_problems(text: str, prose: str = None) -> list:
+    """The inline-subset problems of one line's text, its code spans already NEUTRAL; prose is prose_of(text) when the caller has
+    it already."""
+    problems = []
+    if prose is None:
+        prose = prose_of(text)
+    for pattern, problem in INLINE_RULES:
+        if pattern.search(prose):
+            problems.append(problem)
+    if any(character_reference(match) for match in ENTITY.finditer(prose)):
+        problems.append(ENTITY_PROBLEM)
+    # A link's own text is no autolink on GitHub, so links are left out whole here.
+    if AUTOLINK.search(LINK.sub(NEUTRAL, text)):
+        problems.append(AUTOLINK_PROBLEM)
+    if "][" in prose:
+        problems.append(REFERENCE_LINK)
+    elif "](" in prose:
+        problems.append(LINK_SYNTAX)
+    return problems
+
+
 EXAMPLE_EXTENSIONS = {"c": ".c", "cpp": ".cpp"}
 HEADERS = {"c": "plugin.h", "cpp": "plugin.hpp"}
 
@@ -77,6 +192,20 @@ class Page:
         self.problems = []
         seen = {}
         fence = None
+        # The depth of the list the previous line was in (render_docs.py reads every line up to a blank one as part of it), or None.
+        list_depth = None
+        # The paragraph being read: (line, its prose with code spans NEUTRAL) for each of its lines. GitHub reads emphasis and
+        # strikethrough across the lines of a paragraph, so those two rules see the paragraph whole as well.
+        paragraph = []
+
+        def end_paragraph():
+            if len(paragraph) > 1:
+                joined = "\n".join(prose for _, prose in paragraph)
+                for pattern, problem in ((UNDERSCORE_EMPHASIS, EMPHASIS_PROBLEM), (STRIKETHROUGH, STRIKETHROUGH_PROBLEM)):
+                    if pattern.search(joined) and not any(pattern.search(prose) for _, prose in paragraph):
+                        self.problems.append((paragraph[0][0], problem))
+            paragraph.clear()
+
         for number, line in enumerate(text.splitlines(), start=1):
             match = FENCE.match(line)
             if fence is not None:
@@ -87,14 +216,62 @@ class Page:
                     fence[3].append(line)
                 continue
             if match:
+                end_paragraph()
+                if list_depth is not None:
+                    self.problems.append((number, LIST_LINE))
+                    list_depth = None
                 language = match.group(2).strip()
                 if not language:
                     self.problems.append((number, "a fenced block must name its language"))
                 fence = (match.group(1), language, number, [])
                 continue
-            stripped = CODE_SPAN.sub("", line)
+            # One pass over the code spans: NEUTRAL in their place, and without them (no page holds NEUTRAL itself).
+            neutral = CODE_SPAN.sub(NEUTRAL, line)
+            stripped = neutral.replace(NEUTRAL, "")
+            prose = prose_of(neutral)
             self.prose.append((number, line, stripped))
             heading = HEADING.match(line)
+            if escaped_backtick(line):
+                self.problems.append((number, ESCAPED_BACKTICK_PROBLEM))
+            if not line.strip():
+                end_paragraph()
+                list_depth = None
+            else:
+                item = LIST_ITEM.match(line)
+                if heading or item or list_depth is not None:
+                    end_paragraph()
+                if list_depth is not None or (item and not heading):
+                    if not item or len(item.group(1)) % 2:
+                        self.problems.append((number, LIST_LINE))
+                    else:
+                        depth = len(item.group(1)) // 2
+                        if depth > (list_depth + 1 if list_depth is not None else 0):
+                            self.problems.append((number, LIST_DEPTH))
+                        list_depth = depth
+                        # The item's own text: a block GitHub would render inside the item (a heading, a quote, a nested list, a
+                        # rule, a task box) is outside the subset too.
+                        # (Item text starting with "<" has the HTML problem below already.)
+                        own = item.group(2)
+                        if ITEM_UNSUPPORTED.match(own) or (UNSUPPORTED.match(own) and not own.lstrip().startswith("<")):
+                            self.problems.append((number, OUTSIDE))
+                    if list_depth is None:
+                        list_depth = 0
+                elif not heading:
+                    paragraph.append((number, prose))
+                    # A table is a problem of its own (and render_docs.py refuses it through it); a line starting with "<" has the
+                    # HTML problem below. Every other block GitHub would start here is OUTSIDE.
+                    if line.lstrip().startswith("|"):
+                        self.problems.append((number, TABLE))
+                    elif UNSUPPORTED.match(line) and not line.lstrip().startswith("<"):
+                        self.problems.append((number, OUTSIDE))
+                if "\t" in stripped:
+                    self.problems.append((number, TAB))
+                # An odd run of backslashes ends the line with an escape-free backslash: a hard break; an even run is escaped ones.
+                trailing = len(line) - len(line.rstrip("\\"))
+                if not heading and (line.endswith("  ") or trailing % 2):
+                    self.problems.append((number, HARD_BREAK))
+                if not heading and REFERENCE_DEFINITION.match(line):
+                    self.problems.append((number, REFERENCE_LINK))
             if heading:
                 raw = heading.group(2) or ""
                 outside = CODE_SPAN.sub("", raw)
@@ -114,12 +291,15 @@ class Page:
             elif "<" in stripped:
                 self.problems.append((number, 'GitHub reads "<" outside a code span as HTML; put the text in a code span'))
             # A link's text is prose too (only its target is left out): a "*" there would be emphasis on GitHub.
-            elif "*" in LINK.sub(lambda link: link.group(1), stripped):
+            elif "*" in prose:
                 self.problems.append((number, 'GitHub reads "*" outside a code span as emphasis; put the text in a code span'))
+            for problem in inline_problems(CODE_SPAN.sub(NEUTRAL, heading.group(2) or "")) if heading else inline_problems(neutral, prose):
+                self.problems.append((number, problem))
             for link in LINK.finditer(stripped):
                 if link.group(0).startswith("!"):
                     continue
                 self.links.append((link.group(2), number))
+        end_paragraph()
         if fence is not None:
             self.problems.append((fence[2], "the fenced block is not closed"))
 
@@ -162,8 +342,6 @@ def shape_problems(pages: dict) -> list:
         for number, problem in page.problems:
             problems.append((page.name, number, problem))
         for number, line, stripped in page.prose:
-            if line.lstrip().startswith("|"):
-                problems.append((page.name, number, "tables read badly in a screen reader; use a list"))
             if "![" in stripped:
                 problems.append((page.name, number, "images are not allowed; describe it in text"))
         headings = page.headings

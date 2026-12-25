@@ -153,6 +153,29 @@ INFO(result.error_or(""));
 REQUIRE(result.has_value());
 return std::move(*result);
 }
+// A game's link map, asked for as one more argument among the inputs (link_release passes each on as it is) and written into the build
+// tree, whose path cmake -P can be given.
+fs::path map_of(std::string_view game){return from_utf8(ZODIAC_TEST_MAP_DIR)/(std::string(game)+".map");}
+std::vector<fs::path> with_map(std::string_view game)
+{
+std::error_code ec;
+fs::remove(map_of(game),ec);
+return {from_utf8("-Map="+to_utf8(map_of(game)))};
+}
+// A game is a whole-program link of its own, not bench_types': its .text must start with every function of the kit's order file too, none
+// missing (inlined away or renamed), or the ones after it are elsewhere. Only a release tree's archives are what a kit's games link; a debug
+// tree's hold native -O0 objects.
+void check_function_order([[maybe_unused]] std::string_view game)
+{
+#if ZODIAC_TEST_RELEASE_ORDER && ZODIAC_TEST_RELEASE_TREE
+REQUIRE(fs::is_regular_file(map_of(game)));
+const std::vector<std::string> argv{ZODIAC_TEST_CMAKE,"-DMAP="+to_utf8(map_of(game)),"-DORDER="+to_utf8(build_kit().release_lib/"order.txt"),"-P",ZODIAC_TEST_ORDER_CHECK};
+const auto checked=zodiac::platform::run_process(argv);
+INFO((checked.has_value()?checked->output:checked.error()));
+REQUIRE(checked.has_value());
+CHECK(checked->exit_code==0);
+#endif
+}
 }
 
 TEST_CASE("the kit's release folder holds the captured link line and the toolchain identity")
@@ -183,9 +206,17 @@ CHECK(std::ranges::count(lines,"--icf=safe")==1);
 CHECK(std::ranges::count(lines,"--gc-sections")==1);
 CHECK(std::ranges::count(lines,"-plugin-opt=O3")==1);
 CHECK(std::ranges::count(lines,"-plugin-opt=thinlto")==0);
-// Relocatable: no absolute path of the toolchain the kit was built with survives.
+// The function order, from the kit's own copy of the file; none in a tree with an empty ZODIAC_RELEASE_ORDER.
+#if ZODIAC_TEST_RELEASE_ORDER
+CHECK(std::ranges::count(lines,"-Xlink=-order:@{release_lib}/order.txt")==1);
+CHECK(fs::is_regular_file(kit.release_lib/"order.txt"));
+#else
+CHECK(std::ranges::none_of(lines,[](const std::string& line){return line.find("-order:")!=std::string::npos;}));
+#endif
+// Relocatable: no absolute path of the machine the kit was built on survives. A colon alone is not one (-order:, -ignore:).
 for(const std::string& line:lines){
-CHECK(line.find(':')==std::string::npos);
+CHECK(line.find(":/")==std::string::npos);
+CHECK(line.find(":\\")==std::string::npos);
 CHECK(!line.starts_with("-L"));
 }
 }
@@ -194,10 +225,11 @@ TEST_CASE("link_release links a release executable that runs its payload")
 {
 const TempDir folder;
 const std::string payload=payload_of(from_utf8(ZODIAC_TEST_SCRIPT_DIR)/"int_main");
-const Linked linked=link_game(folder.dir(),payload,{});
+const Linked linked=link_game(folder.dir(),payload,{},with_map("plain_game"));
 INFO(join(linked.lines));
 REQUIRE(linked.result.has_value());
 CHECK(linked.lines.empty());
+check_function_order("plain_game");
 // The response file is removed after the link.
 CHECK(!fs::exists(folder.dir()/"game.exe.rsp"));
 // -mwindows: a GUI-subsystem executable, so its entry point is the release stub's wWinMain (pulled from the stub archive by the CRT's reference).
@@ -223,9 +255,10 @@ write_file(source.dir()/"zodiac.toml","[game]\nmain = \"main.zs\"\n[modules]\nst
 write_file(source.dir()/"main.zs","int main(){example_print(\"merhaba kanka \xC5\x9F\");return example_add(20,3);}\n");
 const std::string payload=payload_of(source.dir());
 const TempDir folder;
-const Linked linked=link_game(folder.dir(),payload,{"example"});
+const Linked linked=link_game(folder.dir(),payload,{"example"},with_map("module_game"));
 INFO(join(linked.lines));
 REQUIRE(linked.result.has_value());
+check_function_order("module_game");
 // No shared library next to the executable: example is linked in, its record forced with -u zodiac_static_module_example.
 const zodiac::platform::ProcessResult ran=run_exe(folder.dir()/"game.exe");
 CHECK(ran.output=="merhaba kanka \xC5\x9F\n");

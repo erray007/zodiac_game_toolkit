@@ -693,7 +693,6 @@ CHECK(holds(fixture,"write_file(\"e.txt\", \"\"); return copy_file(\"e.txt\", \"
 auto direct=zodiac::platform::copy_file(old,fixture.root()/"direct.bin");
 CHECK_FALSE(direct.error);
 CHECK_FALSE(direct.same);
-CHECK_FALSE(direct.metadata);
 CHECK(contents(fixture.root()/"direct.bin")==bytes);
 // Over a longer file: emptied first, after the identities were compared.
 put(fixture.root()/"longer.bin",bytes+bytes);
@@ -1005,35 +1004,48 @@ return GetFileAttributesW(stream.c_str())!=INVALID_FILE_ATTRIBUTES;
 }
 }
 
-TEST_CASE("Windows copies drop the mark of the web, keep other streams, and get past a hidden target")
+TEST_CASE("Windows copies drop the mark of the web, keep other streams, and write a hidden target")
 {
 ScriptFixture fixture;
 const fs::path root=fixture.root();
 put(root/"web.bin","downloaded");
 put_stream(root/"web.bin",L":Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n");
 put_stream(root/"web.bin",L":extra","kept");
+put_stream(root/"web.bin",L":second","also kept");
 CHECK(holds(fixture,"return copy_file(\"web.bin\", \"copy.bin\")&&read_file(\"copy.bin\")==\"downloaded\";"));
 CHECK_FALSE(has_stream(root/"copy.bin",L":Zone.Identifier"));
-CHECK(has_stream(root/"copy.bin",L":extra"));
+CHECK(contents(root/"copy.bin:extra")=="kept");
+CHECK(contents(root/"copy.bin:second")=="also kept");
 CHECK(has_stream(root/"web.bin",L":Zone.Identifier"));
-// CopyFileExW refuses a hidden target; the copy then goes through the sources, as on every other path.
+// The copy's time is its own, not the source's.
+const auto old_time=fs::file_time_type::clock::now()-std::chrono::hours(48);
+fs::last_write_time(root/"web.bin",old_time);
+CHECK(holds(fixture,"return copy_file(\"web.bin\", \"fresh.bin\");"));
+CHECK(fs::last_write_time(root/"fresh.bin")>old_time+std::chrono::hours(24));
+// A hidden or system target is emptied and written in place by the platform copy, as by a write.
 put(root/"hidden.bin","an older and longer text");
 REQUIRE(SetFileAttributesW((root/"hidden.bin").c_str(),FILE_ATTRIBUTE_HIDDEN));
-const auto refused=zodiac::platform::copy_file(root/"web.bin",root/"hidden.bin");
-CHECK(zodiac::platform::error_kind(refused.error)==zodiac::platform::ErrorKind::access_denied);
-CHECK_FALSE(refused.from_failed);
+const auto direct=zodiac::platform::copy_file(root/"web.bin",root/"hidden.bin");
+CHECK_FALSE(direct.error);
+CHECK_FALSE(direct.same);
+CHECK(contents(root/"hidden.bin")=="downloaded");
+CHECK((GetFileAttributesW((root/"hidden.bin").c_str())&FILE_ATTRIBUTE_HIDDEN)!=0);
+// A replacing create refuses a hidden file unless asked for the attribute, so it is cleared before the file is written again.
+REQUIRE(SetFileAttributesW((root/"hidden.bin").c_str(),FILE_ATTRIBUTE_NORMAL));
+put(root/"hidden.bin","an older and longer text");
+REQUIRE(SetFileAttributesW((root/"hidden.bin").c_str(),FILE_ATTRIBUTE_HIDDEN));
 CHECK(text_of(fixture,"bool copied=copy_file(\"web.bin\", \"hidden.bin\"); return copied+\",[\"+last_file_error()+\"],\"+read_file(\"hidden.bin\");")=="true,[],downloaded");
 REQUIRE(SetFileAttributesW((root/"hidden.bin").c_str(),FILE_ATTRIBUTE_SYSTEM));
 CHECK(holds(fixture,"return write_file(\"web2.bin\", \"second\")&&copy_file(\"web2.bin\", \"hidden.bin\")&&read_file(\"hidden.bin\")==\"second\";"));
 SetFileAttributesW((root/"hidden.bin").c_str(),FILE_ATTRIBUTE_NORMAL);
-// A read-only source: CopyFileExW copies the attribute to the temporary file, which is cleared before the rename.
+// A read-only source: the copy takes none of its attributes, so it is writable.
 put(root/"locked.bin","read only");
 REQUIRE(SetFileAttributesW((root/"locked.bin").c_str(),FILE_ATTRIBUTE_READONLY));
 CHECK(holds(fixture,"return copy_file(\"locked.bin\", \"unlocked.bin\")&&read_file(\"unlocked.bin\")==\"read only\"&&write_file(\"unlocked.bin\", \"writable\");"));
 CHECK((GetFileAttributesW((root/"unlocked.bin").c_str())&FILE_ATTRIBUTE_READONLY)==0);
 CHECK(temp_files(root).empty());
 // A read-only target cannot be replaced (as it cannot be written in place): the copy fails, the target and source stay, and the
-// read-only temporary file is still removed.
+// temporary file is removed.
 CHECK(text_of(fixture,"bool copied=copy_file(\"web.bin\", \"locked.bin\"); return copied+\",\"+last_file_error()+\",\"+read_file(\"locked.bin\");")=="false,cannot write \"locked.bin\": access denied,read only");
 CHECK(text_of(fixture,"bool copied=copy_file(\"locked.bin\", \"locked2.bin\"); bool again=copy_file(\"web.bin\", \"locked2.bin\"); return copied+\",\"+again;")=="true,true");
 CHECK(temp_files(root).empty());
@@ -1041,7 +1053,7 @@ CHECK(zodiac::platform::discard_file(root/"locked.bin").value()==0);
 CHECK_FALSE(fs::exists(root/"locked.bin"));
 }
 
-TEST_CASE("Windows: a read-only temporary file is removed on failure, synced, and a failed reset is only a warning")
+TEST_CASE("Windows: a copy of a read-only source is writable, synced or not, and a read-only target refuses it without a warning")
 {
 ScriptFixture fixture;
 std::vector<std::string> logged;
@@ -1049,41 +1061,240 @@ fixture.vfs.set_dev_mode(true);
 fixture.vfs.set_log([&logged](zodiac_log_level,std::string_view line){logged.emplace_back(line);});
 const fs::path root=fixture.root();
 put(root/"ro_src.bin","read-only source");
-REQUIRE(SetFileAttributesW((root/"ro_src.bin").c_str(),FILE_ATTRIBUTE_READONLY));
+REQUIRE(SetFileAttributesW((root/"ro_src.bin").c_str(),FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_HIDDEN));
 put(root/"ro_target.bin","kept");
 REQUIRE(SetFileAttributesW((root/"ro_target.bin").c_str(),FILE_ATTRIBUTE_READONLY));
-// The reset fails, so the temporary file keeps the source's read-only attribute; the rename over the read-only target fails, and
-// the read-only temporary file must still go.
-{
-// Each guard disarms the failure when its block ends, even after a failed REQUIRE.
-const zodiac::platform::testing::FailNextCopyReset failure;
+// The rename over the read-only target fails, and the temporary file still goes.
 CHECK(text_of(fixture,"bool copied=copy_file(\"ro_src.bin\", \"ro_target.bin\"); return copied+\",\"+last_file_error();")=="false,cannot write \"ro_target.bin\": access denied");
-}
 CHECK(contents(root/"ro_target.bin")=="kept");
 CHECK(temp_files(root).empty());
-// With sync, a read-only attribute the reset left does not refuse the flush.
-{
-const zodiac::platform::testing::FailNextCopyReset failure;
+// The platform copy itself refuses a read-only target as a write would, and changes nothing.
+const auto refused=zodiac::platform::copy_file(root/"ro_src.bin",root/"ro_target.bin");
+CHECK(zodiac::platform::error_kind(refused.error)==zodiac::platform::ErrorKind::access_denied);
+CHECK_FALSE(refused.from_failed);
+CHECK(contents(root/"ro_target.bin")=="kept");
+// With and without sync the copy takes none of the source's attributes, and nothing is logged.
 CHECK(holds(fixture,"return copy_file(\"ro_src.bin\", \"synced.bin\", true)&&read_file(\"synced.bin\")==\"read-only source\";"));
-}
-CHECK(temp_files(root).empty());
-// Without sync, the copy is right and succeeds; the failed reset is a dev-mode warning.
-logged.clear();
-{
-const zodiac::platform::testing::FailNextCopyReset failure;
-CHECK(holds(fixture,"return copy_file(\"ro_src.bin\", \"plain.bin\")&&read_file(\"plain.bin\")==\"read-only source\";"));
-}
-REQUIRE(logged.size()==1);
-CHECK(logged[0].starts_with("warning: \"plain.bin\" was copied, but the time and attributes it took from its source could not be reset: "));
-CHECK(temp_files(root).empty());
-// A guard whose block ends before any copy leaves nothing armed: the next copy resets as usual, with no warning.
-logged.clear();
-{
-const zodiac::platform::testing::FailNextCopyReset failure;
-}
-CHECK(holds(fixture,"return copy_file(\"ro_src.bin\", \"cleared.bin\")&&read_file(\"cleared.bin\")==\"read-only source\";"));
+CHECK(holds(fixture,"return copy_file(\"ro_src.bin\", \"plain.bin\")&&read_file(\"plain.bin\")==\"read-only source\"&&write_file(\"plain.bin\", \"writable\");"));
+for(const char* name:{"synced.bin","plain.bin"})CHECK((GetFileAttributesW((root/name).c_str())&(FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM))==0);
 CHECK(logged.empty());
-CHECK((GetFileAttributesW((root/"cleared.bin").c_str())&FILE_ATTRIBUTE_READONLY)==0);
-for(const char* name:{"ro_src.bin","ro_target.bin","plain.bin","synced.bin","cleared.bin"})zodiac::platform::discard_file(root/name);
+CHECK(temp_files(root).empty());
+for(const char* name:{"ro_src.bin","ro_target.bin","plain.bin","synced.bin"})zodiac::platform::discard_file(root/name);
 }
+
+namespace {
+// The byte-exact results of the platform copy in root, made new and over existing targets: files of no bytes, one page, one and a
+// half pieces, three pieces and five pieces with a ragged tail, and one with a named stream; every byte at its place.
+void check_copies(const fs::path& root,std::string_view tag)
+{
+CAPTURE(tag);
+for(const std::size_t size:{std::size_t{0},std::size_t{4096},std::size_t{3}<<19,std::size_t{3}<<20,(std::size_t{5}<<20)+12345}){
+CAPTURE(size);
+const std::string bytes=pattern(size);
+const fs::path source=root/(std::string(tag)+" source "+std::to_string(size)+".bin");
+const fs::path made=root/(std::string(tag)+" made "+std::to_string(size)+".bin");
+const fs::path over=root/(std::string(tag)+" over "+std::to_string(size)+".bin");
+put(source,bytes);
+const auto fresh=zodiac::platform::copy_file(source,made,{true,nullptr,size%2==0});
+REQUIRE(fresh.error.value()==0);
+CHECK(contents(made)==bytes);
+// Over a longer existing file, and over a shorter one: the target ends at the source's size.
+put(over,pattern(size+70000));
+REQUIRE(zodiac::platform::copy_file(source,over).error.value()==0);
+CHECK(contents(over)==bytes);
+put(over,"short");
+REQUIRE(zodiac::platform::copy_file(source,over).error.value()==0);
+CHECK(contents(over)==bytes);
+}
+const fs::path streamed=root/(std::string(tag)+" streamed.bin");
+put(streamed,pattern(3u<<20));
+put_stream(streamed,L":extra",pattern(200000));
+const fs::path copy=root/(std::string(tag)+" streamed copy.bin");
+REQUIRE(zodiac::platform::copy_file(streamed,copy,{true,nullptr,false}).error.value()==0);
+CHECK(contents(copy)==pattern(3u<<20));
+fs::path extra=copy;
+extra+=":extra";
+CHECK(contents(extra)==pattern(200000));
+}
+}
+
+TEST_CASE("Windows: the platform copy moves every byte from handle to handle, empties an existing target, never writes a file over itself")
+{
+// The copy reads the handle it compared and writes the handle it opened, and opens nothing again by path, so a file swapped in at
+// either name after the check is never touched. That window lies inside one call, out of a test's reach; these are the byte-exact
+// results of the handle-to-handle copy that closes it.
+ScriptFixture fixture;
+const fs::path root=fixture.root();
+check_copies(root,"plain");
+const std::string mixed=pattern((5u<<20)+12345);
+put(root/"mixed.bin",mixed);
+put(root/"empty.bin","");
+put(root/"copy1.bin","kept");
+// One file under two names is never truncated: the same path, a hard link and a symbolic link to it.
+const auto same=zodiac::platform::copy_file(root/"mixed.bin",root/"mixed.bin");
+CHECK(same.same);
+fs::create_hard_link(root/"mixed.bin",root/"alias.bin");
+const auto hard=zodiac::platform::copy_file(root/"mixed.bin",root/"alias.bin");
+CHECK(hard.same);
+CHECK_FALSE(hard.error);
+const auto back=zodiac::platform::copy_file(root/"alias.bin",root/"mixed.bin");
+CHECK(back.same);
+if(CreateSymbolicLinkW((root/"pointer.bin").c_str(),L"mixed.bin",0x2)){
+const auto linked=zodiac::platform::copy_file(root/"mixed.bin",root/"pointer.bin");
+CHECK(linked.same);
+const auto from_link=zodiac::platform::copy_file(root/"pointer.bin",root/"mixed.bin");
+CHECK(from_link.same);
+}
+else{
+const bool on_ci=std::getenv("CI")!=nullptr||std::getenv("GITHUB_ACTIONS")!=nullptr;
+REQUIRE_MESSAGE(!on_ci,"the CI runner could not make a symbolic link");
+MESSAGE("this system cannot make a symbolic link; the link case was skipped");
+}
+CHECK(contents(root/"mixed.bin")==mixed);
+// create_new never writes through an existing name.
+const auto taken=zodiac::platform::copy_file(root/"mixed.bin",root/"copy1.bin",{true,nullptr,false});
+CHECK(zodiac::platform::error_kind(taken.error)==zodiac::platform::ErrorKind::exists);
+CHECK(contents(root/"copy1.bin")=="kept");
+// A missing source is from's failure.
+const auto missing=zodiac::platform::copy_file(root/"nothing.bin",root/"copy4.bin",{true,nullptr,false});
+CHECK(zodiac::platform::error_kind(missing.error)==zodiac::platform::ErrorKind::not_found);
+CHECK(missing.from_failed);
+}
+
+TEST_CASE("Windows: a copy over an existing file leaves none of its old streams, its mark of the web included")
+{
+ScriptFixture fixture;
+const fs::path root=fixture.root();
+put(root/"new.bin","new bytes");
+put_stream(root/"new.bin",L":kept","from the source");
+put(root/"old.bin","old bytes, longer");
+put_stream(root/"old.bin",L":Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n");
+put_stream(root/"old.bin",L":stale","from the old target");
+put_stream(root/"old.bin",L":kept","old value");
+REQUIRE(zodiac::platform::copy_file(root/"new.bin",root/"old.bin").error.value()==0);
+CHECK(contents(root/"old.bin")=="new bytes");
+CHECK_FALSE(has_stream(root/"old.bin",L":Zone.Identifier"));
+CHECK_FALSE(has_stream(root/"old.bin",L":stale"));
+CHECK(contents(root/"old.bin:kept")=="from the source");
+}
+
+TEST_CASE("Windows: an encrypted source is copied only into an encrypted target")
+{
+ScriptFixture fixture;
+const fs::path root=fixture.root();
+put(root/"secret.bin","saved game");
+if(!EncryptFileW((root/"secret.bin").c_str())){
+// On CI the runner has EFS, so a failure there is a failure, never a silent skip.
+const bool on_ci=std::getenv("CI")!=nullptr||std::getenv("GITHUB_ACTIONS")!=nullptr;
+REQUIRE_MESSAGE(!on_ci,"the CI runner could not encrypt a file (EFS)");
+MESSAGE("this system cannot encrypt a file (EFS); the encrypted copy checks were skipped");
+return;
+}
+REQUIRE((GetFileAttributesW((root/"secret.bin").c_str())&FILE_ATTRIBUTE_ENCRYPTED)!=0);
+REQUIRE(zodiac::platform::copy_file(root/"secret.bin",root/"copy.bin",{true,nullptr,false}).error.value()==0);
+CHECK(contents(root/"copy.bin")=="saved game");
+CHECK((GetFileAttributesW((root/"copy.bin").c_str())&FILE_ATTRIBUTE_ENCRYPTED)!=0);
+// Over an existing plain file too.
+put(root/"plain.bin","plain and longer");
+REQUIRE(zodiac::platform::copy_file(root/"secret.bin",root/"plain.bin").error.value()==0);
+CHECK(contents(root/"plain.bin")=="saved game");
+CHECK((GetFileAttributesW((root/"plain.bin").c_str())&FILE_ATTRIBUTE_ENCRYPTED)!=0);
+for(const char* name:{"secret.bin","copy.bin","plain.bin"})DecryptFileW((root/name).c_str(),0);
+std::printf("encrypted copy checks ran\n");
+}
+
+#if defined(ZODIAC_TEST_HOOKS)
+// The copy's other paths through the copy faults (platform::testing): the buffered copy when NtCopyFileChunk is missing (Windows 10,
+// Windows 11 before 24H2) or stops part way, a source that shrank during the copy, and a target that cannot hold named streams.
+TEST_CASE("Windows: the platform copy without NtCopyFileChunk, from wherever the kernel stops, and into a target without streams")
+{
+using zodiac::platform::testing::CopyFaults;
+using zodiac::platform::testing::CopyFaultScope;
+ScriptFixture fixture;
+const fs::path root=fixture.root();
+{
+const CopyFaultScope fault(CopyFaults{0,0,false,false});
+check_copies(root,"buffered");
+}
+for(const std::uint64_t stop:{std::uint64_t{1}<<20,(std::uint64_t{5}<<19)+100}){
+const CopyFaultScope fault(CopyFaults{stop,0,false,false});
+check_copies(root,"stopped "+std::to_string(stop));
+}
+// The source is taken as larger than it is: the copy ends where its bytes end, and the target is cut to that.
+for(const std::uint64_t limit:{std::uint64_t{0},UINT64_MAX}){
+const CopyFaultScope fault(CopyFaults{limit,5000,false,false});
+for(const std::size_t size:{std::size_t{4096},(std::size_t{5}<<20)+12345}){
+const std::string bytes=pattern(size);
+const fs::path source=root/("shrunk "+std::to_string(size)+".bin");
+const fs::path copy=root/("shrunk copy "+std::to_string(limit)+" "+std::to_string(size)+".bin");
+put(source,bytes);
+REQUIRE(zodiac::platform::copy_file(source,copy,{true,nullptr,false}).error.value()==0);
+CHECK(fs::file_size(copy)==size);
+CHECK(contents(copy)==bytes);
+}
+}
+// A target without named streams gets the bytes alone, whether its volume says so or it refuses each stream.
+put(root/"tagged.bin","tagged bytes");
+put_stream(root/"tagged.bin",L":extra","an extra stream");
+for(const bool refuse:{false,true}){
+const CopyFaultScope fault(CopyFaults{UINT64_MAX,0,!refuse,refuse});
+const fs::path copy=root/(refuse?"refused.bin":"streamless.bin");
+const auto copied=zodiac::platform::copy_file(root/"tagged.bin",copy,{true,nullptr,false});
+CHECK_FALSE(copied.error);
+CHECK(contents(copy)=="tagged bytes");
+CHECK_FALSE(has_stream(copy,L":extra"));
+}
+// An existing target with its own stream of a refused name loses it, never keeping that stream's old bytes.
+put(root/"stale.bin","stale bytes, longer");
+put_stream(root/"stale.bin",L":extra","the old extra stream");
+{
+const CopyFaultScope fault(CopyFaults{.target_refuses_streams=true});
+CHECK_FALSE(zodiac::platform::copy_file(root/"tagged.bin",root/"stale.bin").error);
+}
+CHECK(contents(root/"stale.bin")=="tagged bytes");
+CHECK_FALSE(has_stream(root/"stale.bin",L":extra"));
+// The two-thread copy without memory for its buffers, or without a thread pool: every byte still goes, on this thread.
+{
+const CopyFaultScope fault(CopyFaults{.kernel_limit=0,.no_piece_buffers=true});
+check_copies(root,"no piece buffers");
+}
+{
+const CopyFaultScope fault(CopyFaults{.kernel_limit=0,.no_thread_pool=true});
+check_copies(root,"no thread pool");
+}
+// And with no buffer at all: the copy fails, and fails cleanly: the target keeps its bytes and no temporary file is left.
+put(root/"big.bin",pattern(3u<<20));
+put(root/"kept.bin","kept");
+{
+const CopyFaultScope fault(CopyFaults{.kernel_limit=0,.no_piece_buffers=true,.no_copy_buffer=true});
+CHECK_THROWS_AS(zodiac::platform::copy_file(root/"big.bin",root/"thrown.bin",{true,nullptr,false}),std::bad_alloc);
+CHECK(text_of(fixture,"return copy_file(\"big.bin\", \"kept.bin\")?\"copied\":\"refused\";")=="refused");
+}
+CHECK(contents(root/"kept.bin")=="kept");
+CHECK(temp_files(root).empty());
+// An encrypted source into a new target the file system made plain: the copy is refused, and the file it made is gone, whether
+// it was to be made (create_new) or made by opening (OPEN_ALWAYS).
+put(root/"secret.bin","saved game");
+if(EncryptFileW((root/"secret.bin").c_str())){
+for(const bool create_new:{false,true}){
+const fs::path copy=root/(create_new?"plain new.bin":"plain opened.bin");
+{
+const CopyFaultScope fault(CopyFaults{.new_target_plain=true});
+bool made=false;
+CHECK(zodiac::platform::copy_file(root/"secret.bin",copy,{create_new,nullptr,false,&made}).error==std::errc::permission_denied);
+// The copy removed its own file, so none is left for the caller to remove.
+CHECK_FALSE(made);
+}
+CHECK_FALSE(fs::exists(copy));
+}
+DecryptFileW((root/"secret.bin").c_str(),0);
+}
+else{
+const bool on_ci=std::getenv("CI")!=nullptr||std::getenv("GITHUB_ACTIONS")!=nullptr;
+REQUIRE_MESSAGE(!on_ci,"the CI runner could not encrypt a file (EFS)");
+MESSAGE("this system cannot encrypt a file (EFS); the plain new target check was skipped");
+}
+std::printf("copy fault paths checked\n");
+}
+#endif
 #endif

@@ -3,6 +3,9 @@
 #include <core/pack/pack_storage.hpp>
 #include <core/path_utf8.hpp>
 #include <core/text.hpp>
+#if defined(ZODIAC_TEST_HOOKS)
+#include <core/test_hook.hpp>
+#endif
 #include <core/vfs/folder_source.hpp>
 #include <core/vfs/path.hpp>
 #include <monocypher.h>
@@ -85,18 +88,22 @@ const std::int64_t got=file.read_at(offset,{to,size});
 if(got<0)return got;
 return static_cast<std::uint64_t>(got)==size?0:1;
 }
-// The master key key stands for under header: kWrongKeyText for a key of the other kind or a derivation that fails.
-std::expected<crypto::Key,PackError> master_key(const KeySource& key,const Header& header)
+// Every key below goes into storage its caller owns and wipes (an out parameter), never into a returned std::expected: a key
+// returned that way is copied out of a local or through a temporary that no one wipes.
+// The master key key stands for under header, into master: kWrongKeyText for a key of the other kind or a derivation that fails.
+std::expected<void,PackError> master_key(const KeySource& key,const Header& header,crypto::Key& master)
 {
 if(header.kdf==Kdf::raw_key){
 const crypto::Key* raw=std::get_if<crypto::Key>(&key);
 if(!raw)return std::unexpected(wrong_key());
-return *raw;
+master=*raw;
+return {};
 }
 const std::string* password=std::get_if<std::string>(&key);
 if(!password)return std::unexpected(wrong_key());
 try{
-return crypto::derive_password_key(*password,header.salt,header.kdf_kib,header.kdf_passes);
+crypto::derive_password_key(*password,header.salt,header.kdf_kib,header.kdf_passes,master);
+return {};
 }
 // The header's settings passed decode_header's limits; anything derive_password_key still refuses, or memory it cannot have,
 // is a pack this machine cannot open, reported like damage.
@@ -107,13 +114,17 @@ catch(const std::bad_alloc&){
 return std::unexpected(wrong_key());
 }
 }
-std::expected<crypto::Key,PackError> file_key_of(const KeySource& key,const Header& header)
+// The file key key stands for under header, into file_key (its master key wiped here).
+std::expected<void,PackError> file_key_of(const KeySource& key,const Header& header,crypto::Key& file_key)
 {
-auto master=master_key(key,header);
-if(!master)return std::unexpected(master.error());
-const crypto::Key file_key=crypto::derive_file_key(*master,header.salt);
-crypto::wipe(master->data(),master->size());
-return file_key;
+crypto::Key master{};
+if(auto got=master_key(key,header,master);!got){
+crypto::wipe(master.data(),master.size());
+return std::unexpected(std::move(got.error()));
+}
+crypto::derive_file_key(master,header.salt,file_key);
+crypto::wipe(master.data(),master.size());
+return {};
 }
 void wipe_key_source(KeySource& key) noexcept
 {
@@ -186,6 +197,13 @@ return *instance;
 std::mutex seal_mutex;
 std::vector<testing::SealRecord>* seal_log=nullptr;
 std::atomic<std::uint64_t> writes_before_failure{std::numeric_limits<std::uint64_t>::max()};
+// testing::set_pack_hook's hooks, one per point, each with its context, taken together by the next call that gets there.
+std::array<zodiac::testing::HookCell,2> pack_hooks;
+std::atomic<std::uint64_t> open_closing_count{0};
+void run_pack_hook(testing::PackHookPoint point) noexcept
+{
+pack_hooks[static_cast<std::size_t>(point)].run();
+}
 #endif
 // Writes one batch of chunks (with ZODIAC_TEST_HOOKS, the write pack_fail_chunk_write chose fails).
 std::expected<void,std::error_code> write_chunks(platform::File& file,std::uint64_t at,std::span<const std::byte> bytes) noexcept
@@ -340,7 +358,18 @@ KeySource& key;
 } wipe{key};
 std::error_code error;
 const std::filesystem::path canonical=std::filesystem::weakly_canonical(host,error);
-if(error)return std::unexpected(system_failure(FileAction::read,error));
+if(error){
+// std::filesystem reports a name in a folder that is being deleted (Windows: delete pending) as access denied, as Win32 does.
+// Only that case becomes not found, as it will be once the folder is gone: an access denied whose folder the platform layer
+// finds nothing at (it maps a delete-pending folder to not found, and tells it apart from a real refusal). Every other error,
+// and an access denied in a folder that is there, keeps its own text.
+if(platform::error_kind(error)==platform::ErrorKind::access_denied){
+// A host with no folder part lies in the current folder.
+const auto folder=platform::stat_path(host.has_parent_path()?host.parent_path():std::filesystem::path("."));
+if(!folder&&platform::error_kind(folder.error())==platform::ErrorKind::not_found)error=folder.error();
+}
+return std::unexpected(system_failure(FileAction::read,error));
+}
 RegistryKey slot_key{canonical.native(),window?window->offset:0,window?window->size:0,window.has_value()};
 Registry& shared=registry();
 std::unique_lock lock(shared.mutex);
@@ -353,11 +382,31 @@ std::shared_ptr<PackStorage> existing=found->second.storage.lock();
 // under the registry's, which close never holds both of (it leaves the registry after releasing its own locks).
 if(existing&&existing->is_open()){
 lock.unlock();
-// header_ and file_key_ never change once a storage is loaded, so they are read without its locks.
-auto file_key=file_key_of(key,existing->header_);
-if(!file_key)return std::unexpected(file_key.error());
-const bool same=crypto_verify32(file_key->data(),existing->file_key_.data())==0;
-crypto::wipe(file_key->data(),file_key->size());
+// header_ never changes once a storage is loaded, so it is read without its locks; file_key_ is wiped by close, so it is
+// compared under the storage's shared lock while it is still open.
+// Wiped on every way out, a throw of the lock included.
+bool closing=false;
+bool same=false;
+{
+crypto::Key file_key{};
+const crypto::KeyWipe wipe{file_key};
+if(auto derived=file_key_of(key,existing->header_,file_key);!derived)return std::unexpected(std::move(derived.error()));
+#if defined(ZODIAC_TEST_HOOKS)
+run_pack_hook(testing::PackHookPoint::open_compare);
+#endif
+const std::shared_lock held(existing->mutex_);
+closing=existing->closed_;
+if(!closing)same=crypto_verify32(file_key.data(),existing->file_key_.data())==0;
+}
+if(closing){
+// Closed meanwhile: waited for like any storage closing, after its slot changes.
+#if defined(ZODIAC_TEST_HOOKS)
+open_closing_count.fetch_add(1,std::memory_order_relaxed);
+#endif
+existing.reset();
+lock.lock();
+continue;
+}
 if(!same)return std::unexpected(wrong_key());
 // A writer that must hold the pack from the start takes the lock a storage opened for reading first has not taken yet.
 if(lock_mode==PackLock::at_open&&!existing->read_only())if(auto claimed=existing->claim();!claimed)return std::unexpected(std::move(claimed.error()));
@@ -425,6 +474,11 @@ delete released;
 
 PackStorage::~PackStorage()
 {
+wipe_keys();
+}
+
+void PackStorage::wipe_keys() noexcept
+{
 crypto::wipe(file_key_.data(),file_key_.size());
 crypto::wipe(index_key_.data(),index_key_.size());
 }
@@ -432,8 +486,8 @@ crypto::wipe(index_key_.data(),index_key_.size());
 void PackStorage::take_keys(crypto::Key& file_key) noexcept
 {
 file_key_=file_key;
-index_key_=crypto::derive_index_key(file_key_);
 crypto::wipe(file_key.data(),file_key.size());
+crypto::derive_index_key(file_key_,index_key_);
 #if defined(ZODIAC_TEST_HOOKS)
 key_tag_=crypto::hash(std::as_bytes(std::span(file_key_)));
 index_tag_=crypto::hash(std::as_bytes(std::span(index_key_)));
@@ -717,9 +771,10 @@ catch(const std::runtime_error&){
 return std::unexpected(PackError{FileAction::write,Failure{FileError::io,{}}});
 }
 header_bytes_=encode_header(header_);
-auto file_key=file_key_of(key,header_);
-if(!file_key)return std::unexpected(file_key.error());
-take_keys(*file_key);
+// take_keys wipes file_key; a failed derivation leaves nothing in it.
+crypto::Key file_key{};
+if(auto derived=file_key_of(key,header_,file_key);!derived)return std::unexpected(std::move(derived.error()));
+take_keys(file_key);
 chunk_size_=std::uint64_t{1}<<header_.chunk_log2;
 window_size_=0;
 if(auto written=file_->write_at(0,header_bytes_);!written)return std::unexpected(system_failure(FileAction::write,written.error()));
@@ -749,9 +804,9 @@ const auto header=decode_header(header_bytes_);
 if(!header)return std::unexpected(header.error()==HeaderError::newer?newer_format():wrong_key());
 header_=*header;
 chunk_size_=std::uint64_t{1}<<header_.chunk_log2;
-auto file_key=file_key_of(key,header_);
-if(!file_key)return std::unexpected(file_key.error());
-take_keys(*file_key);
+crypto::Key file_key{};
+if(auto derived=file_key_of(key,header_,file_key);!derived)return std::unexpected(std::move(derived.error()));
+take_keys(file_key);
 FooterBytes last;
 if(const std::int64_t got=read_exact(*file_,base_+size-kFooterSize,last.data(),kFooterSize);got!=0){
 if(got<0)return std::unexpected(PackError{FileAction::read,Failure{read_failure(got),{}}});
@@ -1508,6 +1563,9 @@ std::expected<std::shared_ptr<vfs::Reader>,vfs::FileError> PackStorage::open_rea
 const FoldKey fold(name);
 std::shared_ptr<platform::File> file;
 IndexEntry record;
+// The file key is copied under the lock too, since close wipes file_key_ under its own; the copy is wiped on every way out.
+crypto::Key key;
+const crypto::KeyWipe wipe{key};
 {
 const std::shared_lock lock(mutex_);
 if(closed_)return std::unexpected(FileError::not_found);
@@ -1517,9 +1575,13 @@ file=file_;
 record.offset=found->second.record.offset;
 record.size=found->second.record.size;
 record.id=found->second.record.id;
+key=file_key_;
 }
-// Made outside the lock: the snapshot (file, offset, size, id) is all it needs.
-return std::make_shared<PackReader>(std::move(file),base_+record.offset,record.size,record.id,header_.chunk_log2,file_key_,nullptr);
+#if defined(ZODIAC_TEST_HOOKS)
+run_pack_hook(testing::PackHookPoint::reader_snapshot);
+#endif
+// Made outside the lock: the snapshot (file, offset, size, id, key) is all it needs.
+return std::make_shared<PackReader>(std::move(file),base_+record.offset,record.size,record.id,header_.chunk_log2,key,nullptr);
 }
 
 std::expected<std::shared_ptr<vfs::Reader>,vfs::FileError> PackStorage::open_mounted(std::string_view name,std::shared_ptr<const void> holder) const
@@ -1529,6 +1591,9 @@ std::shared_ptr<platform::File> file;
 std::uint64_t offset=0;
 std::uint64_t size=0;
 std::uint64_t id=0;
+// As open_reader: the key is copied under the lock and wiped on every way out.
+crypto::Key key;
+const crypto::KeyWipe wipe{key};
 {
 const std::shared_lock lock(mutex_);
 if(closed_)return std::unexpected(FileError::not_found);
@@ -1547,8 +1612,12 @@ file=file_;
 offset=entry->record.offset;
 size=entry->record.size;
 id=entry->record.id;
+key=file_key_;
 }
-return std::make_shared<PackReader>(std::move(file),base_+offset,size,id,header_.chunk_log2,file_key_,std::move(holder));
+#if defined(ZODIAC_TEST_HOOKS)
+run_pack_hook(testing::PackHookPoint::reader_snapshot);
+#endif
+return std::make_shared<PackReader>(std::move(file),base_+offset,size,id,header_.chunk_log2,key,std::move(holder));
 }
 
 std::expected<std::uint64_t,vfs::FileError> PackStorage::write_index(platform::File& file,std::uint64_t at,std::uint64_t generation,std::uint64_t wasted,const std::vector<const IndexEntry*>& entries)
@@ -1784,6 +1853,9 @@ folders_.swap(dropped_folders);
 markers_.swap(dropped_markers);
 files_=0;
 file_.swap(file);
+// No write (writer_mutex_, held) and no lookup (the exclusive lock) uses a key once closed_ is set; readers have their own copies,
+// which open_reader and open_mounted take under the shared lock (after closed_ is checked), so none is read from a wiped key.
+wipe_keys();
 }
 // Readers may keep the file open a long time; the lock covers only the storage's writable life, so it goes now.
 if(file&&lock_held_)file->unlock();
@@ -1830,6 +1902,22 @@ seal_log=log;
 void testing::pack_fail_chunk_write(std::uint64_t after) noexcept
 {
 writes_before_failure.store(after);
+}
+
+void testing::set_pack_hook(PackHookPoint point,void(*hook)(void*),void* context) noexcept
+{
+pack_hooks[static_cast<std::size_t>(point)].set(hook,context);
+}
+
+std::uint64_t testing::pack_open_closing_count() noexcept
+{
+return open_closing_count.load(std::memory_order_relaxed);
+}
+
+bool testing::pack_keys_wiped(const PackStorage& storage) noexcept
+{
+const std::shared_lock lock(storage.mutex_);
+return std::ranges::all_of(storage.file_key_,[](std::uint8_t byte){return byte==0;})&&std::ranges::all_of(storage.index_key_,[](std::uint8_t byte){return byte==0;});
 }
 #endif
 }

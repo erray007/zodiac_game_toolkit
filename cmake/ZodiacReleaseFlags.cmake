@@ -41,6 +41,49 @@ endif()
 elseif(NOT ZODIAC_RELEASE_CODE_ALIGN STREQUAL "")
 message(FATAL_ERROR "ZODIAC_RELEASE_CODE_ALIGN is \"${ZODIAC_RELEASE_CODE_ALIGN}\"; it takes functions, blocks or nothing")
 endif()
+# Function order (ZODIAC_RELEASE_ORDER, Windows): the functions of a script's dictionary lookup by a key of up to 16 bytes, the interpreter's
+# loop included, first in .text (lld-link's /order). They are at the same addresses in every link that has all of them, as long as they
+# compile to the same code, whatever else is linked. A game's link has the file too (lib/release/order.txt).
+# Left to the linker they follow the size of all code before them, and the lookup's time followed their places: on the Xeon 8573C
+# dict_lookup_100000 took 8-11 % longer on main than at 972b057 with the same instructions. Fixing the loop's place alone did not hold: 48
+# bytes more before the dictionary brought the slowdown back (placement-study 51566573491).
+# placement-study 51581879566 (20 runners, 4 orders, each with and without those 48 bytes) chose this order. On its two 8573C runners the
+# lookup took 0.98-0.99 of 972b057's time both ways. By the regression gate's rule (the best process against main's median) no operation
+# exceeded its limit on the 8573C (2 runners) or the EPYC 7763 (5), 9V45 (8) and 9V74 (5), while each of the three other orders exceeded one at
+# least once, one of them by a wide margin (random_float at 1.168 of main on the 9V74, limit 1.05). By medians two 9V45 runners did exceed
+# two limits with this order (dict_lookup_100000 up to 1.132 of main), but not with the 48 bytes, where the functions have the same addresses.
+# So did four other operations, each by about 1 % or less, on a 7763 (without the bytes) and on the 9V74 (with them).
+# Main's layout cost 2-4 % on the Xeon 6973P-C and 8370C (placement-studies 51524968429 and 51549724313), which that study did not draw. On the
+# 6973P-C this order has one gate run (CI 51734283164: the lookup's best process at 0.935 of main's median, no limit exceeded), on the 8370C none.
+# LNK4037 (a listed function the output does not have) is not shown, since modules and tools lack most of them; test_release_order and
+# test_linker check bench_types and games.
+set(ZODIAC_RELEASE_ORDER "cmake/release_order.txt" CACHE STRING "Release function order file (Windows; empty: none)")
+set(ZODIAC_RELEASE_ORDER_FILE "")
+if(WIN32 AND NOT ZODIAC_RELEASE_ORDER STREQUAL "")
+cmake_path(ABSOLUTE_PATH ZODIAC_RELEASE_ORDER BASE_DIRECTORY "${CMAKE_SOURCE_DIR}" NORMALIZE OUTPUT_VARIABLE ZODIAC_RELEASE_ORDER_FILE)
+if(NOT EXISTS "${ZODIAC_RELEASE_ORDER_FILE}")
+message(FATAL_ERROR "ZODIAC_RELEASE_ORDER: ${ZODIAC_RELEASE_ORDER_FILE} does not exist")
+endif()
+list(APPEND link "-Wl,-Xlink=-order:@${ZODIAC_RELEASE_ORDER_FILE}" "-Wl,-Xlink=-ignore:4037")
+endif()
 add_compile_options("$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:${compile}>")
 add_link_options("$<$<CONFIG:Release>:${link}>")
 set(ZODIAC_RELEASE_GAME_LINK_FLAGS ${ZODIAC_RELEASE_OPT} ${link})
+# zodiac_release_order_depends(<directory>): every executable and shared library or module of <directory> and the directories below it links
+# again when the function order file changes, which the link option alone does not make happen. Call it after every target is defined.
+function(zodiac_release_order_depends directory)
+if(ZODIAC_RELEASE_ORDER_FILE STREQUAL "" OR NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+return()
+endif()
+get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+foreach(target IN LISTS targets)
+get_target_property(type ${target} TYPE)
+if(type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
+set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${ZODIAC_RELEASE_ORDER_FILE}")
+endif()
+endforeach()
+get_property(subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+foreach(subdirectory IN LISTS subdirectories)
+zodiac_release_order_depends("${subdirectory}")
+endforeach()
+endfunction()

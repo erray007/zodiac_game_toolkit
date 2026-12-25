@@ -159,8 +159,7 @@ std::shared_ptr<pack::PackStorage> make(const fs::path& path,const pack::KeySour
 {
 fs::create_directories(path.parent_path());
 auto storage=pack::PackStorage::open(path,key,true,kFast);
-if(!storage)INFO(storage.error().failure.message);
-REQUIRE(storage);
+REQUIRE_MESSAGE(storage,(storage?std::string():storage.error().failure.message));
 return std::move(*storage);
 }
 std::shared_ptr<pack::PackStorage> reopen(const fs::path& path,const pack::KeySource& key)
@@ -363,6 +362,23 @@ REQUIRE(m.vfs.write_file("u.txt",span_of("unrelated")));
 CHECK(file_bytes(m.root()/"u.txt")=="unrelated");
 REQUIRE(m.vfs.write_file("data:/save.txt",span_of("saved")));
 CHECK(file_bytes(m.data()/"save.txt")=="saved");
+}
+
+TEST_CASE("a seed open of a writable pack makes a new entry, and continues one stored since as it is")
+{
+Mounted m;
+auto storage=pack_of(m.packs()/"seed.zpk",5,{{"there.txt","stored"}});
+const auto source=pack::make_pack_source(storage,true);
+{
+auto made=source->open_write("new.txt",WriteMode::seed);
+REQUIRE(made);
+CHECK((*made)->made());
+CHECK((*made)->size()==0);
+}
+auto found=source->open_write("there.txt",WriteMode::seed);
+REQUIRE(found);
+CHECK_FALSE((*found)->made());
+CHECK((*found)->size()==6);
 }
 
 TEST_CASE("a writable pack mount receives new and existing names, which persist after flush and reopen")

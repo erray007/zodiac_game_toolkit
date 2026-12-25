@@ -150,10 +150,9 @@ auto file=platform::File::open(patch.path,platform::FileAccess::read);
 if(!file)return cannot(vfs::reason_text(vfs::detail::file_error(file.error())));
 size=file->size();
 }
-// Through a window over the whole file: read only and without a lock, so copies of the game run side by side.
-crypto::Key copy=key;
-auto storage=PackStorage::open(patch.path,KeySource(copy),false,{},PackLocation{0,size});
-crypto::wipe(copy.data(),copy.size());
+// Through a window over the whole file: read only and without a lock, so copies of the game run side by side. The key is copied
+// straight into open's KeySource, which open wipes on every way out.
+auto storage=PackStorage::open(patch.path,KeySource(key),false,{},PackLocation{0,size});
 if(!storage){
 const vfs::Failure& failure=storage.error().failure;
 return cannot(!failure.message.empty()?std::string_view(failure.message):vfs::reason_text(failure.code));
@@ -291,14 +290,16 @@ return a.path.native()<b.path.native();
 for(const PatchFile& patch:patches)mount_patch(vfs,key,build_id,patch,diagnostics);
 }
 
-// LATER (the protection plan): GamePayload::pack_key stays in memory unwiped for the game's life (run_game's payload), and
-// serialize_payload's and payload_of's intermediate copies are not wiped either. Harmless while the key ships in clear in the
-// executable; the protection plan wipes or hides the payload's key bytes once this has read them.
-crypto::Key release_pack_key(const GamePayload& payload) noexcept
+void release_pack_key(const GamePayload& payload,crypto::Key& key) noexcept
 {
-crypto::Key key{};
+key.fill(0);
 std::memcpy(key.data(),payload.pack_key.data(),std::min(key.size(),payload.pack_key.size()));
-return key;
+}
+
+void forget_release_pack_key(GamePayload& payload) noexcept
+{
+crypto::wipe(payload.pack_key.data(),payload.pack_key.size());
+payload.pack_key.clear();
 }
 
 int mount_release(vfs::Vfs& vfs,const GamePayload& payload,std::uint32_t payload_crc,const fs::path& executable,Diagnostics& diagnostics,std::shared_ptr<PackStorage>* writable_pack)
@@ -329,12 +330,10 @@ if(!location)return refuse(damaged(std::string("pack: ")+kWrongKeyText));
 window=*location;
 }
 }
-crypto::Key key=release_pack_key(payload);
-// Wiped on every way out; open wipes its own copy.
-struct Wipe{
-crypto::Key& key;
-~Wipe(){crypto::wipe(key.data(),key.size());}
-} wipe{key};
+// Read into this frame's own key, wiped on every way out; open wipes its own copy.
+crypto::Key key;
+const crypto::KeyWipe wipe{key};
+release_pack_key(payload,key);
 auto storage=PackStorage::open(host,KeySource(key),false,{},window);
 if(!storage)return refuse(open_failure(storage.error(),shown,external));
 // The pack must be the one this executable was built with: an external pack left from another build (a failed rename of the new

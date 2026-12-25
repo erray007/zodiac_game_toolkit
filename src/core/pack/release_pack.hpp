@@ -16,10 +16,15 @@
 //   signer that aligns its table itself), whose magic and CRC hold, whose payload_crc is payload_crc and whose pack lies wholly
 //   before the trailer. The result is the window PackStorage::open takes. A file too short for a trailer is refused without a
 //   read outside it. The error names what is wrong (never shown to players: mount_release reports the damaged text).
-// - release_pack_key(payload): the pack key. It is the one function through which a release reads its key, so the protection
+// - release_pack_key(payload, key): the pack key, into the caller's key (which the caller wipes; a key returned by value could
+//   leave a copy behind in a temporary). It is the one function through which a release reads its key, so the protection
 //   plan can replace the payload's plain copy with a hidden form without touching anything else. Until that plan, the key sits
 //   in the payload of every packed executable in clear: the pack's encryption only keeps casual readers out (obfuscation),
 //   since anyone who has the shipped executable can extract the key and read or change every pack and patch of the game.
+// - forget_release_pack_key(payload): wipes the payload's key bytes and empties it. The release start-up calls it as soon as
+//   mount_release is done (stub.cpp run_game), whatever it returned, so the parsed key lives in memory only while the packs are
+//   opened. What stays: each open pack's own file and index keys, wiped when it closes (PackStorage), and the key in the
+//   executable's read-only payload section, which the protection plan hides.
 // - mount_release(vfs, payload, payload_crc, executable, diagnostics): mount_game_folders(vfs, the executable's folder, the game
 //   name, payload.data_folder, payload.host_paths, release mode), then, unless pack_mode is none, opens the build pack (embedded: through the trailer,
 //   read only; external: "<game>.zpk" in the executable's folder) and mounts it at "/" in front of the folder, writable when
@@ -97,7 +102,8 @@ std::uint32_t payload_checksum(std::string_view payload_bytes) noexcept;
 std::string trailer_bytes(std::uint64_t offset,std::uint64_t size,std::uint32_t payload_crc);
 std::uint64_t image_end(const platform::File& file);
 std::expected<PackLocation,std::string> find_embedded_pack(const platform::File& file,std::uint32_t payload_crc);
-crypto::Key release_pack_key(const GamePayload& payload) noexcept;
+void release_pack_key(const GamePayload& payload,crypto::Key& key) noexcept;
+void forget_release_pack_key(GamePayload& payload) noexcept;
 int mount_release(vfs::Vfs& vfs,const GamePayload& payload,std::uint32_t payload_crc,const std::filesystem::path& executable,Diagnostics& diagnostics,std::shared_ptr<PackStorage>* writable_pack=nullptr);
 void mount_patches(vfs::Vfs& vfs,const crypto::Key& key,std::string_view build_id,const std::filesystem::path& exe_dir,const std::filesystem::path& data_dir,Diagnostics& diagnostics);
 // "patch_<n>.zpk" for n, the name of a patch pack (zodiac build --patch writes it, mount_patches reads it); the number such a

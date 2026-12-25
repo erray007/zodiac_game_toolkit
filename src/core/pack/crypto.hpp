@@ -30,7 +30,7 @@
 // - Secrets are never logged. Every key, Poly1305 key, keystream buffer and work area this code creates in memory it names is
 //   wiped before it goes out of scope. Two things are not:
 //   - The caller's own Key copies: the keys it passes in and the ones derive_password_key, derive_file_key and
-//     derive_index_key return are the caller's to wipe (crypto::wipe) when it is done with them.
+//     derive_index_key write into its out are the caller's to wipe (crypto::wipe) when it is done with them.
 //   - Registers and compiler spills: the vectorized rounds (batch4, batch8) hold key-derived state words in vector registers,
 //     and the compiler may spill some of them to the stack; no portable code can wipe those slots (Monocypher's scalar code has
 //     the same limit).
@@ -73,9 +73,10 @@ inline constexpr std::uint64_t kMaxSealBytes=(std::uint64_t{1}<<38)-64;
 
 void seal(const Key& key,const Nonce& nonce,std::span<const std::byte> aad,std::span<const std::byte> plain,std::span<std::byte> cipher,Tag& tag) noexcept;
 [[nodiscard]] bool open(const Key& key,const Nonce& nonce,std::span<const std::byte> aad,std::span<const std::byte> cipher,const Tag& tag,std::span<std::byte> plain) noexcept;
-[[nodiscard]] Key derive_password_key(std::string_view password,std::span<const std::uint8_t,16> salt,std::uint32_t kib,std::uint32_t passes);
-[[nodiscard]] Key derive_file_key(const Key& master,std::span<const std::uint8_t,16> salt) noexcept;
-[[nodiscard]] Key derive_index_key(const Key& file_key) noexcept;
+// The derived key is written into out, the caller's own key, so no copy is ever returned through a temporary.
+void derive_password_key(std::string_view password,std::span<const std::uint8_t,16> salt,std::uint32_t kib,std::uint32_t passes,Key& out);
+void derive_file_key(const Key& master,std::span<const std::uint8_t,16> salt,Key& out) noexcept;
+void derive_index_key(const Key& file_key,Key& out) noexcept;
 [[nodiscard]] std::array<std::uint8_t,32> hash(std::span<const std::byte> data) noexcept;
 // hash() in pieces: update with the data in any number of spans, then digest() gives hash() of their concatenation (once; the
 // state is wiped then, and by the destructor). A file is hashed while it is streamed, never held whole.
@@ -94,6 +95,11 @@ alignas(8) std::byte state_[224];
 void random_bytes(std::span<std::byte> out);
 // Zeroes size bytes at secret in a way the optimizer cannot remove (Monocypher's crypto_wipe).
 void wipe(void* secret,std::size_t size) noexcept;
+// Wipes key when it goes out of scope, an exception's way out included.
+struct KeyWipe{
+Key& key;
+~KeyWipe(){wipe(key.data(),key.size());}
+};
 
 namespace detail {
 using KeystreamFunction=void(std::uint8_t* out,const std::uint8_t* in,std::size_t size,const std::uint8_t* key,const std::uint8_t* nonce,std::uint32_t counter) noexcept;

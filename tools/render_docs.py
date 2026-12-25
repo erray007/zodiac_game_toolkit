@@ -18,7 +18,6 @@ the subset.
 """
 
 import html
-import re
 import sys
 from pathlib import Path
 
@@ -26,9 +25,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_docs
 
-LIST_ITEM = re.compile(r"^( *)- (.*)$")
-# Lines a paragraph may not start with: other block constructs GitHub would render, which the subset leaves out.
-UNSUPPORTED = re.compile(r"^(?: {4,}\S|\s*>|\s*\||\s*\d+[.)] |\s*[*+] |\s*<|\s*(?:-{3,}|\*{3,}|_{3,})\s*$|=+\s*$)")
+# The block rules are check_docs.Page's (which reports every break of them first); the raises below only guard the renderer.
+LIST_ITEM = check_docs.LIST_ITEM
+UNSUPPORTED = check_docs.UNSUPPORTED
 STYLE = """body{margin:0 auto;max-width:50rem;padding:1rem;font-family:system-ui,"Segoe UI",sans-serif;font-size:1.1rem;line-height:1.5;color:CanvasText;background:Canvas}
 a{color:LinkText}
 a:focus{outline:2px solid}
@@ -134,10 +133,10 @@ def render_page(name: str, text: str) -> str:
             while at < len(lines) and lines[at].strip():
                 item = LIST_ITEM.match(lines[at])
                 if not item or len(item.group(1)) % 2:
-                    raise RenderError(f"{name}:{at + 1}: a list line must be \"- \" after an even number of spaces")
+                    raise RenderError(f"{name}:{at + 1}: {check_docs.LIST_LINE}")
                 depth = len(item.group(1)) // 2
                 if depth > (items[-1][0] + 1 if items else 0):
-                    raise RenderError(f"{name}:{at + 1}: a list may go only one level deeper at a time")
+                    raise RenderError(f"{name}:{at + 1}: {check_docs.LIST_DEPTH}")
                 items.append((depth, item.group(2)))
                 at += 1
             body.append(render_list(items))
@@ -145,7 +144,7 @@ def render_page(name: str, text: str) -> str:
         paragraph = []
         while at < len(lines) and lines[at].strip() and not check_docs.FENCE.match(lines[at]) and not check_docs.HEADING.match(lines[at]) and not LIST_ITEM.match(lines[at]):
             if UNSUPPORTED.match(lines[at]):
-                raise RenderError(f"{name}:{at + 1}: this Markdown is outside the subset the manual renders")
+                raise RenderError(f"{name}:{at + 1}: {check_docs.OUTSIDE}")
             paragraph.append(lines[at])
             at += 1
         body.append("<p>" + inline("\n".join(paragraph)) + "</p>\n")

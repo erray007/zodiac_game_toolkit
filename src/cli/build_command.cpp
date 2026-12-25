@@ -631,14 +631,11 @@ const WipeOnExit key_wipe{key.data(),key.size()};
 PackMode pack_mode=PackMode::none;
 // No packed asset: no pack, no key, no .zodiac folder (a hello stays one plain executable).
 if(!split.packed.empty()){
-auto loaded=load_or_create_pack_key(project.root);
-if(!loaded)return fail(diagnostics,loaded.error());
-key=*loaded;
-crypto::wipe(loaded->data(),loaded->size());
+if(auto loaded=load_or_create_pack_key(project.root,key);!loaded)return fail(diagnostics,loaded.error());
 pack_mode=project.pack.external?PackMode::external:PackMode::embedded;
 }
+// payload.pack_key is a SecretString: every buffer it holds is wiped when freed.
 GamePayload payload=payload_of(project,runtime,std::move(*bytecode),pack_mode,key);
-const WipeOnExit payload_key_wipe{payload.pack_key.data(),payload.pack_key.size()};
 // Made before the link, so the payload names the pack it belongs to (the release refuses an external pack of another build).
 if(pack_mode!=PackMode::none){
 auto id=new_build_id();
@@ -757,10 +754,7 @@ const WipeOnExit key_wipe{key.data(),key.size()};
 // The key only where write_patch will use it: without packing or a manifest, its own error is the one that tells what is missing.
 std::error_code ec;
 if(project.pack.enabled&&fs::exists(project.root/".zodiac"/"release.manifest",ec)){
-auto loaded=load_pack_key(project.root);
-if(!loaded)return fail(diagnostics,loaded.error());
-key=*loaded;
-crypto::wipe(loaded->data(),loaded->size());
+if(auto loaded=load_pack_key(project.root,key);!loaded)return fail(diagnostics,loaded.error());
 }
 const auto patched=write_patch(project,key,output);
 if(!patched)return fail(diagnostics,patched.error());

@@ -4,7 +4,9 @@ Contract under test: GitHub's anchor rules (lower case, punctuation but "-" and 
 code and link syntax reduced to text); a broken file link or anchor, in the page or in another page, is reported with its page and line,
 while links with a scheme and links inside code are not checked; the page shape (H1 first, "## Contents" second and linking every heading,
 every section ending with the back link, index.md linked both ways, unique headings, no tables, no images, fenced blocks with a language and
-closed); the zodiac.toml headings for every section and key project_file_keys finds; and extract writing exactly the c and cpp blocks
+closed); the whole Markdown subset render_docs.py reads (no "_" or "~" around text, escapes, character references, reference links,
+titled links, hard breaks or tabs outside code, and no block GitHub renders that the renderer does not, which the renderer then refuses
+too); the zodiac.toml headings for every section and key project_file_keys finds; and extract writing exactly the c and cpp blocks
 that are not marked as declarations."""
 
 import io
@@ -72,6 +74,123 @@ class DocsTest(unittest.TestCase):
     def test_a_star_in_a_link_s_text_is_emphasis_too_but_not_in_its_target(self):
         parsed = check_docs.Page("p.md", "# T\n[a *b* c](x.md)\n[`*ok*`](x.md) and [ok](https://e.com/a*b)\n")
         self.assertEqual(parsed.problems, [(2, 'GitHub reads "*" outside a code span as emphasis; put the text in a code span')])
+
+    def test_inline_markdown_outside_the_subset_is_reported(self):
+        cases = (
+            ("Some _stress_ here.", check_docs.EMPHASIS_PROBLEM),
+            ("Strong __words__ too.", check_docs.EMPHASIS_PROBLEM),
+            # A code span counts as punctuation next to "_", as its backtick does on GitHub.
+            ("A span `x`_then emphasis_ here.", check_docs.EMPHASIS_PROBLEM),
+            ("Gone ~~text~~ here.", check_docs.STRIKETHROUGH_PROBLEM),
+            ("Gone ~text~ here.", check_docs.STRIKETHROUGH_PROBLEM),
+            ("An escaped \\* star.", check_docs.ESCAPE_PROBLEM),
+            ("A [link \\_ text](x.md).", check_docs.ESCAPE_PROBLEM),
+            ("An escaped \\`backtick` here.", check_docs.ESCAPED_BACKTICK_PROBLEM),
+            ("Fish &amp; chips.", check_docs.ENTITY_PROBLEM),
+            ("A &#38; and a &#x26;.", check_docs.ENTITY_PROBLEM),
+            ("Get it from https://www.nvaccess.org today.", check_docs.AUTOLINK_PROBLEM),
+            ("Or http://example.com.", check_docs.AUTOLINK_PROBLEM),
+            ("Or www.example.com for short.", check_docs.AUTOLINK_PROBLEM),
+            ("Write to someone@example.com.", check_docs.AUTOLINK_PROBLEM),
+            ("Or ftp://files.example.com/game.zip.", check_docs.AUTOLINK_PROBLEM),
+            ("See [the page][page].", check_docs.REFERENCE_LINK),
+            ("See [the page][].", check_docs.REFERENCE_LINK),
+            ("[page]: x.md", check_docs.REFERENCE_LINK),
+            ('See [the page](x.md "title").', check_docs.LINK_SYNTAX),
+            ("See [the page](x y.md).", check_docs.LINK_SYNTAX),
+            ("A hard break  ", check_docs.HARD_BREAK),
+            ("A hard break\\", check_docs.HARD_BREAK),
+            ("A\ttab.", check_docs.TAB),
+        )
+        for line, problem in cases:
+            with self.subTest(line=line):
+                self.assertIn((2, problem), check_docs.Page("p.md", f"# T\n{line}\n").problems)
+
+    def test_inline_markdown_inside_the_subset_passes(self):
+        text = "\n".join((
+            "# T",
+            "Names like host_paths, data_folder and snake_case_words, and _ alone.",
+            "In code: `_x_`, `~~y~~`, `\\*`, `&amp;`, `[a][b]` and `a\tb`.",
+            "A [link](a_b_c.md#x_y_z), a [[pack] writable](x.md) and [two](a.md) [links](b.md).",
+            "Paths like C:\\Users and one & two; a ~ alone and LONGFI~1.OGG.",
+            "A backslash in a code span: `\\` counts as `/`.",
+            "Not references: &foo; and &nbsp without its semicolon; links: [https://e.com](https://e.com), `www.e.com`, data:/x.",
+            "## [files] host_paths",
+            "```text",
+            "_inside_ ~~a~~ \\* &amp; [x][y] https://e.com  ",
+            "```",
+        )) + "\n"
+        self.assertEqual(check_docs.Page("p.md", text).problems, [])
+
+    def test_emphasis_across_the_lines_of_a_paragraph_is_reported_at_its_first_line(self):
+        self.assertEqual(check_docs.Page("p.md", "# T\n\nSome _stress\nhere_ now.\n").problems, [(3, check_docs.EMPHASIS_PROBLEM)])
+        self.assertEqual(check_docs.Page("p.md", "# T\n\nGone ~~text\nhere~~ now.\n").problems, [(3, check_docs.STRIKETHROUGH_PROBLEM)])
+        # Two paragraphs are read apart.
+        self.assertEqual(check_docs.Page("p.md", "# T\n\nSome _stress\n\nhere_ now.\n").problems, [])
+
+    def test_a_heading_holds_no_inline_markdown_either(self):
+        self.assertEqual(check_docs.Page("p.md", "# T\n## The _real_ name\n").problems, [(2, check_docs.EMPHASIS_PROBLEM)])
+
+    def test_an_escaped_backslash_at_a_line_end_is_an_escape_not_a_hard_break(self):
+        self.assertEqual(check_docs.Page("p.md", "# T\n\nEnds in \\\\\n").problems, [(3, check_docs.ESCAPE_PROBLEM)])
+
+    def test_html_and_tables_are_reported_once(self):
+        self.assertEqual(check_docs.Page("p.md", "# T\n\n<b>bold</b>\n").problems, [(3, 'GitHub reads "<" outside a code span as HTML; put the text in a code span')])
+        self.assertEqual(check_docs.Page("p.md", "# T\n\n| a | b |\n").problems, [(3, check_docs.TABLE)])
+        # A list item's text starting with "<" too.
+        self.assertEqual(check_docs.Page("p.md", "# T\n\n- <b>x</b>\n").problems, [(3, 'GitHub reads "<" outside a code span as HTML; put the text in a code span')])
+
+    def test_the_renderer_refuses_a_table_line(self):
+        import render_docs
+        with self.assertRaises(render_docs.RenderError) as raised:
+            render_docs.render_page("t.md", "# T\n\n| a | b |\n")
+        self.assertEqual(str(raised.exception), f"t.md:3: {check_docs.TABLE}")
+
+    def test_block_markdown_outside_the_subset_is_reported(self):
+        cases = (
+            ("1. one", 3, check_docs.OUTSIDE),
+            ("> quote", 3, check_docs.OUTSIDE),
+            ("* star item", 3, check_docs.OUTSIDE),
+            ("+ plus item", 3, check_docs.OUTSIDE),
+            ("    indented code", 3, check_docs.OUTSIDE),
+            ("---", 3, check_docs.OUTSIDE),
+            ("text\n===", 4, check_docs.OUTSIDE),
+            ("text\n-", 4, check_docs.OUTSIDE),
+            ("  ## indented heading", 3, check_docs.OUTSIDE),
+            ("~~~text\ncode\n~~~", 3, check_docs.OUTSIDE),
+            ("   - odd", 3, check_docs.LIST_LINE),
+            ("- a\n    - jump", 4, check_docs.LIST_DEPTH),
+            ("  - starts deep", 3, check_docs.LIST_DEPTH),
+            ("- a\nnot an item", 4, check_docs.LIST_LINE),
+            ("- a\n```text\ncode\n```", 4, check_docs.LIST_LINE),
+            ("- # Title", 3, check_docs.OUTSIDE),
+            ("- > quote", 3, check_docs.OUTSIDE),
+            ("- 1. one", 3, check_docs.OUTSIDE),
+            ("- - x", 3, check_docs.OUTSIDE),
+            ("- ---", 3, check_docs.OUTSIDE),
+            ("- [ ] task", 3, check_docs.OUTSIDE),
+            ("- [x] done", 3, check_docs.OUTSIDE),
+            ("- ```text", 3, check_docs.OUTSIDE),
+            ("-  ```text", 3, check_docs.OUTSIDE),
+            ("-    ```text", 3, check_docs.OUTSIDE),
+            ("-  - x", 3, check_docs.OUTSIDE),
+            ("-   [ ] task", 3, check_docs.OUTSIDE),
+            ("-  # Title", 3, check_docs.OUTSIDE),
+        )
+        for body, line, problem in cases:
+            with self.subTest(body=body):
+                self.assertIn((line, problem), check_docs.Page("p.md", f"# T\n\n{body}\n").problems)
+
+    def test_lists_inside_the_subset_pass(self):
+        text = "# T\n\n- a\n  - b\n    - c\n  - d\n- e\n\nA paragraph\nover two lines.\n- a list right after it\n\n- [link](x.md)\n"
+        self.assertEqual(check_docs.Page("p.md", text).problems, [])
+
+    def test_the_renderer_stops_at_every_block_the_checker_reports(self):
+        import render_docs
+        for body in ("1. one", "  ## indented heading", "~~~text\ncode\n~~~", "- a\nnot an item", "Some _stress_ here."):
+            with self.subTest(body=body):
+                with self.assertRaises(render_docs.RenderError):
+                    render_docs.render_page("t.md", f"# T\n\n{body}\n")
 
     def test_repeated_slugs_get_suffixes_in_page_order(self):
         parsed = check_docs.Page("p.md", "# T\n## a.b\n## ab\n## a-1\n## ab\n")

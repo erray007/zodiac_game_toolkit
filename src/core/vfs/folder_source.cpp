@@ -1,5 +1,8 @@
 #include <core/vfs/folder_source.hpp>
 #include <core/path_utf8.hpp>
+#if defined(ZODIAC_TEST_HOOKS)
+#include <core/test_hook.hpp>
+#endif
 #include <core/vfs/path.hpp>
 #include <platform/clock.hpp>
 #include <algorithm>
@@ -34,7 +37,7 @@ std::uint64_t size_;
 // from the writes (and, in append mode, from where the system put them, which another writer's appends move on).
 class FileWriter final:public WriteTarget{
 public:
-FileWriter(platform::File file,bool append) noexcept:file_(std::move(file)),size_(file_.size()),append_(append){}
+FileWriter(platform::File file,bool append,fs::path created,bool made) noexcept:file_(std::move(file)),created_(std::move(created)),size_(file_.size()),append_(append),made_(made||!created_.empty()){}
 std::int64_t read_at(std::uint64_t offset,std::span<std::byte> buffer) override
 {
 const std::int64_t got=file_.read_at(offset,buffer);
@@ -69,10 +72,21 @@ std::expected<void,FileError> sync() override
 if(auto synced=file_.sync_data();!synced)return std::unexpected(detail::file_error(synced.error()));
 return {};
 }
+// Only a file this open made, and only while its name still leads to it: another writer's file under the name stays.
+bool discard() override
+{
+if(created_.empty())return false;
+const auto removed=file_.remove_name(created_);
+created_.clear();
+return removed&&*removed;
+}
+bool made() const override{return made_;}
 private:
 platform::File file_;
+fs::path created_;
 std::uint64_t size_;
 bool append_;
+bool made_;
 };
 }
 
@@ -121,6 +135,8 @@ case WriteMode::truncate:
 return platform::FileAccess::create_truncate;
 case WriteMode::append:
 return platform::FileAccess::create_or_append;
+case WriteMode::seed:
+return platform::FileAccess::create_or_open;
 default:
 return platform::FileAccess::read_write;
 }
@@ -131,9 +147,9 @@ std::shared_ptr<Reader> make_file_reader(platform::File file)
 return std::make_shared<FileReader>(std::move(file));
 }
 
-std::unique_ptr<WriteTarget> make_file_writer(platform::File file,WriteMode mode)
+std::unique_ptr<WriteTarget> make_file_writer(platform::File file,WriteMode mode,fs::path created,bool made)
 {
-return std::make_unique<FileWriter>(std::move(file),mode==WriteMode::append);
+return std::make_unique<FileWriter>(std::move(file),mode==WriteMode::append,std::move(created),made);
 }
 
 namespace {
@@ -251,7 +267,18 @@ std::string second;
 };
 thread_local LastAmbiguity last_ambiguity;
 std::atomic<std::uint64_t> next_source_id{1};
+#if defined(ZODIAC_TEST_HOOKS)
+// testing::set_scan_hook's hook and its context, taken together by the next scan.
+zodiac::testing::HookCell scan_hook;
+#endif
 }
+
+#if defined(ZODIAC_TEST_HOOKS)
+void testing::set_scan_hook(void(*hook)(void*),void* context) noexcept
+{
+scan_hook.set(hook,context);
+}
+#endif
 
 FolderSource::FolderSource(fs::path root,bool read_only,bool create_root)
 :root_(std::move(root)),read_only_(read_only),create_root_(create_root),id_(next_source_id.fetch_add(1,std::memory_order_relaxed))
@@ -291,12 +318,18 @@ std::expected<std::shared_ptr<const FolderSource::Names>,FileError> FolderSource
 {
 const std::string key=fold_name(real_folder);
 std::shared_ptr<const Names> cached;
-std::uint64_t generation;
+// The entry's stamp, or 0 when there was none; then seen is the last stamp handed out by then.
+std::uint64_t generation=0;
+std::uint64_t seen=0;
 {
 const std::lock_guard lock(cache_mutex_);
-const CacheEntry& entry=cache_[key];
-cached=entry.names;
-generation=entry.generation;
+const auto found=cache_.find(key);
+if(found!=cache_.end()){
+found->second.used=++clock_;
+cached=found->second.names;
+generation=found->second.generation;
+}
+else seen=stamp_;
 }
 const fs::path folder=host_path(real_folder);
 // The folder's time is read before its names, so a change during the scan leaves a time that differs from the next one read.
@@ -319,6 +352,10 @@ const std::int64_t scanned_ns=platform::utc_now_ms()*1000000;
 std::vector<platform::DirectoryEntry> entries;
 if(const std::error_code error=platform::list_directory(folder,entries))return std::unexpected(detail::file_error(error));
 scans_.fetch_add(1,std::memory_order_relaxed);
+#if defined(ZODIAC_TEST_HOOKS)
+// Between the scan and its store, where a change may come that the scan's names predate.
+scan_hook.run();
+#endif
 auto names=std::make_shared<Names>();
 names->real=real_folder;
 names->modified_ns=node->modified_utc_ns;
@@ -348,11 +385,46 @@ std::ranges::sort(names->names,[](const Name& a,const Name& b){return before_by_
 std::shared_ptr<const Names> result=std::move(names);
 {
 const std::lock_guard lock(cache_mutex_);
-CacheEntry& entry=cache_[key];
-// A write in the folder since the scan began: its names may predate the write, so they are used once and not kept.
-if(entry.generation==generation)entry.names=result;
+// A change of the folder since the scan began (its stamp moved on, or it was dropped, or changed while not cached): its names
+// may predate the change, so they are used once and not kept.
+const auto found=cache_.find(key);
+if(found!=cache_.end()){
+if(generation!=0&&found->second.generation==generation)found->second.names=result;
+}
+else if(generation==0&&uncached_change_<=seen){
+cache_.emplace(key,CacheEntry{result,++stamp_,++clock_});
+trim_locked();
+}
 }
 return result;
+}
+
+void FolderSource::drop_locked(std::unordered_map<std::string,CacheEntry>::iterator entry)
+{
+// A scan that found no entry stores only when no change or drop came after it began: this drop counts as one.
+uncached_change_=++stamp_;
+cache_.erase(entry);
+}
+
+void FolderSource::trim_locked()
+{
+if(cache_.size()<=max_cached_folders)return;
+// The lookup stamp below which the oldest quarter lies, then one pass that drops those (stamps are unique, so exactly that many).
+std::vector<std::uint64_t> stamps;
+stamps.reserve(cache_.size());
+for(const auto& [key,entry]:cache_)stamps.push_back(entry.used);
+const std::size_t dropped=cache_.size()-max_cached_folders*3/4;
+std::ranges::nth_element(stamps,stamps.begin()+static_cast<std::ptrdiff_t>(dropped-1));
+const std::uint64_t oldest=stamps[dropped-1];
+std::erase_if(cache_,[oldest](const auto& item){return item.second.used<=oldest;});
+// Every scan that found no entry and is still running stores nothing now: one of these may have been its folder.
+uncached_change_=++stamp_;
+}
+
+std::size_t FolderSource::cached_folders()
+{
+const std::lock_guard lock(cache_mutex_);
+return cache_.size();
 }
 
 void FolderSource::note_change(std::string_view real_folder,std::string_view leaf,platform::NodeKind kind,bool added,std::optional<std::int64_t> before_ns)
@@ -363,12 +435,23 @@ std::shared_ptr<const Names> current;
 std::uint64_t generation;
 {
 const std::lock_guard lock(cache_mutex_);
-CacheEntry& entry=cache_[key];
-generation=++entry.generation;
-current=std::move(entry.names);
+const auto found=cache_.find(key);
+if(found==cache_.end()){
+// Nothing cached to update, and no entry is made for it: a scan that began before this change stores nothing.
+uncached_change_=++stamp_;
+return;
 }
-// The names stay only when they matched the folder just before the change, so nothing another process did is taken in unseen.
-if(!current||!before_ns||!after_ns||!same_entry(current->real,real_folder)||current->modified_ns!=*before_ns)return;
+generation=found->second.generation=++stamp_;
+current=std::move(found->second.names);
+}
+// The names stay only when they matched the folder just before the change, so nothing another process did is taken in unseen;
+// otherwise the entry goes, unless something since gave it names or a newer stamp.
+if(!current||!before_ns||!after_ns||!same_entry(current->real,real_folder)||current->modified_ns!=*before_ns){
+const std::lock_guard lock(cache_mutex_);
+const auto found=cache_.find(key);
+if(found!=cache_.end()&&found->second.generation==generation&&!found->second.names)drop_locked(found);
+return;
+}
 // Taken out of the cache, the names are this call's alone unless a lookup still holds them; then they are copied, never changed under it.
 // (Every cached Names was made non-const by make_shared, so changing an unshared one is sound.)
 std::shared_ptr<Names> next=current.use_count()==1?std::const_pointer_cast<Names>(std::move(current)):std::make_shared<Names>(*current);
@@ -387,29 +470,30 @@ next->names.insert(at,Name{std::move(fold),std::string(leaf),kind});
 else if(!added&&same!=range.end())next->names.erase(same);
 std::shared_ptr<const Names> result=std::move(next);
 const std::lock_guard lock(cache_mutex_);
-CacheEntry& entry=cache_[key];
+const auto found=cache_.find(key);
 // Only when no other change or scan came in between; otherwise the folder is simply scanned again.
-if(entry.generation==generation&&!entry.names)entry.names=std::move(result);
+if(found!=cache_.end()&&found->second.generation==generation&&!found->second.names)found->second.names=std::move(result);
 }
 
 void FolderSource::invalidate(std::string_view real_folder)
 {
 const std::string key=fold_name(real_folder);
 const std::lock_guard lock(cache_mutex_);
-CacheEntry& entry=cache_[key];
-++entry.generation;
-entry.names.reset();
+const auto found=cache_.find(key);
+if(found!=cache_.end())drop_locked(found);
+// Not cached: a scan of it that is running stores nothing all the same.
+else uncached_change_=++stamp_;
 }
 
 void FolderSource::invalidate_tree(std::string_view real_folder)
 {
 const std::string key=fold_name(real_folder);
 const std::lock_guard lock(cache_mutex_);
-for(auto& [folder,entry]:cache_){
-if(!folder.starts_with(key)||(folder.size()!=key.size()&&folder[key.size()]!='/'))continue;
-++entry.generation;
-entry.names.reset();
-}
+std::erase_if(cache_,[&key](const auto& item){
+const std::string& folder=item.first;
+return folder.starts_with(key)&&(folder.size()==key.size()||folder[key.size()]=='/');
+});
+uncached_change_=++stamp_;
 }
 
 std::expected<FolderSource::Resolved,FileError> FolderSource::resolve(std::string_view relative,bool leaf_may_miss)
@@ -451,6 +535,8 @@ start=trusted;
 else if(const FileError error=detail::file_error(exact.error());!fall_through(error))return std::unexpected(error);
 }
 result.real.reserve(relative.size());
+// A missing leaf that was not tried exactly is looked for once more, with the folder scanned again (see below).
+bool rescanned=false;
 for(std::size_t at=start;;){
 const std::size_t cut=relative.find('/',at);
 const bool last=cut==std::string_view::npos;
@@ -468,8 +554,38 @@ return std::unexpected(FileError::ambiguous);
 }
 if(!found.name){
 if(!last||!leaf_may_miss)return std::unexpected(FileError::not_found);
-result.real=prefix;
-result.real.append(segment);
+std::string missing=prefix;
+missing.append(segment);
+// A leaf the exact try did not cover (Windows, from the first '~' or non-ASCII segment on) may still be taken by the file
+// system for an entry the cache folds apart: an 8.3 short name, or a letter NTFS's upcase table folds otherwise than Unicode.
+// A create there would open that entry. One search of the folder for the name tells; an entry made meanwhile is found by a
+// fresh scan, anything else is reported as ambiguous with the stored name alone (the name as asked names no entry of its own,
+// so ambiguous_names leaves its first empty), and nothing is written.
+if(at>=trusted){
+if(const std::optional<std::string> stored=platform::stored_name(host_path(missing))){
+if(!rescanned){
+rescanned=true;
+invalidate(result.real);
+continue;
+}
+std::string taken=prefix;
+taken.append(*stored);
+if(taken!=missing){
+last_ambiguity=LastAmbiguity{id_,std::string(relative),std::string(),std::move(taken)};
+return std::unexpected(FileError::ambiguous);
+}
+// The name itself, left out of the names (no file or folder: a device, a socket): what it is decides. A name being deleted
+// (Windows: delete pending) leads to nothing and stays missing.
+const auto node=platform::stat_path(host_path(missing));
+if(node){
+result.real=std::move(missing);
+result.node=*node;
+return result;
+}
+if(const FileError error=detail::file_error(node.error());error!=FileError::not_found)return std::unexpected(error);
+}
+}
+result.real=std::move(missing);
 result.node=platform::NodeInfo{};
 result.parent_modified_ns=(*names)->modified_ns;
 return result;
@@ -540,16 +656,44 @@ std::expected<std::unique_ptr<WriteTarget>,FileError> FolderSource::open_write(s
 if(read_only_)return std::unexpected(FileError::access_denied);
 if(relative.empty())return std::unexpected(FileError::is_directory);
 if(mode!=WriteMode::update)if(auto made=ensure_root();!made)return std::unexpected(made.error());
-const auto found=resolve(relative,mode!=WriteMode::update);
+auto found=resolve(relative,mode!=WriteMode::update);
+for(int round=0;;++round){
 if(!found)return std::unexpected(found.error());
 if(found->node.kind==platform::NodeKind::directory)return std::unexpected(FileError::is_directory);
 // A FIFO, socket or device is never written through (as host_file refuses it).
 if(found->node.kind==platform::NodeKind::other)return std::unexpected(FileError::access_denied);
-const bool created=found->node.kind==platform::NodeKind::none;
-auto file=platform::File::open(host_path(found->real),detail::access_of(mode));
+fs::path path=host_path(found->real);
+if(found->node.kind!=platform::NodeKind::none){
+auto file=platform::File::open(path,detail::access_of(mode));
 if(!file)return std::unexpected(detail::file_error(file.error()));
-if(created)note_change(parent_of(found->real),leaf_of(found->real),platform::NodeKind::file,true,found->parent_modified_ns);
 return detail::make_file_writer(std::move(*file),mode);
+}
+// A new name is made new (O_EXCL, CREATE_NEW), so the create never opens a file the lookup did not see: one another writer made
+// since, or one the file system takes the name for. That name is looked up again with the folder scanned anew, which finds the
+// first, and reports the second as ambiguous (resolve); after a few rounds of a name that keeps coming and going, the plain
+// open decides, without claiming the file as made here. So it does at once for a name taken by nothing a scan could find: one
+// being deleted (Windows: delete pending, which a stat finds nothing at) or a link that leads nowhere (left out of the cache).
+auto file=platform::File::open(path,mode==WriteMode::append?platform::FileAccess::create_new_append:platform::FileAccess::create_new);
+if(file){
+note_change(parent_of(found->real),leaf_of(found->real),platform::NodeKind::file,true,found->parent_modified_ns);
+return detail::make_file_writer(std::move(*file),mode,std::move(path));
+}
+if(platform::error_kind(file.error())!=platform::ErrorKind::exists)return std::unexpected(detail::file_error(file.error()));
+invalidate(parent_of(found->real));
+const auto there=platform::stat_path(path);
+// stat_path follows links, so a link that leads nowhere is not found too.
+const bool hidden=!there&&platform::error_kind(there.error())==platform::ErrorKind::not_found;
+if(round==2||hidden){
+auto opened=platform::File::open(path,detail::access_of(mode));
+if(!opened)return std::unexpected(detail::file_error(opened.error()));
+// A seed open that finds an empty file here (made by this very open through a link that led nowhere, or left empty by a writer
+// that came and went) takes it for its own: seeding it is what a winning create would have done. It is never claimed for
+// discard, since this open did not make it new.
+const bool made=mode==WriteMode::seed&&opened->size()==0;
+return detail::make_file_writer(std::move(*opened),mode,{},made);
+}
+found=resolve(relative,true);
+}
 }
 
 std::expected<void,FileError> FolderSource::list(std::string_view relative,std::vector<EntryInfo>& out)

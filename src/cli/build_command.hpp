@@ -21,7 +21,7 @@
 //    (without debug info when [build] strip_debug_info is set).
 // 4. The expanded [build] assets (except files inside the output folder, compared case-insensitively, as Windows does) are split by
 //    split_assets (cli/release_packing.hpp): plain ones ([pack] enabled false, [pack] exclude, *.zpk) and packed ones. With packed
-//    assets the key is load_or_create_pack_key(root) (cli/pack_key.hpp; its errors exit 2), and the pack mode is external with
+//    assets the key is load_or_create_pack_key(root, key)'s (cli/pack_key.hpp; its errors exit 2), and the pack mode is external with
 //    [pack] external (forced by writable), else embedded; without any, there is no pack, no key and no .zodiac folder. The
 //    literal-path warnings of check_literal_paths (cli/literal_paths.hpp) follow, for every compiled script, against every asset
 //    and the files the build ships (warnings only). The payload (kit_version ZODIAC_VERSION; requested: static then dynamic names
@@ -63,7 +63,7 @@
 // Patches (BuildOptions::patch, zodiac build --patch): step 1 loads the project as above (the game name must be a usable file name,
 // and the output folder is the same), then, with no module loaded, nothing compiled, linked, signed or copied, write_patch
 // (cli/release_packing.hpp) writes <output>/patches/patch_<n>.zpk with the asset changes since the last full release build. The
-// key is load_pack_key's (cli/pack_key.hpp: never made here), read only when [pack] is enabled and .zodiac/release.manifest
+// key is load_pack_key(root, key)'s (cli/pack_key.hpp: never made here), read only when [pack] is enabled and .zodiac/release.manifest
 // exists, so a project without them gets write_patch's own error instead. After a success standard output gets `patches carry
 // asset files only; script changes need a full build`, then, when nothing differs, `no files changed since the last release
 // build; no patch written`; the summary names the patch written (or the release's executable when none was). Exit 0, or 2

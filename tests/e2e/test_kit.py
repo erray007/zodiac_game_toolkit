@@ -1,6 +1,7 @@
 """End-to-end tests for the installed kit. Windows only.
 Needs ZODIAC_KIT_DIR (the kit installed by the CTest fixture zodiac_kit_install, see tests/CMakeLists.txt), ZODIAC_MODULE_DIR (the build tree's shipped modules)
-and ZODIAC_TEST_MODULE_DIR (the build tree's fixture modules, which must never reach the kit) in the environment."""
+and ZODIAC_TEST_MODULE_DIR (the build tree's fixture modules, which must never reach the kit) in the environment, and ZODIAC_RELEASE_ORDER, the build
+tree's setting of that name (cmake/ZodiacReleaseFlags.cmake; empty or missing: the kit has no function order)."""
 import os
 import shutil
 import subprocess
@@ -11,6 +12,8 @@ from pathlib import Path
 KIT = Path(os.environ.get("ZODIAC_KIT_DIR", ""))
 MODULE_DIR = Path(os.environ.get("ZODIAC_MODULE_DIR", ""))
 TEST_MODULE_DIR = Path(os.environ.get("ZODIAC_TEST_MODULE_DIR", ""))
+# The tree's ZODIAC_RELEASE_ORDER; empty: no function order.
+RELEASE_ORDER = os.environ.get("ZODIAC_RELEASE_ORDER", "")
 TOP_LEVEL = {"bin", "docs", "examples", "include", "lib", "modules", "LICENSE", "THIRD_PARTY_LICENSES"}
 
 
@@ -64,14 +67,20 @@ class KitTest(unittest.TestCase):
             self.assertIn(dll, dlls)
         self.assertEqual(sorted(p.name for p in (KIT / "bin").iterdir()), sorted(["zodiac.exe", "zodiacw.exe", "ld.lld.exe"] + dlls))
         release = KIT / "lib" / "release"
-        for name in ("libzodiac_release_stub.a", "libzodiac_core_release.a", "libangelscript.a", "zodiac_manifest.obj", "zodiac_manifest_admin.obj", "link.txt", "toolchain.txt"):
+        # order.txt, the function order (cmake/release_order.txt), only in a tree that sets ZODIAC_RELEASE_ORDER.
+        files = ["libzodiac_release_stub.a", "libzodiac_core_release.a", "libangelscript.a", "zodiac_manifest.obj", "zodiac_manifest_admin.obj", "link.txt", "toolchain.txt"]
+        if RELEASE_ORDER:
+            files.append("order.txt")
+        for name in files:
             self.assertTrue((release / name).is_file(), name)
         # Every toolchain file the link line names is in crt/, and nothing else.
         link = (release / "link.txt").read_text(encoding="utf-8").splitlines()
         wanted = sorted({line.rsplit("/", 1)[1] for line in link if line.startswith("{release_lib}/crt/")})
         self.assertTrue(wanted)
         self.assertEqual(sorted(p.name for p in (release / "crt").iterdir()), wanted)
-        self.assertEqual(sorted(p.name for p in release.iterdir()), sorted(["crt", "libzodiac_release_stub.a", "libzodiac_core_release.a", "libangelscript.a", "zodiac_manifest.obj", "zodiac_manifest_admin.obj", "link.txt", "toolchain.txt"]))
+        # Games are linked with the kit's function order, when it has one.
+        self.assertEqual([line for line in link if "-order:" in line], ["-Xlink=-order:@{release_lib}/order.txt"] if RELEASE_ORDER else [])
+        self.assertEqual(sorted(p.name for p in release.iterdir()), sorted(["crt"] + files))
         # The shipped application manifest (the Segment Heap, asInvoker) is in zodiac.exe, zodiacw.exe and the object every game links; the
         # administrator object differs only in its execution level.
         heap_type = b'<heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>'

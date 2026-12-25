@@ -157,7 +157,10 @@ ScriptRuntime runtime(diagnostics,ModuleSearchPaths{{root}});
 // global initializers run: release mode, host paths as [files] host_paths was at build time. This must stay after
 // wait_for_restart above: the process that restarted this one may still hold a writable pack's lock and its data:/ files.
 std::shared_ptr<pack::PackStorage> writable_pack;
-if(const int code=pack::mount_release(runtime.vfs(),*payload,pack::payload_checksum(payload_bytes),root/executable.filename(),diagnostics,&writable_pack))return code;
+const int mounted=pack::mount_release(runtime.vfs(),*payload,pack::payload_checksum(payload_bytes),root/executable.filename(),diagnostics,&writable_pack);
+// The key is needed only to open the packs, which keep their own keys until they close.
+pack::forget_release_pack_key(*payload);
+if(mounted)return mounted;
 // A writable release pack is the one compact_release_pack compacts; its name in texts is the pack file's, as the start-up errors say.
 if(writable_pack)runtime.set_release_pack(std::move(writable_pack),payload->game_name+".zpk");
 const ScriptRuntime::ModuleCheck check=[&payload,&diagnostics](std::span<const zodiac_module_info* const> loaded){return check_modules(*payload,loaded,diagnostics);};

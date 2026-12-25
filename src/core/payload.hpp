@@ -14,6 +14,7 @@
 // Threads: both functions are pure and may be called from any thread.
 #pragma once
 #include <core/project_file.hpp>
+#include <core/secret.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -56,8 +57,9 @@ PackMode pack_mode=PackMode::none;
 bool pack_writable=false;
 // [files] host_paths (on by default, as in the project file).
 bool host_paths=true;
-// The pack's key: empty, or exactly kPayloadPackKeySize bytes.
-std::string pack_key;
+// The pack's key: empty, or exactly kPayloadPackKeySize bytes. Every buffer it ever holds is wiped when freed (SecretString); a
+// release wipes it as soon as its packs are mounted (pack::forget_release_pack_key).
+SecretString pack_key;
 // The build the pack was written by: empty (no pack), or kPayloadBuildIdSize lowercase hex digits, the pack's "build=" metadata.
 std::string build_id;
 // [game] data_folder as data_folder_path gives it ('/'-joined), or empty: data:/ is then <app data>/<game_name>. parse_payload

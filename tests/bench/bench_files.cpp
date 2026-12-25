@@ -15,6 +15,14 @@
 //   window at least 2 ms). It tells how much of a chunk's time Poly1305 is; "dispatched" names the one the AEAD uses.
 // - kdf_open: crypto::derive_password_key with the defaults (kDefaultKdfKib, kDefaultKdfPasses), one untimed run then 11 timed ones:
 //   the median, lowest and highest milliseconds. Task 13 records it against the spec's "well under 100 ms" (here at most 50 ms).
+// - file_copy (Windows only, report-only): CopyFileExW alone (A, the reference) against each candidate (B): "old", the copy
+//   platform::copy_file replaced (CopyFileExW, which opens the source again by its path, then a reset of the time, the attributes
+//   and the Zone.Identifier stream); "new", platform::copy_file, from the identity-checked handle to the target's handle; and, in a
+//   ZODIAC_TEST_HOOKS build only, "fallback", platform::copy_file without NtCopyFileChunk (as Windows 10 runs it). Each makes a new
+//   file as the Vfs's temporary file of a copy is made, for files of 4 KiB, 1 MiB and 32 MiB. Every side's copies are first
+//   checked byte for byte (exit 3 otherwise); then rounds (--rounds, 11) in which each candidate runs A B B A windows of equal
+//   reps (the reference's window calibrated to at least 20 ms). Per size: copyfileex_ns is the reference's median nanoseconds of
+//   one copy; per candidate, ns its own and ratio the median over rounds of (B + B) / (A + A), with its 10th and 90th percentiles.
 // - The read operations (gated): a 32 MiB file of seeded random bytes on disk, in a folder mounted read only at "disk" (a
 //   FolderSource, as zodiac run mounts the game's folder), and the same bytes as one entry of a pack made with a raw key and chunks
 //   of 2^--chunk-log2 bytes (the default PackOptions::chunk_log2), closed and opened again read only, mounted at "pack" (a release
@@ -35,14 +43,22 @@
 //   {"op":"poly1305_chunk","bytes":65536,"rounds":n,"reps":n,"reference_ns":n,"dispatched":"avx2"|"donna64",
 //    "candidates":[{"name":"donna64",...},{"name":"avx2",...}]}
 //   {"op":"kdf_open","kib":n,"passes":n,"runs":11,"ms":m,"min_ms":m,"max_ms":m}
+//   {"op":"file_copy","rounds":n,"sizes":[{"bytes":b,"reps":n,"copyfileex_ns":n,
+//    "candidates":[{"name":"old"|"new"|"fallback","ns":n,"ratio":r,"ratio_p10":r,"ratio_p90":r}...]}...]}
 //   {"op":"pack_read_sequential","new_ns":n,"addon_ns":n,"ratio":r,"ratio_p10":r,"ratio_p90":r,"calibrate":"time","window_ms":w,
 //    "pack_reps":n,"disk_reps":n,"rounds":n,"chunk_log2":c,"file_bytes":33554432,"read_bytes":65536,"reads":512}
 //   (pack_read_random_seek likewise, with read_bytes 4096 and reads 2000).
 // - Usage: bench_files [--op NAME]... [--rounds N] [--window-ms N] [--chunk-log2 N] [--out PATH] [--list] [--list-gated]. Without
 //   --op every operation runs; --list prints the names, --list-gated the gated ones (the --expected list of check_bench.py).
-//   --rounds defaults to 101 for crypto_chunk and poly1305_chunk and to 31 for the reads.
+//   --rounds defaults to 101 for crypto_chunk and poly1305_chunk, to 11 for file_copy and to 31 for the reads.
 // - Exit codes: 0 measured, 1 bad arguments, 3 a keystream, a tag or a read disagrees with the reference, 4 the read operations'
 //   files could not be made, mounted or read.
+#if defined(_WIN32)
+// Windows 10 is Zodiac's minimum; the toolchain's headers default to Windows 7 and hide FILE_ID_INFO and
+// GetSystemTimePreciseAsFileTime (Windows 8), which file_copy's old copy uses as platform/windows/file.cpp used them.
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #include <core/library/random.hpp>
 #include <core/pack/crypto.hpp>
 #include <core/pack/pack_source.hpp>
@@ -50,6 +66,7 @@
 #include <core/vfs/folder_source.hpp>
 #include <core/vfs/vfs.hpp>
 #include <platform/cpu.hpp>
+#include <platform/file.hpp>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -61,6 +78,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -358,13 +376,14 @@ std::array<std::uint8_t,16> salt{};
 for(std::size_t i=0;i<salt.size();++i)salt[i]=static_cast<std::uint8_t>(0xA5^i);
 constexpr std::string_view password="a script pack password";
 unsigned sink=0;
-crypto::Key key=crypto::derive_password_key(password,salt,crypto::kDefaultKdfKib,crypto::kDefaultKdfPasses);
+crypto::Key key;
+crypto::derive_password_key(password,salt,crypto::kDefaultKdfKib,crypto::kDefaultKdfPasses,key);
 sink+=key[0];
 constexpr int runs=11;
 std::vector<double> ms;
 for(int run=0;run<runs;++run){
 const Clock::time_point start=Clock::now();
-key=crypto::derive_password_key(password,salt,crypto::kDefaultKdfKib,crypto::kDefaultKdfPasses);
+crypto::derive_password_key(password,salt,crypto::kDefaultKdfKib,crypto::kDefaultKdfPasses,key);
 ms.push_back(std::chrono::duration<double,std::milli>(Clock::now()-start).count());
 sink+=key[run%32];
 }
@@ -376,6 +395,184 @@ std::fprintf(stderr,"bench_files: kdf_open: Argon2id %u KiB, %u passes: median %
 if(sink==0xFFFFFFFFu)std::fprintf(stderr,"bench_files: sink %u\n",sink);
 return "{\"op\":\"kdf_open\",\"kib\":"+std::to_string(crypto::kDefaultKdfKib)+",\"passes\":"+std::to_string(crypto::kDefaultKdfPasses)+",\"runs\":"+std::to_string(runs)+",\"ms\":"+number(median,3)+",\"min_ms\":"+number(low,3)+",\"max_ms\":"+number(high,3)+"}";
 }
+
+#if defined(_WIN32)
+// ---- file_copy (Windows) ----
+// The copy Zodiac made before the handle-to-handle copy, kept here only to measure against: the source opened for its identity,
+// CopyFileExW with COPY_FILE_FAIL_IF_EXISTS, then the reset (a fresh modification time, the read-only, hidden and system attributes
+// dropped, the Zone.Identifier stream removed).
+bool old_copy(const fs::path& from,const fs::path& to)
+{
+const HANDLE in=CreateFileW(from.c_str(),0,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+if(in==INVALID_HANDLE_VALUE)return false;
+FILE_ID_INFO id;
+const BOOL identified=GetFileInformationByHandleEx(in,FileIdInfo,&id,sizeof id);
+const BOOL copied=identified&&CopyFileExW(from.c_str(),to.c_str(),nullptr,nullptr,nullptr,COPY_FILE_FAIL_IF_EXISTS);
+CloseHandle(in);
+if(!copied)return false;
+const HANDLE out=CreateFileW(to.c_str(),FILE_READ_ATTRIBUTES|FILE_WRITE_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+if(out==INVALID_HANDLE_VALUE)return false;
+FILE_BASIC_INFO info;
+BOOL reset=GetFileInformationByHandleEx(out,FileBasicInfo,&info,sizeof info);
+if(reset){
+FILETIME now;
+GetSystemTimePreciseAsFileTime(&now);
+info.LastWriteTime.LowPart=now.dwLowDateTime;
+info.LastWriteTime.HighPart=static_cast<LONG>(now.dwHighDateTime);
+info.ChangeTime=info.LastWriteTime;
+info.CreationTime.QuadPart=0;
+info.LastAccessTime.QuadPart=0;
+info.FileAttributes&=~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM);
+if(info.FileAttributes==0)info.FileAttributes=FILE_ATTRIBUTE_NORMAL;
+reset=SetFileInformationByHandle(out,FileBasicInfo,&info,sizeof info);
+}
+CloseHandle(out);
+fs::path mark=to;
+mark+=L":Zone.Identifier";
+DeleteFileW(mark.c_str());
+return reset!=0;
+}
+// CopyFileExW alone, as the old copy made the file: the reference every other side is measured against.
+bool system_copy(const fs::path& from,const fs::path& to)
+{
+return CopyFileExW(from.c_str(),to.c_str(),nullptr,nullptr,nullptr,COPY_FILE_FAIL_IF_EXISTS)!=0;
+}
+bool new_copy(const fs::path& from,const fs::path& to)
+{
+return !zodiac::platform::copy_file(from,to,zodiac::platform::CopyOptions{true,nullptr,false}).error;
+}
+#if defined(ZODIAC_TEST_HOOKS)
+// platform::copy_file as Windows before 11 24H2 runs it: no NtCopyFileChunk (the copy faults' kernel_limit 0).
+bool fallback_copy(const fs::path& from,const fs::path& to)
+{
+zodiac::platform::testing::set_copy_faults({0,0,false,false});
+const bool copied=new_copy(from,to);
+zodiac::platform::testing::set_copy_faults({});
+return copied;
+}
+#endif
+using CopyFunction=bool(const fs::path& from,const fs::path& to);
+// reps copies of from into fresh names of folder (counter numbers them), each removed again untimed: the nanoseconds of the copies.
+std::int64_t time_copies(CopyFunction* copy,const fs::path& from,const fs::path& folder,int reps,std::uint64_t& counter)
+{
+std::int64_t ns=0;
+for(int rep=0;rep<reps;++rep){
+const fs::path to=folder/("copy "+std::to_string(counter++)+".bin");
+const Clock::time_point start=Clock::now();
+if(!copy(from,to))fail(4,"file_copy: a copy failed");
+ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+if(!DeleteFileW(to.c_str()))fail(4,"file_copy: a copy could not be removed");
+}
+return ns;
+}
+std::string read_whole(const fs::path& path)
+{
+std::ifstream in(path,std::ios::binary);
+return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
+}
+// file_copy: CopyFileExW alone (A, the reference) against each candidate (B): the old copy (CopyFileExW and its reset), the new
+// platform::copy_file and, in a ZODIAC_TEST_HOOKS build, platform::copy_file without NtCopyFileChunk (the buffered fallback of
+// Windows 10 and Windows 11 before 24H2). Each makes a new file, as the Vfs makes the temporary file of a copy (create_new), of a
+// 4 KiB, a 1 MiB and a 32 MiB file of seeded random bytes in the system's temporary folder (cached by the system after the first
+// copy, as a game's own files mostly are). Each side's copies are first checked to hold the source's bytes (exit 3 otherwise). Per
+// size: reps calibrated once so the reference's window takes at least 20 ms, then rounds in which every candidate runs A B B A
+// windows; a candidate's ratio is the median over rounds of (B + B) / (A + A), so below 1 it is faster than CopyFileExW.
+std::string file_copy(int rounds)
+{
+std::array<std::byte,8> name{};
+crypto::random_bytes(name);
+std::string suffix;
+for(const std::byte b:name){
+char hex[3];
+std::snprintf(hex,sizeof hex,"%02x",static_cast<unsigned>(b));
+suffix+=hex;
+}
+std::error_code error;
+const fs::path root=fs::temp_directory_path(error)/("zodiac-bench-copy-"+suffix);
+if(error||!fs::create_directories(root,error)||error)fail(4,"cannot make a folder in the temporary folder: "+error.message());
+struct Remove{
+const fs::path& root;
+~Remove()
+{
+std::error_code ignored;
+fs::remove_all(root,ignored);
+}
+} cleanup{root};
+std::string line="{\"op\":\"file_copy\",\"rounds\":"+std::to_string(rounds)+",\"sizes\":[";
+std::uint64_t counter=0;
+bool first=true;
+for(const std::size_t size:{std::size_t{4096},std::size_t{1}<<20,std::size_t{32}<<20}){
+std::string bytes(size,'\0');
+zodiac::Xoshiro256 random;
+random.seed(0xC0B1u+size);
+for(std::size_t at=0;at<size;at+=8){
+const std::uint64_t word=random.next();
+std::memcpy(bytes.data()+at,&word,std::min<std::size_t>(8,size-at));
+}
+const fs::path source=root/("source "+std::to_string(size)+".bin");
+{
+std::ofstream out(source,std::ios::binary|std::ios::trunc);
+out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+if(!out.good())fail(4,"file_copy: cannot write the source file");
+}
+struct Candidate{
+const char* name;
+const char* label;
+CopyFunction* copy;
+std::vector<double> ratios;
+std::vector<double> ns;
+};
+std::vector<Candidate> candidates{{"old","CopyFileExW and reset",&old_copy,{},{}},{"new","handle to handle",&new_copy,{},{}}};
+#if defined(ZODIAC_TEST_HOOKS)
+candidates.push_back({"fallback","handle to handle without NtCopyFileChunk",&fallback_copy,{},{}});
+#endif
+for(CopyFunction* copy:{&system_copy}){
+const fs::path check=root/"check.bin";
+if(!copy(source,check))fail(4,"file_copy: a copy failed");
+if(read_whole(check)!=bytes)fail(3,"file_copy: a copy holds other bytes than its source");
+if(!DeleteFileW(check.c_str()))fail(4,"file_copy: a copy could not be removed");
+}
+for(const Candidate& candidate:candidates){
+const fs::path check=root/"check.bin";
+if(!candidate.copy(source,check))fail(4,"file_copy: a copy failed");
+if(read_whole(check)!=bytes)fail(3,std::string("file_copy: the ")+candidate.name+" copy holds other bytes than its source");
+if(!DeleteFileW(check.c_str()))fail(4,"file_copy: a copy could not be removed");
+}
+int reps=1;
+while(time_copies(&system_copy,source,root,reps,counter)<20'000'000&&reps<(1<<14))reps*=2;
+std::vector<double> system_ns;
+for(int round=0;round<rounds;++round){
+for(Candidate& candidate:candidates){
+const std::int64_t a1=time_copies(&system_copy,source,root,reps,counter);
+const std::int64_t b1=time_copies(candidate.copy,source,root,reps,counter);
+const std::int64_t b2=time_copies(candidate.copy,source,root,reps,counter);
+const std::int64_t a2=time_copies(&system_copy,source,root,reps,counter);
+candidate.ratios.push_back(static_cast<double>(b1+b2)/static_cast<double>(a1+a2));
+candidate.ns.push_back(static_cast<double>(b1+b2)/(2.0*reps));
+system_ns.push_back(static_cast<double>(a1+a2)/(2.0*reps));
+}
+}
+const double reference=quantile(system_ns,0.5);
+const double megabytes=static_cast<double>(size)*1000.0;
+std::fprintf(stderr,"bench_files: file_copy: %zu bytes, %d rounds of A B B A per candidate, %d copies per window: CopyFileExW alone %.0f ns (%.0f MB/s)\n",size,rounds,reps,reference,megabytes/reference);
+if(!first)line+=",";
+first=false;
+line+="{\"bytes\":"+std::to_string(size)+",\"reps\":"+std::to_string(reps)+",\"copyfileex_ns\":"+number(reference,0)+",\"candidates\":[";
+for(std::size_t c=0;c<candidates.size();++c){
+const Candidate& candidate=candidates[c];
+const double ns=quantile(candidate.ns,0.5);
+const double ratio=quantile(candidate.ratios,0.5);
+const double p10=quantile(candidate.ratios,0.1);
+const double p90=quantile(candidate.ratios,0.9);
+std::fprintf(stderr,"bench_files: file_copy: %zu bytes: %s (%s) %.0f ns (%.0f MB/s), ratio to CopyFileExW alone %.3f (p10 %.3f, p90 %.3f)\n",size,candidate.name,candidate.label,ns,megabytes/ns,ratio,p10,p90);
+if(c!=0)line+=",";
+line+="{\"name\":\""+std::string(candidate.name)+"\",\"ns\":"+number(ns,0)+",\"ratio\":"+number(ratio,4)+",\"ratio_p10\":"+number(p10,4)+",\"ratio_p90\":"+number(p90,4)+"}";
+}
+line+="]}";
+}
+return line+"]}";
+}
+#endif
 
 // ---- the read operations ----
 constexpr std::uint64_t kFileBytes=std::uint64_t{32}<<20;
@@ -567,7 +764,11 @@ if(sink==0xFFFFFFFFu)std::fprintf(stderr,"bench_files: sink %u\n",sink);
 return lines;
 }
 
+#if defined(_WIN32)
+constexpr std::string_view kOps[]{"crypto_chunk","poly1305_chunk","kdf_open","file_copy","pack_read_sequential","pack_read_random_seek"};
+#else
 constexpr std::string_view kOps[]{"crypto_chunk","poly1305_chunk","kdf_open","pack_read_sequential","pack_read_random_seek"};
+#endif
 // The operations tools/check_bench.py gates (CI's --expected list).
 constexpr std::string_view kGatedOps[]{"pack_read_sequential","pack_read_random_seek"};
 
@@ -626,6 +827,9 @@ return only.empty()||std::find(only.begin(),only.end(),name)!=only.end();
 if(wanted("crypto_chunk"))lines.push_back(crypto_chunk(rounds.value_or(101)));
 if(wanted("poly1305_chunk"))lines.push_back(poly1305_chunk(rounds.value_or(101)));
 if(wanted("kdf_open"))lines.push_back(kdf_open());
+#if defined(_WIN32)
+if(wanted("file_copy"))lines.push_back(file_copy(rounds.value_or(11)));
+#endif
 std::vector<std::string_view> reads;
 for(const std::string_view name:kGatedOps)if(wanted(name))reads.push_back(name);
 if(!reads.empty()){

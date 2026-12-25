@@ -17,9 +17,21 @@
 //   Making N files in a folder costs no rescan per file.
 // - Every change bumps the entry's generation, and a scan stores its result only when the generation is still the one it started
 //   from, so a scan that began before a write never puts stale names back.
+// - The cache holds at most max_cached_folders folders: the folders looked up least recently go first (each lookup stamps its
+//   folder, one increment under the lock it takes anyway; the oldest quarter is dropped in one pass when the cap is passed, so the
+//   cost is constant per new folder). A folder that is changed or dropped while not cached leaves no entry behind. Stamps of
+//   changes come from one counter of the source, never reused, so a scan that began before a change or a drop of its folder
+//   never stores its names, whether its entry is still there, gone or made again.
 // Names that are not valid_name (they could never be asked for) are left out of the cache and of listings.
 // Writes reuse an existing case-insensitive match (writing "SAVE.TXT" over "save.txt" changes save.txt, on Linux as on Windows),
-// and create a new file with the name as given.
+// and create a new file with the name as given. A create never lands on an entry the cache did not show:
+// - A new name walked through the cache (on Windows, from the first '~' or non-ASCII segment on) is searched for once in its folder
+//   (platform::stored_name). An entry made meanwhile is then found by a rescan; an entry the file system takes the name for although
+//   its name folds otherwise (an 8.3 short name, or a letter NTFS's upcase table folds differently from Unicode's) makes the name
+//   ambiguous, ambiguous_names giving that entry alone (an empty first), and nothing is written.
+// - The file is made new (create_new). When the name is taken after all (another writer made it in between), the name is looked
+//   up again with its folder scanned anew and the file found is opened, never claimed as made here.
+// The writer of a file this open made can discard it (WriteTarget::discard), and only while its name still leads to it.
 //
 // With create_root (data:/), a missing root folder reads as an empty folder, and the first write (a file or a folder) creates it
 // with its parents. A read-only source refuses every change with access_denied.
@@ -41,6 +53,13 @@
 #include <vector>
 
 namespace zodiac::vfs {
+#if defined(ZODIAC_TEST_HOOKS)
+namespace testing {
+// For tests only: the next scan of a folder for the cache (by any FolderSource) calls hook(context) once, after it has listed the
+// folder and before it stores the names, so a test can change the folder or the cache in between. nullptr clears it.
+void set_scan_hook(void(*hook)(void*),void* context) noexcept;
+}
+#endif
 namespace detail {
 // The FileError for a failed system call (not_found, not_a_directory, is_directory, access_denied, not_empty; io for anything else).
 FileError file_error(const std::error_code& error) noexcept;
@@ -50,7 +69,10 @@ std::int64_t to_ms(std::int64_t ns) noexcept;
 platform::FileAccess access_of(WriteMode mode) noexcept;
 std::shared_ptr<Reader> make_file_reader(platform::File file);
 // file opened with access_of(mode); with WriteMode::append the writer's append() goes to the file's real end (platform::File::append).
-std::unique_ptr<WriteTarget> make_file_writer(platform::File file,WriteMode mode);
+// created: the path this open made the file at (a create of a new file), else empty; the writer's discard() then removes that
+// name while it still leads to the writer's own file (platform::File::remove_name), and never otherwise. made: the writer's
+// made() answers true even without created (a seed open that found an empty file it may seed); a created file is always made.
+std::unique_ptr<WriteTarget> make_file_writer(platform::File file,WriteMode mode,std::filesystem::path created={},bool made=false);
 // Removes path and, for a folder, everything in it; links are removed, never followed.
 std::error_code remove_tree(const std::filesystem::path& path);
 // Creates path and every missing folder above it; success when it is already a folder.
@@ -59,10 +81,13 @@ std::error_code make_directories(const std::filesystem::path& path);
 class FolderSource final:public Source{
 public:
 static constexpr std::int64_t racy_window_ns=2'000'000'000;
+// The most folders whose names the cache keeps (see above): far more than a game looks through, and the memory of the names
+// is then bounded by that many folders' listings.
+static constexpr std::size_t max_cached_folders=4096;
 // A temporary file of make_temp_name's exact form is taken for one a crash left behind, and removed when a writable source scans
-// its folder, once the creation time in its name is this far from now, either way (a day, far beyond any copy), and this process does not hold it
-// (temp_held). The name's time is used, not the file's: a folder listing's time may lag a file being written, and CopyFileExW
-// gives the new file its source's time while it copies. Any other name, even with temp_prefix, is never removed.
+// its folder, once the creation time in its name is this far from now, either way (a day, far beyond any copy), and this process
+// does not hold it (temp_held). The name's time is used, not the file's: a folder listing's time may lag a file being written,
+// and a file another program copied may carry its source's time. Any other name, even with temp_prefix, is never removed.
 static constexpr std::int64_t stale_temp_ns=86'400'000'000'000;
 // root is an absolute folder; it is not checked here.
 FolderSource(std::filesystem::path root,bool read_only,bool create_root=false);
@@ -97,6 +122,8 @@ std::optional<std::pair<std::string,std::string>> ambiguous_names(std::string_vi
 const std::filesystem::path& root() const noexcept{return root_;}
 // How many times a folder has been listed for the cache (tests prove writes do not rescan).
 std::uint64_t scans() const noexcept{return scans_.load(std::memory_order_relaxed);}
+// How many folders the cache holds now (tests prove the cap).
+std::size_t cached_folders();
 private:
 struct Name{
 std::string fold;
@@ -112,9 +139,12 @@ std::int64_t scanned_ns=0;
 bool racy=false;
 std::vector<Name> names;
 };
+// A cached folder: its names (null while a change of this source holds them), the stamp of its last change or scan, and when it
+// was last looked up (for dropping the least recent).
 struct CacheEntry{
 std::shared_ptr<const Names> names;
 std::uint64_t generation=0;
+std::uint64_t used=0;
 };
 struct Resolved{
 std::string real;
@@ -146,6 +176,10 @@ void note_change(std::string_view real_folder,std::string_view leaf,platform::No
 std::optional<std::int64_t> folder_time(std::string_view real_folder) const;
 void invalidate(std::string_view real_folder);
 void invalidate_tree(std::string_view real_folder);
+// With cache_mutex_ held: drops entry (its names and its stamp) so that no scan that began before now stores names for it.
+void drop_locked(std::unordered_map<std::string,CacheEntry>::iterator entry);
+// With cache_mutex_ held: drops the least recently used quarter of the folders once there are more than max_cached_folders.
+void trim_locked();
 // For create_root: creates the root folder when it is missing.
 std::expected<void,FileError> ensure_root();
 std::filesystem::path root_;
@@ -155,6 +189,11 @@ bool create_root_;
 std::uint64_t id_;
 std::mutex cache_mutex_;
 std::unordered_map<std::string,CacheEntry> cache_;
+// Guarded by cache_mutex_: the last stamp handed out (changes and stored scans); the lookup clock; and the newest stamp of a
+// change made, or an entry dropped, while its folder had no entry, which a scan that found no entry must not predate.
+std::uint64_t stamp_=0;
+std::uint64_t clock_=0;
+std::uint64_t uncached_change_=0;
 std::atomic<std::uint64_t> scans_{0};
 };
 }

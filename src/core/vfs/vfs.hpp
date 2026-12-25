@@ -40,7 +40,10 @@
 //   `"<path>" is not a valid file name`;
 // - ambiguous: `"<path>" matches both "<a>" and "<b>"; rename one of them`, a and b the two real paths in the script's form
 //   ("sounds/a.txt", "data:/A.txt"), sorted by bytes, as the failed lookup itself saw them; a source that cannot name them gives
-//   `"<path>" matches more than one name; rename one of them`, so an ambiguity is never worded as a read failure;
+//   `"<path>" matches more than one name; rename one of them`, so an ambiguity is never worded as a read failure; a new name
+//   that the file system itself takes for an existing entry of another fold (Windows: an 8.3 short name, or a letter NTFS's upcase
+//   table folds otherwise than Unicode does), so no file of that name can be made, gives
+//   `"<path>" matches the existing "<b>" on this file system; use another name or rename that one`, b that entry's real path;
 // - not_empty has no text of its own: "directory not empty" (a folder removed without recursive that still holds entries);
 // - read_only_pack: `"<path>" is in a read-only pack; save files in data:/ instead`.
 // Every other failure leaves message empty; failure_text gives `cannot read|write|delete|create "<path>": <reason_text>` for
@@ -53,8 +56,6 @@
 // (zodiac run, vfs/startup.hpp), the first write to each path of the root mount that the check names, and that lands in a folder
 // source (FolderSource; not a writable pack the script mounted, where the release can write too), warns once:
 // `warning: "<path>" is written in a folder here, but the release puts it in a read-only pack, where writing fails; save files in data:/ instead`.
-// A system copy (Windows) whose bytes are right but whose time, attributes or Zone.Identifier could not be reset warns:
-// `warning: "<path>" was copied, but the time and attributes it took from its source could not be reset: <reason>`.
 // Release mode (the default) never checks spelling.
 //
 // No C++ exception leaves any Vfs entry point. Anything thrown inside a file operation (an allocation failure, a logic error)
@@ -115,7 +116,10 @@ std::string fold;
 // deleted file's name), so the older files of the name stay hidden when the folder itself is not shown.
 bool marked=false;
 };
-enum class WriteMode{truncate,append,update};
+// truncate ("w"), append ("a") and update ("r+") are a script's modes. seed is the Vfs's own: the open of a file an older mount's
+// copy will start (an "r+" of a file only an older mount has). It makes a new file, and opens a file it finds there after all
+// (another writer made it meanwhile) as it is, without emptying it; WriteTarget::made tells which, so only a new file is seeded.
+enum class WriteMode{truncate,append,update,seed};
 enum class ListKind{files,directories};
 // Reads one opened file. Used by one thread at a time; different readers may run concurrently, also on one file.
 class Reader{
@@ -146,6 +150,17 @@ virtual std::expected<void,FileError> commit()=0;
 // Flushes what has been written so far (and, after commit, the stored entry) to the device, so it survives a crash of the system:
 // a folder's file is File::sync_data. A source must really flush here, or fail; it may never report a flush it did not make.
 virtual std::expected<void,FileError> sync()=0;
+// Undoes an open_write that made a new file, before anything was committed: the file this open made is removed, and only while
+// its name still leads to it (a file another writer put under the name since is left alone; a file this open found, not made,
+// is never removed). True when a name was removed. A target that stores nothing before commit (a pack's) has nothing to undo:
+// the default returns false.
+// POSIX: the name is compared and then unlinked (File::remove_name); a file another writer renames onto the name in between,
+// without holding the file's lock (which folder writers never take), would go instead. The window is two system calls wide, and
+// only a failed seed copy discards.
+virtual bool discard();
+// Whether this open made the file (WriteMode::seed: a new file) rather than opening one that was there. A target that cannot tell
+// answers true, so its seed is copied as before.
+virtual bool made() const;
 };
 // What lies at any depth below a folder of a source (Source::count_below).
 struct EntriesBelow{
@@ -207,7 +222,8 @@ virtual bool read_only() const noexcept=0;
 // When an entry exists at relative and its real spelling differs from relative (only by case), sets real to that spelling and
 // returns true. Sources without case folding keep the default.
 virtual bool real_spelling(std::string_view relative,std::string& real);
-// After a lookup of relative failed with ambiguous: the two real paths (below the source's root) that matched first, sorted by bytes.
+// After a lookup of relative failed with ambiguous: the two real paths (below the source's root) that matched first, sorted by bytes;
+// or, when relative names no entry of its own and only the file system takes it for one, an empty first and that entry's path.
 virtual std::optional<std::pair<std::string,std::string>> ambiguous_names(std::string_view relative);
 // True for a source whose folders exist only for the files below them (a pack): the Vfs shows such a folder only while one of
 // those files is shown. The default (a host folder, whose folders exist on their own) is false.
@@ -410,8 +426,6 @@ std::expected<End,Failure> writing_end(const Table& table,std::string_view path,
 Failure end_failure(std::string_view path,const End& end,FileError code) const;
 // After to was written by a rename or copy: the dev-mode checks a write gets.
 void written(std::string_view path,const VfsPath& p,const End& end) noexcept;
-// Dev mode: a system copy whose bytes are right but whose metadata reset failed (platform::CopyResult::metadata). Never throws.
-void warn_copy_metadata(std::string_view path,const std::error_code& error) const noexcept;
 // copy; true when from and to turned out to be one file (nothing was written).
 std::expected<bool,MoveFailure> copy_file(std::string_view from,std::string_view to,bool sync);
 // Copies every byte of in into out in 256 KiB pieces, then commits (and syncs, with sync) it.

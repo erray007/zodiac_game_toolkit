@@ -175,6 +175,45 @@ CHECK(error_kind(read.error())==ErrorKind::not_found);
 const auto identity=zodiac::platform::file_identity(name);
 REQUIRE_FALSE(identity);
 CHECK(error_kind(identity.error())==ErrorKind::not_found);
+// The other calls that open the name map the state alike: the ones that look at or remove a file find none, a new name is
+// taken, and the creates that may reuse a file stay refused, as Windows reports.
+const auto node=zodiac::platform::stat_path(name);
+REQUIRE_FALSE(node);
+CHECK(error_kind(node.error())==ErrorKind::not_found);
+CHECK(error_kind(zodiac::platform::remove_file(name))==ErrorKind::not_found);
+CHECK(error_kind(zodiac::platform::discard_file(name))==ErrorKind::not_found);
+CHECK(error_kind(zodiac::platform::make_directory(name))==ErrorKind::exists);
+for(const FileAccess access:{FileAccess::read_write}){
+const auto opened=File::open(name,access);
+REQUIRE_FALSE(opened);
+CHECK(error_kind(opened.error())==ErrorKind::not_found);
+}
+for(const FileAccess access:{FileAccess::create_new_append,FileAccess::create_private,FileAccess::create_secret}){
+const auto opened=File::open(name,access);
+REQUIRE_FALSE(opened);
+CHECK(error_kind(opened.error())==ErrorKind::exists);
+}
+for(const FileAccess access:{FileAccess::create_truncate,FileAccess::create_or_open,FileAccess::create_or_append}){
+const auto opened=File::open(name,access);
+REQUIRE_FALSE(opened);
+CHECK(error_kind(opened.error())==ErrorKind::access_denied);
+}
+{
+std::error_code error;
+CHECK_FALSE(zodiac::platform::replace_file(name,temp.dir()/"moved.bin",error));
+CHECK(error_kind(error)==ErrorKind::not_found);
+const auto copied=zodiac::platform::copy_file(name,temp.dir()/"copied.bin");
+CHECK(error_kind(copied.error)==ErrorKind::not_found);
+CHECK(copied.from_failed);
+CHECK_FALSE(fs::exists(temp.dir()/"copied.bin"));
+// A rename without replacing: from being deleted is no file to move, and a to being deleted is a name that is taken.
+CHECK_FALSE(zodiac::platform::rename_no_replace(name,temp.dir()/"renamed.bin",error));
+CHECK(error_kind(error)==ErrorKind::not_found);
+write_disk(temp.dir()/"other.bin","other");
+CHECK_FALSE(zodiac::platform::rename_no_replace(temp.dir()/"other.bin",name,error));
+CHECK(error_kind(error)==ErrorKind::exists);
+CHECK(read_disk(temp.dir()/"other.bin")=="other");
+}
 const auto removed=held->remove_name(name);
 REQUIRE(removed);
 CHECK_FALSE(*removed);
@@ -190,6 +229,54 @@ const auto refused=File::open(locked,FileAccess::read_write);
 SetFileAttributesW(locked.c_str(),FILE_ATTRIBUTE_NORMAL);
 REQUIRE_FALSE(refused);
 CHECK(error_kind(refused.error())==ErrorKind::access_denied);
+}
+
+TEST_CASE("a name inside a folder that is deleted but still open is not found to every call, a create of a new name included")
+{
+// The folder's own delete is legacy (FileDispositionInfo) and its handle stays open, so it is delete pending: nothing can be made
+// in it, and Win32 reports each attempt as access denied. Every call says not found, as once the folder is gone; a create of a
+// new name never says the name is taken (a pack create would spin on that until in_use).
+using zodiac::platform::ErrorKind;
+using zodiac::platform::error_kind;
+const TempDir temp;
+const fs::path folder=temp.dir()/"going";
+fs::create_directory(folder);
+const HANDLE held=CreateFileW(folder.c_str(),DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+REQUIRE(held!=INVALID_HANDLE_VALUE);
+FILE_DISPOSITION_INFO marked{TRUE};
+const BOOL set=SetFileInformationByHandle(held,FileDispositionInfo,&marked,sizeof marked);
+if(!set)CloseHandle(held);
+REQUIRE(set);
+const fs::path name=folder/"x.bin";
+for(const FileAccess access:{FileAccess::read,FileAccess::read_write,FileAccess::create_truncate,FileAccess::create_or_open,FileAccess::create_or_append,FileAccess::create_new,FileAccess::create_new_append,FileAccess::create_private,FileAccess::create_secret}){
+CAPTURE(static_cast<int>(access));
+const auto opened=File::open(name,access);
+CHECK_FALSE(opened);
+if(!opened)CHECK(error_kind(opened.error())==ErrorKind::not_found);
+}
+CHECK(error_kind(zodiac::platform::make_directory(name))==ErrorKind::not_found);
+const auto copied=zodiac::platform::copy_file(temp.dir()/"missing.bin",name,{true,nullptr,false});
+CHECK(error_kind(copied.error)==ErrorKind::not_found);
+write_disk(temp.dir()/"source.bin","bytes");
+const auto into=zodiac::platform::copy_file(temp.dir()/"source.bin",name,{true,nullptr,false});
+CHECK(error_kind(into.error)==ErrorKind::not_found);
+CHECK_FALSE(into.from_failed);
+const auto over=zodiac::platform::copy_file(temp.dir()/"source.bin",name);
+CHECK(error_kind(over.error)==ErrorKind::not_found);
+CHECK_FALSE(over.from_failed);
+std::error_code renamed;
+CHECK_FALSE(zodiac::platform::rename_no_replace(temp.dir()/"source.bin",name,renamed));
+CHECK(error_kind(renamed)==ErrorKind::not_found);
+CHECK(error_kind(zodiac::platform::remove_directory(folder))==ErrorKind::not_found);
+// The folder itself: no listing, no stat.
+std::vector<zodiac::platform::DirectoryEntry> entries;
+CHECK(error_kind(zodiac::platform::list_directory(folder,entries))==ErrorKind::not_found);
+const auto node=zodiac::platform::stat_path(folder);
+CHECK_FALSE(node);
+if(!node)CHECK(error_kind(node.error())==ErrorKind::not_found);
+CloseHandle(held);
+CHECK_FALSE(fs::exists(folder));
+REQUIRE(File::open(temp.dir()/"after.bin",FileAccess::create_new));
 }
 #endif
 

@@ -29,6 +29,11 @@ else()
 set(ZODIAC_PRIVATE_HEAP_CHECKED OFF)
 endif()
 add_test(NAME test_no_test_hooks COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DHOOKS=${ZODIAC_HOOKS_EXPECTED}" "-DPRIVATE_HEAP=${ZODIAC_PRIVATE_HEAP_CHECKED}" "-DARCHIVES=$<TARGET_FILE:zodiac_core>|$<TARGET_FILE:zodiac_core_release>" "-DBINARIES=$<TARGET_FILE:zodiac>|$<TARGET_FILE:bench_types>" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_test_hooks.cmake")
+# A Windows release link starts with the functions of cmake/release_order.txt (ZODIAC_RELEASE_ORDER), read from bench_types' map; test_linker
+# runs the same check on the maps of the games it links.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT ZODIAC_RELEASE_ORDER_FILE STREQUAL "")
+add_test(NAME test_release_order COMMAND "${CMAKE_COMMAND}" "-DMAP=$<TARGET_FILE:bench_types>.map" "-DORDER=${ZODIAC_RELEASE_ORDER_FILE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_release_order.cmake")
+endif()
 add_library(test_plugin_header_c STATIC test_plugin_header_c.c)
 set_target_properties(test_plugin_header_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 zodiac_target_warnings(test_plugin_header_c)
@@ -139,6 +144,15 @@ zodiac_add_test(test_crypto SOURCES test_crypto.cpp LIBRARIES zodiac_core)
 target_compile_definitions(test_crypto PRIVATE "ZODIAC_TEST_CRYPTO_VECTORS=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/crypto/rfc8439.txt\"")
 # The nonce stress test inside needs a ZODIAC_TEST_HOOKS tree; CI builds test_pack in one too (ci.yml).
 zodiac_add_test(test_pack SOURCES test_pack.cpp script_fixture.hpp LIBRARIES zodiac_core)
+# Creates a pack in a process of its own, so test_pack can race two creates of one pack in two programs.
+add_executable(pack_create_probe fixtures/tools/pack_create_probe.cpp)
+target_link_libraries(pack_create_probe PRIVATE zodiac_core)
+if(WIN32)
+target_link_options(pack_create_probe PRIVATE -municode)
+endif()
+zodiac_target_warnings(pack_create_probe)
+target_compile_definitions(test_pack PRIVATE "ZODIAC_TEST_PACK_CREATE_PROBE=\"$<TARGET_FILE:pack_create_probe>\"")
+add_dependencies(test_pack pack_create_probe)
 zodiac_add_test(test_pack_mount SOURCES test_pack_mount.cpp script_fixture.hpp sparse_file.cpp sparse_file.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_release_pack SOURCES test_release_pack.cpp LIBRARIES zodiac_cli)
 zodiac_add_test(test_literal_paths SOURCES test_literal_paths.cpp LIBRARIES zodiac_cli)
@@ -258,10 +272,20 @@ endif()
 if(WIN32)
 # Links and runs real release executables from the build tree's kit layout, so it needs everything zodiac_kit_stage puts there.
 zodiac_add_test(test_linker SOURCES test_linker.cpp LIBRARIES zodiac_cli_linker)
+if(ZODIAC_RELEASE_ORDER_FILE STREQUAL "")
+set(ZODIAC_HAS_RELEASE_ORDER 0)
+else()
+set(ZODIAC_HAS_RELEASE_ORDER 1)
+endif()
 target_compile_definitions(test_linker PRIVATE
 "ZODIAC_TEST_KIT_EXE=\"$<TARGET_FILE:zodiac>\""
 "ZODIAC_TEST_SCRIPT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/scripts\""
 "ZODIAC_TEST_MODULE_DIR=\"${CMAKE_BINARY_DIR}/modules\""
+"ZODIAC_TEST_RELEASE_ORDER=${ZODIAC_HAS_RELEASE_ORDER}"
+"ZODIAC_TEST_RELEASE_TREE=$<CONFIG:Release>"
+"ZODIAC_TEST_MAP_DIR=\"${CMAKE_CURRENT_BINARY_DIR}\""
+"ZODIAC_TEST_CMAKE=\"${CMAKE_COMMAND}\""
+"ZODIAC_TEST_ORDER_CHECK=\"${CMAKE_CURRENT_SOURCE_DIR}/check_release_order.cmake\""
 )
 add_dependencies(test_linker zodiac_kit_stage zodiac_mod_example)
 endif()
@@ -319,5 +343,5 @@ set_tests_properties(kit_clean PROPERTIES FIXTURES_SETUP zodiac_kit_clean)
 add_test(NAME kit_install COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --prefix "${ZODIAC_KIT_TEST_DIR}")
 set_tests_properties(kit_install PROPERTIES FIXTURES_REQUIRED zodiac_kit_clean FIXTURES_SETUP zodiac_kit)
 add_test(NAME kit_e2e COMMAND ${Python3_EXECUTABLE} -I -m unittest discover -v -s ${CMAKE_CURRENT_SOURCE_DIR}/e2e -p "test_kit.py")
-set_tests_properties(kit_e2e PROPERTIES FIXTURES_REQUIRED zodiac_kit ENVIRONMENT "ZODIAC_KIT_DIR=${ZODIAC_KIT_TEST_DIR};ZODIAC_MODULE_DIR=${CMAKE_BINARY_DIR}/modules;ZODIAC_TEST_MODULE_DIR=${ZODIAC_TEST_MODULE_DIR};PYTHONIOENCODING=utf-8")
+set_tests_properties(kit_e2e PROPERTIES FIXTURES_REQUIRED zodiac_kit ENVIRONMENT "ZODIAC_KIT_DIR=${ZODIAC_KIT_TEST_DIR};ZODIAC_RELEASE_ORDER=${ZODIAC_RELEASE_ORDER};ZODIAC_MODULE_DIR=${CMAKE_BINARY_DIR}/modules;ZODIAC_TEST_MODULE_DIR=${ZODIAC_TEST_MODULE_DIR};PYTHONIOENCODING=utf-8")
 endif()

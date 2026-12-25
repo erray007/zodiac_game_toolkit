@@ -194,7 +194,7 @@ bool open(const Key& key,const Nonce& nonce,std::span<const std::byte> aad,std::
 return detail::open_with(detail::dispatched(),key,nonce,aad,cipher,tag,plain);
 }
 
-Key derive_password_key(std::string_view password,std::span<const std::uint8_t,16> salt,std::uint32_t kib,std::uint32_t passes)
+void derive_password_key(std::string_view password,std::span<const std::uint8_t,16> salt,std::uint32_t kib,std::uint32_t passes,Key& out)
 {
 if(kib<kMinKdfKib||kib>kMaxKdfKib||passes<1||passes>kMaxKdfPasses)throw std::invalid_argument("the key derivation settings are out of range");
 if(password.size()>0xFFFFFFFFu)throw std::invalid_argument("the password is too long");
@@ -204,31 +204,25 @@ const std::size_t work_bytes=std::size_t{kib}*1024;
 const std::unique_ptr<std::uint64_t[]> work=std::make_unique_for_overwrite<std::uint64_t[]>(work_bytes/8);
 const crypto_argon2_config config{CRYPTO_ARGON2_ID,kib,passes,1};
 const crypto_argon2_inputs inputs{reinterpret_cast<const std::uint8_t*>(password.data()),salt.data(),static_cast<std::uint32_t>(password.size()),static_cast<std::uint32_t>(salt.size())};
-Key key;
-crypto_argon2(key.data(),static_cast<std::uint32_t>(key.size()),work.get(),config,inputs,crypto_argon2_no_extras);
+crypto_argon2(out.data(),static_cast<std::uint32_t>(out.size()),work.get(),config,inputs,crypto_argon2_no_extras);
 clear(work.get(),work_bytes);
-return key;
 }
 
-Key derive_file_key(const Key& master,std::span<const std::uint8_t,16> salt) noexcept
+void derive_file_key(const Key& master,std::span<const std::uint8_t,16> salt,Key& out) noexcept
 {
 static constexpr char label[]="zodiac pack key v1";
 crypto_blake2b_ctx context;
 crypto_blake2b_keyed_init(&context,32,master.data(),master.size());
 crypto_blake2b_update(&context,reinterpret_cast<const std::uint8_t*>(label),sizeof label-1);
 crypto_blake2b_update(&context,salt.data(),salt.size());
-Key key;
 // crypto_blake2b_final wipes the context.
-crypto_blake2b_final(&context,key.data());
-return key;
+crypto_blake2b_final(&context,out.data());
 }
 
-Key derive_index_key(const Key& file_key) noexcept
+void derive_index_key(const Key& file_key,Key& out) noexcept
 {
 static constexpr char label[]="zodiac pack index v1";
-Key key;
-crypto_blake2b_keyed(key.data(),key.size(),file_key.data(),file_key.size(),reinterpret_cast<const std::uint8_t*>(label),sizeof label-1);
-return key;
+crypto_blake2b_keyed(out.data(),out.size(),file_key.data(),file_key.size(),reinterpret_cast<const std::uint8_t*>(label),sizeof label-1);
 }
 
 std::array<std::uint8_t,32> hash(std::span<const std::byte> data) noexcept

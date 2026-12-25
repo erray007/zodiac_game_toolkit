@@ -80,6 +80,9 @@ case FileAccess::create_private:
 case FileAccess::create_secret:
 flags|=O_RDWR|O_CREAT|O_EXCL;
 break;
+case FileAccess::create_new_append:
+flags|=O_RDWR|O_CREAT|O_EXCL|O_APPEND;
+break;
 }
 const mode_t mode=access==FileAccess::create_private||access==FileAccess::create_secret?0600:0666;
 int fd;
@@ -92,6 +95,9 @@ struct stat info;
 const bool stated=::fstat(fd,&info)==0;
 if(!stated||!S_ISREG(info.st_mode)){
 const int error=!stated?errno:S_ISDIR(info.st_mode)?EISDIR:EINVAL;
+// A file this open made (O_EXCL) goes again: the caller, told only that the open failed, would leave it behind.
+// By name, so a file another process put there since would go instead; without fstat the two cannot be told apart.
+if(flags&O_EXCL)::unlink(path.c_str());
 ::close(fd);
 return std::unexpected(errno_code(error));
 }
@@ -275,6 +281,13 @@ bool is_link(const fs::path& path)
 {
 struct stat info;
 return ::lstat(path.c_str(),&info)==0&&S_ISLNK(info.st_mode);
+}
+
+std::optional<std::string> stored_name(const fs::path& path)
+{
+struct stat info;
+if(::lstat(path.c_str(),&info)!=0)return std::nullopt;
+return path.filename().string();
 }
 
 std::error_code list_directory(const fs::path& path,std::vector<DirectoryEntry>& out)
@@ -502,13 +515,12 @@ std::error_code discard_file(const fs::path& path)
 return remove_file(path);
 }
 
-void testing::fail_next_copy_reset() noexcept
+#if defined(ZODIAC_TEST_HOOKS)
+// The copy faults are Windows' (platform/file.hpp); nothing here takes them.
+void testing::set_copy_faults(const CopyFaults&) noexcept
 {
 }
-
-void testing::clear_copy_reset_failure() noexcept
-{
-}
+#endif
 
 std::error_code sync_directory(const fs::path& path)
 {
@@ -544,6 +556,7 @@ result.from_failed=false;
 const bool private_file=create_new&&options.mode_of&&::access(options.mode_of->c_str(),F_OK)==0;
 Descriptor out{open_retry(to,O_WRONLY|O_CREAT|O_CLOEXEC|O_NONBLOCK|(create_new?O_EXCL:0),private_file?0600:0666)};
 if(out.fd<0)return fail(errno);
+if(create_new&&options.made)*options.made=true;
 if(!create_new){
 struct stat target;
 if(::fstat(out.fd,&target)!=0)return fail(errno);

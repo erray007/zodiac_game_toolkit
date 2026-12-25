@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -149,11 +150,21 @@ CHECK(fs::exists(temp.path/".zodiac"/"release.manifest"));
 CHECK_FALSE(fs::exists(temp.path/".zodiac"/"release.manifest.tmp"));
 }
 
+namespace {
+// load_or_create_pack_key's key, as the tests below compare keys.
+std::expected<zodiac::crypto::Key,std::string> load_key(const fs::path& root)
+{
+zodiac::crypto::Key key{};
+if(auto loaded=zodiac::cli::load_or_create_pack_key(root,key);!loaded)return std::unexpected(loaded.error());
+return key;
+}
+}
+
 TEST_CASE("the pack key is made once, a leftover temporary name goes, and a damaged key is kept")
 {
 const TempDir temp;
 const fs::path folder=temp.path/".zodiac";
-auto made=zodiac::cli::load_or_create_pack_key(temp.path);
+auto made=load_key(temp.path);
 INFO(made.error_or(""));
 REQUIRE(made);
 const std::string text=read_all(folder/"pack.key");
@@ -165,7 +176,7 @@ CHECK_FALSE(fs::exists(folder/"pack.key.tmp"));
 write_all(folder/"pack.key.tmp",text);
 // A project from before the "*" line gets it.
 write_all(folder/".gitignore","pack.key\n");
-auto again=zodiac::cli::load_or_create_pack_key(temp.path);
+auto again=load_key(temp.path);
 REQUIRE(again);
 CHECK(*again==*made);
 CHECK_FALSE(fs::exists(folder/"pack.key.tmp"));
@@ -175,13 +186,13 @@ CHECK(read_all(folder/"pack.key")==text);
 std::string upper=text.substr(0,64);
 for(char& c:upper)if(c>='a'&&c<='f')c=static_cast<char>(c-'a'+'A');
 write_all(folder/"pack.key",upper+"\r\n");
-auto read_back=zodiac::cli::load_or_create_pack_key(temp.path);
+auto read_back=load_key(temp.path);
 REQUIRE(read_back);
 CHECK(*read_back==*made);
 // Damaged: refused, never replaced.
 for(const std::string& damaged:{std::string("not a key\n"),text.substr(0,63)+"\n",text.substr(0,64)+"0\n",std::string()}){
 write_all(folder/"pack.key",damaged);
-auto refused=zodiac::cli::load_or_create_pack_key(temp.path);
+auto refused=load_key(temp.path);
 REQUIRE_FALSE(refused);
 CHECK(refused.error()=="error: .zodiac/pack.key is damaged (expected 64 hex digits); restore it from your backup");
 CHECK(read_all(folder/"pack.key")==damaged);
@@ -192,7 +203,7 @@ write_all(folder/"pack.key.tmp","stale");
 write_all(folder/"pack.key.0123456789abcdef.tmp","stale");
 // Not a temporary key name: never touched.
 write_all(folder/"pack.key.notes.tmp","mine");
-auto fresh=zodiac::cli::load_or_create_pack_key(temp.path);
+auto fresh=load_key(temp.path);
 REQUIRE(fresh);
 CHECK(*fresh!=*made);
 CHECK_FALSE(fs::exists(folder/"pack.key.tmp"));
@@ -200,7 +211,7 @@ CHECK_FALSE(fs::exists(folder/"pack.key.0123456789abcdef.tmp"));
 CHECK(fs::exists(folder/"pack.key.notes.tmp"));
 // Each build writes its key under a name of its own; with the key there, a leftover of that form goes at the next load.
 write_all(folder/"pack.key.fedcba9876543210.tmp","left by a crash");
-REQUIRE(zodiac::cli::load_or_create_pack_key(temp.path));
+REQUIRE(load_key(temp.path));
 CHECK_FALSE(fs::exists(folder/"pack.key.fedcba9876543210.tmp"));
 std::size_t temporary=0;
 for(const auto& entry:fs::directory_iterator(folder))if(entry.path().extension()==".tmp")++temporary;

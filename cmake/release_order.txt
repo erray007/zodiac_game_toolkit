@@ -1,0 +1,18 @@
+# The functions a Windows release link puts first in .text, in this order (ZODIAC_RELEASE_ORDER in cmake/ZodiacReleaseFlags.cmake, which says
+# why): what a script's lookup of an integer in a dictionary runs, by a key of up to 16 bytes from an array of strings. Longer keys also run
+# hash_over16 and same_long_bytes, and texts over 23 bytes copy_construct_heap, which are not listed. One mangled name per line;
+# tests/check_release_order.cmake fails when one is renamed or gone from bench_types or a game.
+# Another order is another layout, and so is a change to the code of one of these functions or another toolchain: measure it on every runner
+# CPU (placement-study.yml). The check sees names and their order, not speed.
+_ZN6zodiac7guardedIXadL_ZNS_12_GLOBAL__N_111get_integerERKNS_10DictionaryERKNS_6StringERxEEE4callES4_S7_S8_
+_ZNK6zodiac10Dictionary3getERKNS_6StringEPvi
+_ZNK6zodiac10Dictionary13find_positionERKNS_6StringEy
+_ZNK6zodiac15DictionaryValue3getEPviRKNS_15DictionaryCacheE
+_ZL7CallX64PKyS0_iy
+_Z18CallSystemFunctioniP10asCContext
+_ZN10asCContext11ExecuteNextEv
+_ZN6zodiac11ScriptArray2atEi
+_ZNK6zodiac11ScriptArray7add_refEv
+_ZN6zodiac12_GLOBAL__N_114copy_constructERKNS_6StringEPv
+_ZN6zodiac12_GLOBAL__N_18destructEPNS_6StringE
+_ZNK6zodiac11ScriptArray7releaseEv

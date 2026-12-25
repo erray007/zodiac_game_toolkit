@@ -125,6 +125,8 @@ Writing a name that exists in another case writes that file: writing `SAVE.TXT` 
 
 When a folder on Linux holds two names that differ only in case, a lookup that matches both fails with `"<path>" matches both "<a>" and "<b>"; rename one of them` (`"<path>" matches more than one name; rename one of them` when the source cannot name them).
 
+On Windows, the file system itself may take a new name for an existing file whose name differs: an 8.3 short name such as `LONGFI~1.OGG`, or a letter that NTFS folds differently from Unicode. Creating a file or folder under such a name fails with `"<path>" matches the existing "<b>" on this file system; use another name or rename that one`, and the existing file is left untouched.
+
 In `zodiac run`, a name spelled in another case than on disk works but warns once per path: `warning: "<path>" was found as "<real path>"; use the real name, other systems may not find it`. A release does not check spelling.
 
 [Back to contents](#contents)
@@ -139,7 +141,7 @@ The file functions follow one rule: a normal failure returns false (or -1, or an
 
 The texts:
 
-- A path rule's own text: `"<path>" leaves its mount`, `"<path>" is a host path; set [files] host_paths = true to use it`, `"<path>" is not a valid file name`, or an ambiguity's `"<path>" matches both "<a>" and "<b>"; rename one of them`.
+- A path rule's own text: `"<path>" leaves its mount`, `"<path>" is a host path; set [files] host_paths = true to use it`, `"<path>" is not a valid file name`, or an ambiguity's `"<path>" matches both "<a>" and "<b>"; rename one of them` (`"<path>" matches the existing "<b>" on this file system; use another name or rename that one` for a name Windows takes for another file).
 - `"<path>" is in a read-only pack; save files in data:/ instead`: a write to a name that a read-only pack (a release's pack, a patch) holds or covers.
 - Otherwise `cannot <verb> "<path>": <reason>`. The verb is `read` (reading, opening with `r`, `r+` of a missing file, the source of a copy or move), `write` (opening with `w` or `a`, `r+` otherwise, writing, syncing, the save when a file closes, write_file, append_file, the target of a copy or move), `delete` (delete_file, delete_directory, and the source of a move made by copying) or `create` (create_directory).
 - The reasons: `file not found`, `access denied`, `damaged data`, `is a directory`, `not a directory`, `directory not empty`, `disk full`, `input/output error`, and, where no text of its own applies (such as a pack entry name that is too long), `invalid path`, `in a read-only pack` and `ambiguous name`.
@@ -164,7 +166,7 @@ string reason = last_file_error(); // "cannot delete \"missing.txt\": file not f
 - Another program's changes to a folder may appear up to 2 seconds late in lookups and listings. On a FAT drive, they may not appear until the game's next write in that folder.
 - A `file` opened with `w` is a stream you write, seek in and read back while it is open; it is emptied when it opens. To replace a file in one step, use [write_file](#write_file).
 - `zodiac run` warns when a script writes a file of the game folder that the release puts into its read-only pack, where the write would fail: `warning: "<path>" is written in a folder here, but the release puts it in a read-only pack, where writing fails; save files in data:/ instead`.
-- On Windows, a copy whose bytes are right but whose time or attributes could not be set warns: `warning: "<path>" was copied, but the time and attributes it took from its source could not be reset: <reason>`.
+- A copy made by [copy_file](#copy_file) gets the time of the copy, never the source's, and none of its read-only, hidden or system attributes. On Windows it keeps the source's alternate data streams but not its mark of the web (the Zone.Identifier stream), and leaves them out where the target's drive cannot hold them (FAT, exFAT). A copy of an encrypted file (EFS) is encrypted too, and fails with `access denied` where it cannot be.
 
 [Back to contents](#contents)
 

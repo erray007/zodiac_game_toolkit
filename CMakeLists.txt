@@ -100,3 +100,5 @@ install(FILES LICENSE THIRD_PARTY_LICENSES DESTINATION .)
 include(cmake/ZodiacPackage.cmake)
 zodiac_package()
 endif()
+# Last, when every target exists.
+zodiac_release_order_depends("${CMAKE_CURRENT_SOURCE_DIR}")

@@ -1,9 +1,112 @@
 #include <core/payload.hpp>
+#include <core/secret.hpp>
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <new>
 #include <string>
 #include <string_view>
+#include <utility>
+
+// The global allocation functions, replaced so a test can look at a buffer's bytes as it is freed (before any reuse): the buffer
+// at watched, when it is freed, sets freed and whether its watched_size bytes were all zero. SecretAllocator's wipe is shown
+// that way without reading freed memory.
+namespace {
+const void* watched=nullptr;
+std::size_t watched_size=0;
+bool freed=false;
+bool freed_zero=false;
+void look(void* memory) noexcept
+{
+if(!memory||memory!=watched)return;
+const auto* bytes=static_cast<const unsigned char*>(memory);
+freed_zero=std::all_of(bytes,bytes+watched_size,[](unsigned char byte){return byte==0;});
+freed=true;
+watched=nullptr;
+}
+void watch(const void* memory,std::size_t size) noexcept
+{
+watched=memory;
+watched_size=size;
+freed=false;
+freed_zero=false;
+}
+}
+void* operator new(std::size_t size)
+{
+if(void* memory=std::malloc(size?size:1))return memory;
+throw std::bad_alloc();
+}
+void* operator new[](std::size_t size)
+{
+return ::operator new(size);
+}
+void operator delete(void* memory) noexcept
+{
+look(memory);
+std::free(memory);
+}
+void operator delete[](void* memory) noexcept
+{
+::operator delete(memory);
+}
+void operator delete(void* memory,std::size_t) noexcept
+{
+::operator delete(memory);
+}
+void operator delete[](void* memory,std::size_t) noexcept
+{
+::operator delete(memory);
+}
+// The nothrow forms too: a pair left to the library (AddressSanitizer's runtime supplies its own) would allocate with its operator
+// new and be freed by the plain delete above, which AddressSanitizer reports as a mismatch.
+void* operator new(std::size_t size,const std::nothrow_t&) noexcept
+{
+return std::malloc(size?size:1);
+}
+void* operator new[](std::size_t size,const std::nothrow_t& tag) noexcept
+{
+return ::operator new(size,tag);
+}
+void operator delete(void* memory,const std::nothrow_t&) noexcept
+{
+::operator delete(memory);
+}
+void operator delete[](void* memory,const std::nothrow_t&) noexcept
+{
+::operator delete(memory);
+}
+
+TEST_CASE("SecretString wipes every buffer it frees: on destruction, on growth and on a move-assignment over it")
+{
+{
+zodiac::SecretString key(40,'k');
+watch(key.data(),key.size());
+}
+CHECK(freed);
+CHECK(freed_zero);
+zodiac::SecretString growing(40,'g');
+watch(growing.data(),growing.size());
+growing.append(400,'h');
+CHECK(freed);
+CHECK(freed_zero);
+zodiac::SecretString source(40,'s');
+zodiac::SecretString target(40,'t');
+watch(target.data(),target.size());
+target=std::move(source);
+CHECK(freed);
+CHECK(freed_zero);
+CHECK(std::string_view(target)==std::string(40,'s'));
+// A buffer of std::allocator is freed as it is: the watch itself sees bytes that are not zero.
+{
+std::string plain(40,'p');
+watch(plain.data(),plain.size());
+}
+CHECK(freed);
+CHECK_FALSE(freed_zero);
+}
 
 namespace {
 zodiac::GamePayload sample()
@@ -20,7 +123,7 @@ payload.diagnostics.dialog=zodiac::OutputMode::never;
 payload.pack_mode=zodiac::PackMode::external;
 payload.pack_writable=true;
 payload.host_paths=true;
-payload.pack_key=std::string("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F\xF0\xF1\xF2\xF3\xF4\xF5\xF6\xF7\xF8\xF9\xFA\xFB\xFC\xFD\xFE\xFF",32);
+payload.pack_key=zodiac::SecretString("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C\x0D\x0E\x0F\xF0\xF1\xF2\xF3\xF4\xF5\xF6\xF7\xF8\xF9\xFA\xFB\xFC\xFD\xFE\xFF",32);
 payload.build_id="0123456789abcdef0123456789abcdef";
 payload.scripts={{"main.zs",true,std::string("\x00\x01\xFF bytecode \x00",14)}};
 return payload;
@@ -95,7 +198,7 @@ zodiac::GamePayload input=sample();
 input.pack_mode=mode;
 input.pack_writable=writable;
 input.host_paths=host_paths;
-input.pack_key=mode==zodiac::PackMode::none?std::string():std::string(32,'k');
+input.pack_key=mode==zodiac::PackMode::none?zodiac::SecretString():zodiac::SecretString(32,'k');
 const auto parsed=zodiac::parse_payload(zodiac::serialize_payload(input));
 INFO(parsed.error_or(""));
 REQUIRE(parsed.has_value());

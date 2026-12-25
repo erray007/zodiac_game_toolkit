@@ -4,7 +4,9 @@
 // Keys: KeySource is a password (Argon2id with the header's settings and salt, kdf 1) or a raw 256-bit key (kdf 0); either is
 // the master key. Every chunk is sealed under the file key crypto::derive_file_key(master, salt), every index under the index
 // key crypto::derive_index_key(file key). A key of the other kind than the header's is a wrong key. open wipes its master and
-// key copies; the storage wipes its keys when it is freed, and a reader its own copy.
+// key copies (the KeySource it is given included); the storage wipes its file and index keys when it closes (close, or the last
+// release, which closes it: so when its last mount goes and at shutdown) and again when it is freed, and a reader its own copy
+// when the reader is freed.
 //
 // Opening (open):
 // - A new pack (create, and nothing at host; never with a window) gets a random salt, PackOptions' settings (std::invalid_argument
@@ -22,6 +24,8 @@
 //   it would have won once the loser let go). An identity that cannot be read fails the open with the system's error. Anything at
 //   the temporary name that is no regular file (a link, a folder, a device) is never removed, since no create made it: the open
 //   fails with PackError::create_blocked (text `"<host path>.create.tmp"` kCreateBlockedText; the script names its own path).
+//   A create in a folder that is itself being deleted (Windows: delete pending, its last handle still open) fails at once with
+//   not_found, as it will once the folder is gone (platform::File::open says so of every name in such a folder), never in_use.
 // - An existing pack is opened for reading and writing, or for reading only when the system refuses writing (access denied, or
 //   a read-only file system: read_only() is then true). With window the pack lies at window->offset for window->size bytes of
 //   the file (a pack inside an executable): it is read only, every offset in it is relative to window->offset, and nothing
@@ -203,6 +207,14 @@ bool in_use=false;
 // A create found something that is no regular file at "<host path>.create.tmp" (failure.message names it); it is left there.
 bool create_blocked=false;
 };
+#if defined(ZODIAC_TEST_HOOKS)
+class PackStorage;
+namespace testing {
+// Test hook: true when every byte of storage's file key and index key is zero (close wiped them). A test reads it after a close,
+// while the storage object itself is still alive (a shared_ptr held).
+bool pack_keys_wiped(const PackStorage& storage) noexcept;
+}
+#endif
 class PackStorage{
 public:
 using Log=std::function<void(std::string_view line)>;
@@ -303,6 +315,11 @@ std::expected<void,PackError> create_new(const PackOptions& options,const KeySou
 std::expected<void,PackError> read_existing(const KeySource& key);
 std::expected<void,PackError> try_footer(std::uint64_t footer_offset,const Footer& footer);
 void take_keys(crypto::Key& file_key) noexcept;
+// Zeroes file_key_ and index_key_ (crypto::wipe): close, with every lock held, and the destructor.
+void wipe_keys() noexcept;
+#if defined(ZODIAC_TEST_HOOKS)
+friend bool testing::pack_keys_wiped(const PackStorage& storage) noexcept;
+#endif
 // The *_writing functions need writer_mutex_. writable_writing claims the lock (claim_writing) when the storage lacks it.
 std::expected<void,vfs::FileError> writable_writing();
 std::expected<void,vfs::FileError> prepare_append_writing();
@@ -405,6 +422,16 @@ bool index;
 void pack_record_seals(std::vector<SealRecord>* log) noexcept;
 // After the next after successful writes of chunks (any storage), the one after fails with EIO, once; UINT64_MAX disarms.
 void pack_fail_chunk_write(std::uint64_t after) noexcept;
+// Where set_pack_hook's hook runs, once, in the next call (of any storage) that gets there:
+// - open_compare: PackStorage::open, an open of a pack already open, after it left the registry's lock and derived its key and
+//   before it takes the open storage's lock to compare keys (where a close of that storage may come);
+// - reader_snapshot: open_reader and open_mounted, after they copied what the reader needs under the lock and before they make it
+//   (where a close may come).
+enum class PackHookPoint{open_compare,reader_snapshot};
+// Runs hook(context) once at point (nullptr clears it).
+void set_pack_hook(PackHookPoint point,void(*hook)(void*),void* context) noexcept;
+// How many times PackStorage::open found the open storage it was to share closing meanwhile, and so waited and loaded again.
+std::uint64_t pack_open_closing_count() noexcept;
 }
 #endif
 }

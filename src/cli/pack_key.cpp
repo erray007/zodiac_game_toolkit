@@ -79,9 +79,11 @@ std::array<char,N> bytes{};
 ~SecretText(){crypto::wipe(bytes.data(),bytes.size());}
 };
 
-// The key in the file at path. When the file cannot be opened the error is empty and open_error holds the system's failure;
-// every other error is the whole line.
-std::expected<crypto::Key,std::string> read_key(const fs::path& path,std::error_code& open_error)
+// Every key below goes into the caller's key, which the caller wipes, never into a returned std::expected: a key returned that
+// way is copied out of a local that no one wipes.
+// The key in the file at path, into key. When the file cannot be opened the error is empty and open_error holds the system's
+// failure; every other error is the whole line.
+std::expected<void,std::string> read_key(const fs::path& path,std::error_code& open_error,crypto::Key& key)
 {
 auto file=platform::File::open(path,platform::FileAccess::read);
 if(!file){
@@ -101,7 +103,6 @@ std::string_view line(text.bytes.data(),size);
 if(line.ends_with("\r\n"))line.remove_suffix(2);
 else if(line.ends_with('\n'))line.remove_suffix(1);
 if(line.size()!=kHexDigits)return std::unexpected(damaged());
-crypto::Key key;
 for(std::size_t i=0;i<key.size();++i){
 const int high=hex_value(line[2*i]);
 const int low=hex_value(line[2*i+1]);
@@ -111,7 +112,7 @@ return std::unexpected(damaged());
 }
 key[i]=static_cast<std::uint8_t>(high<<4|low);
 }
-return key;
+return {};
 }
 
 // Adds a "*" line to .zodiac/.gitignore unless one is there, so git ignores everything in .zodiac/: the key, a temporary name of
@@ -143,22 +144,21 @@ if(auto written=file->write_at(text.size(),std::as_bytes(std::span(added)));!wri
 return {};
 }
 
-// The key in the file at path, read after another build made it (open_error as read_key's).
-std::expected<crypto::Key,std::string> read_made_key(const fs::path& path)
+// The key in the file at path, into key, read after another build made it (open_error as read_key's).
+std::expected<void,std::string> read_made_key(const fs::path& path,crypto::Key& key)
 {
 std::error_code open_error;
-auto existing=read_key(path,open_error);
+auto existing=read_key(path,open_error,key);
 if(!existing&&existing.error().empty())return std::unexpected(cannot("read",kKeyName,open_error));
 return existing;
 }
 
-std::expected<crypto::Key,std::string> create_key(const fs::path& folder,const fs::path& path,const fs::path& temporary)
+std::expected<void,std::string> create_key(const fs::path& folder,const fs::path& path,const fs::path& temporary,crypto::Key& key)
 {
 std::error_code error;
 fs::create_directories(folder,error);
 if(error)return std::unexpected(cannot("write",kKeyName,error));
 if(auto ignored=ignore_folder(folder);!ignored)return std::unexpected(std::move(ignored.error()));
-crypto::Key key;
 try{
 crypto::random_bytes(std::as_writable_bytes(std::span(key)));
 }
@@ -172,7 +172,7 @@ text.bytes[2*i]=digits[key[i]>>4];
 text.bytes[2*i+1]=digits[key[i]&0xFu];
 }
 text.bytes[kHexDigits]='\n';
-const auto fail=[&](std::string line)->std::expected<crypto::Key,std::string>{
+const auto fail=[&](std::string line)->std::expected<void,std::string>{
 crypto::wipe(key.data(),key.size());
 platform::discard_file(temporary);
 return std::unexpected(std::move(line));
@@ -181,7 +181,7 @@ return std::unexpected(std::move(line));
 const auto made_elsewhere=[&]{
 crypto::wipe(key.data(),key.size());
 platform::discard_file(temporary);
-return read_made_key(path);
+return read_made_key(path,key);
 };
 {
 auto file=platform::File::open(temporary,platform::FileAccess::create_secret);
@@ -207,35 +207,35 @@ const std::error_code synced=platform::sync_directory(folder);
 // The key has its name now, so the developer hears about it even when the folder's flush failed (and the build stops).
 platform::write_stdout_line(kCreatedLine);
 if(synced)return fail(cannot("write",kKeyName,synced));
-return key;
+return {};
 }
 }
 
-std::expected<crypto::Key,std::string> load_pack_key(const fs::path& root)
+std::expected<void,std::string> load_pack_key(const fs::path& root,crypto::Key& key)
 {
 std::error_code open_error;
-auto key=read_key(root/".zodiac"/"pack.key",open_error);
-if(!key&&key.error().empty())return std::unexpected(cannot("read",kKeyName,open_error));
-return key;
+auto read=read_key(root/".zodiac"/"pack.key",open_error,key);
+if(!read&&read.error().empty())return std::unexpected(cannot("read",kKeyName,open_error));
+return read;
 }
 
-std::expected<crypto::Key,std::string> load_or_create_pack_key(const fs::path& root)
+std::expected<void,std::string> load_or_create_pack_key(const fs::path& root,crypto::Key& key)
 {
 const fs::path folder=root/".zodiac";
 const fs::path path=folder/"pack.key";
 std::error_code open_error;
-auto key=read_key(path,open_error);
-if(key){
+auto read=read_key(path,open_error,key);
+if(read){
 // A temporary name a crash left behind is a second name of this key (a crash after the link) or a key never used (one before
 // it): either way it goes, and the folder stays ignored by git (a project from before the "*" line gets it now).
 discard_temp_keys(folder);
 if(auto ignored=ignore_folder(folder);!ignored){
-crypto::wipe(key->data(),key->size());
+crypto::wipe(key.data(),key.size());
 return std::unexpected(std::move(ignored.error()));
 }
-return key;
+return {};
 }
-if(!key.error().empty())return key;
+if(!read.error().empty())return read;
 if(platform::error_kind(open_error)!=platform::ErrorKind::not_found)return std::unexpected(cannot("read",kKeyName,open_error));
 // With no key, a temporary file may be another build's that is making the key right now: it stays until the key has its name.
 std::uint64_t bits=0;
@@ -249,6 +249,6 @@ constexpr char digits[]="0123456789abcdef";
 std::string name(kTempPrefix);
 for(int shift=60;shift>=0;shift-=4)name.push_back(digits[(bits>>shift)&0xFu]);
 name.append(kTempSuffix);
-return create_key(folder,path,folder/name);
+return create_key(folder,path,folder/name,key);
 }
 }

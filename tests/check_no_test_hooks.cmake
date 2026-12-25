@@ -3,12 +3,14 @@
 # The test test_no_test_hooks: the table hash seed hook (platform/entropy.hpp, compiled only with ZODIAC_TEST_HOOKS=ON) is absent from
 # every archive and executable of a tree without it, and present in a tree with it, so the check itself is shown to see it.
 # - ARCHIVES (the cores, zodiac_core and zodiac_core_release; separated by | so the list survives add_test's command line): llvm-nm lists
-#   the symbols test_hook_table_hash_seed, string_array_steps, pack_record_seals (pack/pack_storage.hpp), test_hook_elevation
-#   (core/library/library.hpp) and set_held_hook, set_decide_hook and decide_fallbacks (vfs/vfs.hpp) (any mangling) iff HOOKS. Each archive must also define fill_entropy, the hook's neighbour, so a
-#   listing that read nothing cannot pass. Release archives hold LLVM bitcode (full LTO), which llvm-nm reads.
+#   the symbols test_hook_table_hash_seed, string_array_steps, pack_record_seals, pack_keys_wiped, set_pack_hook and
+#   pack_open_closing_count (pack/pack_storage.hpp), test_hook_elevation (core/library/library.hpp), set_held_hook, set_decide_hook and
+#   decide_fallbacks (vfs/vfs.hpp), set_scan_hook (vfs/folder_source.hpp) and set_copy_faults (platform/file.hpp) (any mangling) iff
+#   HOOKS. Each archive must also define fill_entropy, the hook's neighbour, so a listing that read nothing cannot pass. Release archives
+#   hold LLVM bitcode (full LTO), which llvm-nm reads.
 # - BINARIES (linked executables, native code): the hooks' variable names ZODIAC_TABLE_HASH_SEED and ZODIAC_ARRAY_BLOCK_CACHE, the texts
-#   they read the environment with, are in the file iff HOOKS. Each must also hold "zodiac-dictionary 1" (serialize()'s header, in every core), so a read that found no
-#   text cannot pass.
+#   they read the environment with, are in the file iff HOOKS. Each must also hold "zodiac-dictionary 1" (serialize()'s header, in every
+#   core), so a read that found no text cannot pass.
 # - In every tree: no archive names mimalloc's functions (mi_malloc, mi_free, mi_new...) and no binary holds the text "mimalloc"; only the
 #   allocator experiment's tree (ZODIAC_BENCH_ALLOCATOR=mimalloc, which refuses to install or package) links it.
 # It fails naming each archive or executable that breaks the rule.
@@ -31,12 +33,12 @@ endif()
 if(NOT symbols MATCHES "[0-9a-fA-F-]+ +T +[^\r\n]*fill_entropy")
 message(FATAL_ERROR "check_no_test_hooks: ${NM} listed no definition of fill_entropy in ${archive}, so its symbols were not read")
 endif()
-# Every hooks-only symbol: the seed hook (platform/entropy.hpp), keys()'s step sums (types/array.hpp), the pack seal log, the elevation
-# stand-in (core/library/library.hpp), the lookup hooks and fallback count of the Vfs (vfs/vfs.hpp: set_held_hook, set_decide_hook,
-# decide_fallbacks) and, in Windows trees (PRIVATE_HEAP
-# ON), zodiac::heap::private_heap of the private heap (types/heap.cpp; elsewhere it is an inline wrapper that no core file calls, and
-# heap.cpp is empty).
-set(hooks test_hook_table_hash_seed string_array_steps pack_record_seals test_hook_elevation set_held_hook set_decide_hook decide_fallbacks)
+# Every hooks-only symbol: the seed hook (platform/entropy.hpp), keys()'s step sums (types/array.hpp), the pack seal log, key wipe
+# check, hook points and closing-branch count (pack/pack_storage.hpp), the elevation stand-in (core/library/library.hpp), the lookup
+# hooks and fallback count of the Vfs (vfs/vfs.hpp: set_held_hook, set_decide_hook, decide_fallbacks), the folder cache's scan hook
+# (vfs/folder_source.hpp), the copy faults (platform/file.hpp) and, in Windows trees (PRIVATE_HEAP ON), zodiac::heap::private_heap of
+# the private heap (types/heap.cpp; elsewhere it is an inline wrapper that no core file calls, and heap.cpp is empty).
+set(hooks test_hook_table_hash_seed string_array_steps pack_record_seals pack_keys_wiped set_pack_hook pack_open_closing_count test_hook_elevation set_held_hook set_decide_hook decide_fallbacks set_scan_hook set_copy_faults)
 if(PRIVATE_HEAP)
 list(APPEND hooks "4heap12private_heap")
 endif()

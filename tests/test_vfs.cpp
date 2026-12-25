@@ -14,6 +14,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -116,6 +118,22 @@ constexpr const char* data_variable="APPDATA";
 #else
 constexpr const char* data_variable="XDG_DATA_HOME";
 #endif
+// Whether short_name (an 8.3 name of a file just made) exists, so the 8.3 checks can run. A volume that makes no 8.3 names skips
+// them, except where ZODIAC_REQUIRE_8DOT3 is set (CI's Windows job turns 8.3 names on for its volume and sets it): a skip there
+// fails, so the checks can never pass by not running.
+bool has_short_names(const fs::path& short_name,std::string_view checks)
+{
+std::error_code ec;
+if(fs::exists(short_name,ec)){
+std::printf("8.3 %.*s checks ran\n",static_cast<int>(checks.size()),checks.data());
+return true;
+}
+#ifdef _WIN32
+if(std::getenv("ZODIAC_REQUIRE_8DOT3"))FAIL("the volume makes no 8.3 names, but ZODIAC_REQUIRE_8DOT3 asks for the 8.3 checks: "<<std::string(checks));
+#endif
+MESSAGE("the volume makes no 8.3 names; the 8.3 "<<std::string(checks)<<" checks were skipped");
+return false;
+}
 }
 
 TEST_CASE("parse_path normalizes separators, dots and mounts")
@@ -786,11 +804,7 @@ CHECK(read_vfs(vfs,"longfilename.ogg")==std::optional<std::string>("long"));
 // A real name with a tilde is found through the cache, in any case.
 CHECK(read_vfs(vfs,"a~b.txt")==std::optional<std::string>("tilde"));
 CHECK(read_vfs(vfs,"A~B.TXT")==std::optional<std::string>("tilde"));
-std::error_code ec;
-if(!fs::exists(temp.at("LONGFI~1.OGG"),ec)){
-MESSAGE("the volume makes no 8.3 names; only the long-name checks ran");
-return;
-}
+if(!has_short_names(temp.at("LONGFI~1.OGG"),"read"))return;
 for(const char* path:{"LONGFI~1.OGG","longfi~1.ogg"}){
 CAPTURE(path);
 FileError error{};
@@ -821,8 +835,7 @@ CHECK(error==FileError::not_found);
 // A file where the plain folder should be.
 temp.write("plain.txt","p");
 CHECK_FALSE(vfs.stat("PLAIN.TXT/a\xC4\x9F.ogg"));
-std::error_code ec;
-if(fs::exists(temp.at("Sesler/Alt/LONGFI~1.OGG"),ec)){
+if(has_short_names(temp.at("Sesler/Alt/LONGFI~1.OGG"),"plain folder")){
 for(const char* path:{"Sesler/Alt/LONGFI~1.OGG","sesler/ALT/longfi~1.ogg"}){
 CAPTURE(path);
 error={};
@@ -830,10 +843,283 @@ CHECK_FALSE(read_vfs(vfs,path,&error));
 CHECK(error==FileError::not_found);
 }
 }
-else MESSAGE("the volume makes no 8.3 names; the short-name checks were skipped");
 // Writes take the same route: a new non-ASCII name below an other-case plain folder lands in the real folder.
 REQUIRE(write_vfs(vfs,"SESLER/yeni\xC5\x9F.ogg","new"));
 CHECK(read_disk(temp.at("Sesler/yeni\xC5\x9F.ogg"))=="new");
+}
+
+// The other way a new name can be taken for another file, a letter NTFS's upcase table folds equal to another that Unicode's simple
+// upper case keeps apart, has no case to test: every pair of the BMP that NTFS folds equal (searched by making "x"+c and finding
+// it as "x"+RtlUpcaseUnicodeChar(c), Windows 11 24H2, NTFS) folds equal under fold_name too. Both go through platform::stored_name
+// and the same branch of FolderSource::resolve, which the 8.3 name reaches here.
+TEST_CASE("a new name the file system takes for another file (an 8.3 name) is ambiguous, and that file is left alone")
+{
+const TempDir temp;
+temp.write("longfilename.ogg","long");
+temp.write("A\xC4\x9F" "a\xC3\xA7/longfilename.ogg","inner");
+if(!has_short_names(temp.at("LONGFI~1.OGG"),"create"))return;
+Vfs vfs;
+REQUIRE(vfs.mount_folder("/",temp.dir(),true));
+for(const WriteMode mode:{WriteMode::truncate,WriteMode::append}){
+const auto opened=vfs.open_write("LONGFI~1.OGG",mode);
+REQUIRE_FALSE(opened);
+CHECK(opened.error().code==FileError::ambiguous);
+CHECK(opened.error().message=="\"LONGFI~1.OGG\" matches the existing \"longfilename.ogg\" on this file system; use another name or rename that one");
+}
+// The same below a non-ASCII folder, by another route that creates (write_file), and for a folder.
+const std::string bytes="over";
+const auto written=vfs.write_file("A\xC4\x9E" "A\xC3\x87/longfi~1.ogg",std::as_bytes(std::span(bytes)));
+REQUIRE_FALSE(written);
+CHECK(written.error().code==FileError::ambiguous);
+CHECK(written.error().message=="\"A\xC4\x9E" "A\xC3\x87/longfi~1.ogg\" matches the existing \"A\xC4\x9F" "a\xC3\xA7/longfilename.ogg\" on this file system; use another name or rename that one");
+const auto folder=vfs.create_directory("LONGFI~1.OGG",false);
+REQUIRE_FALSE(folder);
+CHECK(folder.error().code==FileError::ambiguous);
+CHECK(read_disk(temp.at("longfilename.ogg"))=="long");
+CHECK(read_disk(temp.at("A\xC4\x9F" "a\xC3\xA7/longfilename.ogg"))=="inner");
+CHECK(fs::is_regular_file(temp.at("longfilename.ogg")));
+}
+
+TEST_CASE("a create finds a file made behind the cache's back and opens it, never claiming it as its own")
+{
+const TempDir temp;
+fs::create_directories(temp.at("saves"));
+const auto old_time=fs::last_write_time(temp.at("saves"))-std::chrono::hours(1);
+fs::last_write_time(temp.at("saves"),old_time);
+const auto source=std::make_shared<FolderSource>(temp.dir(),false);
+Vfs vfs;
+REQUIRE(vfs.mount("/",source,true,nullptr));
+REQUIRE(vfs.list("saves",ListKind::files));
+// Another program makes the file, and the folder's time is set back, so the cached names (not racy) still lack it.
+const std::string name="saves/g\xC3\xBC" "nl\xC3\xBC" "k.txt";
+temp.write(name,"old");
+fs::last_write_time(temp.at("saves"),old_time);
+auto writer=source->open_write(name,WriteMode::append);
+REQUIRE(writer);
+const std::string more="+new";
+REQUIRE((*writer)->append(std::as_bytes(std::span(more))));
+REQUIRE((*writer)->commit());
+// Found, not made: discarding the writer leaves the other program's file.
+CHECK_FALSE((*writer)->discard());
+writer->reset();
+CHECK(read_disk(temp.at(name))=="old+new");
+}
+
+TEST_CASE("discard removes only a file its own open made, and only while the name still leads to it")
+{
+const TempDir temp;
+const auto source=std::make_shared<FolderSource>(temp.dir(),false);
+// Made by this open: removed.
+{
+auto made=source->open_write("made.txt",WriteMode::truncate);
+REQUIRE(made);
+REQUIRE((*made)->write_at(0,std::as_bytes(std::span("part",4))));
+CHECK((*made)->discard());
+CHECK_FALSE((*made)->discard());
+}
+CHECK_FALSE(fs::exists(temp.at("made.txt")));
+// Found by this open: kept, whatever the mode.
+temp.write("there.txt","kept");
+for(const WriteMode mode:{WriteMode::append,WriteMode::update}){
+auto found=source->open_write("there.txt",mode);
+REQUIRE(found);
+CHECK_FALSE((*found)->discard());
+}
+CHECK(read_disk(temp.at("there.txt"))=="kept");
+// Made by this open, then replaced under its name by another writer: the other writer's file stays.
+{
+auto made=source->open_write("swapped.txt",WriteMode::append);
+REQUIRE(made);
+temp.write("other.tmp","the other writer's");
+std::error_code error;
+REQUIRE(zodiac::platform::replace_file(temp.at("other.tmp"),temp.at("swapped.txt"),error));
+CHECK_FALSE((*made)->discard());
+}
+CHECK(read_disk(temp.at("swapped.txt"))=="the other writer's");
+}
+
+TEST_CASE("opens racing to make one new name: exactly one makes it, the others open that file, and every line is kept")
+{
+const TempDir temp;
+const auto source=std::make_shared<FolderSource>(temp.dir(),false);
+constexpr int writers=8;
+for(int round=0;round<20;++round){
+const std::string name=(round%2?"race ":"yar\xC4\xB1\xC5\x9F ")+std::to_string(round)+".log";
+std::vector<std::unique_ptr<zodiac::vfs::WriteTarget>> targets(writers);
+std::atomic<int> ready{0};
+std::atomic<int> failed{0};
+std::vector<std::thread> threads;
+for(int i=0;i<writers;++i){
+threads.emplace_back([&,i]{
+ready.fetch_add(1);
+while(ready.load()<writers)std::this_thread::yield();
+auto opened=source->open_write(name,WriteMode::append);
+if(!opened){
+failed.fetch_add(1);
+return;
+}
+const std::string line="writer "+std::to_string(i)+"\n";
+if(!(*opened)->append(std::as_bytes(std::span(line)))||!(*opened)->commit())failed.fetch_add(1);
+targets[static_cast<std::size_t>(i)]=std::move(*opened);
+});
+}
+for(std::thread& thread:threads)thread.join();
+REQUIRE(failed.load()==0);
+const std::string text=read_disk(temp.at(name));
+CHECK(std::ranges::count(text,'\n')==writers);
+// Only the open that made the file can discard it.
+int discarded=0;
+for(auto& target:targets)discarded+=target->discard()?1:0;
+CHECK(discarded==1);
+CHECK_FALSE(fs::exists(temp.at(name)));
+}
+}
+
+// A name a create finds taken although no scan can show it (a link that leads nowhere, which listings leave out; on Windows also a
+// name being deleted) is opened plainly at once, without scanning its folder round after round for an entry that never comes.
+TEST_CASE("a create at a name no scan can show opens it at once")
+{
+const TempDir temp;
+fs::create_directories(temp.at("saves"));
+std::error_code ec;
+fs::create_symlink("nowhere.txt",temp.at("saves/dangling.txt"),ec);
+if(ec){
+const bool on_ci=std::getenv("CI")!=nullptr||std::getenv("GITHUB_ACTIONS")!=nullptr;
+REQUIRE_MESSAGE(!on_ci,"the CI runner could not make a symbolic link");
+MESSAGE("this system cannot make a symbolic link; the check was skipped");
+return;
+}
+const auto source=std::make_shared<FolderSource>(temp.dir(),false);
+Vfs vfs;
+REQUIRE(vfs.mount("/",source,true,nullptr));
+REQUIRE(vfs.list("saves",ListKind::files));
+const std::uint64_t before=source->scans();
+REQUIRE(write_vfs(vfs,"saves/dangling.txt","through"));
+// One scan again after the taken create at most, never one per round.
+CHECK(source->scans()-before<=1);
+CHECK(read_disk(temp.at("saves/nowhere.txt"))=="through");
+// A seed open there makes the empty file it opens through the link, so it is seeded (made), though never claimed for discard.
+fs::create_symlink("also nowhere.txt",temp.at("saves/dangling seed.txt"),ec);
+REQUIRE_FALSE(ec);
+auto seeded=source->open_write("saves/dangling seed.txt",WriteMode::seed);
+REQUIRE(seeded);
+CHECK((*seeded)->made());
+CHECK_FALSE((*seeded)->discard());
+}
+
+// The same through the Vfs: an "r+" open of a name the written mount holds only as a link that leads nowhere continues the older
+// mount's file, whose bytes start the file the open makes through the link.
+TEST_CASE("an \"r+\" open through a link that leads nowhere starts from the older mount's bytes")
+{
+const TempDir temp;
+temp.write("old/saves/game.txt","older bytes");
+fs::create_directories(temp.at("new/saves"));
+std::error_code ec;
+fs::create_symlink("nowhere.txt",temp.at("new/saves/game.txt"),ec);
+if(ec){
+const bool on_ci=std::getenv("CI")!=nullptr||std::getenv("GITHUB_ACTIONS")!=nullptr;
+REQUIRE_MESSAGE(!on_ci,"the CI runner could not make a symbolic link");
+MESSAGE("this system cannot make a symbolic link; the check was skipped");
+return;
+}
+Vfs vfs;
+REQUIRE(vfs.mount_folder("/",temp.at("old"),false));
+REQUIRE(vfs.mount_folder("/",temp.at("new"),true));
+auto opened=vfs.open_write("saves/game.txt",WriteMode::seed);
+REQUIRE(opened);
+CHECK((*opened)->size()==11);
+REQUIRE((*opened)->commit());
+opened->reset();
+CHECK(read_disk(temp.at("new/saves/nowhere.txt"))=="older bytes");
+CHECK(read_disk(temp.at("old/saves/game.txt"))=="older bytes");
+}
+
+TEST_CASE("a seed open makes a new file, and opens one that is there as it is, never emptied")
+{
+const TempDir temp;
+const auto source=std::make_shared<FolderSource>(temp.dir(),false);
+{
+auto made=source->open_write("seeded.txt",WriteMode::seed);
+REQUIRE(made);
+CHECK((*made)->made());
+REQUIRE((*made)->write_at(0,std::as_bytes(std::span("seed",4))));
+}
+// Another writer's file found at the name: kept as it is, and not taken for this open's.
+auto again=source->open_write("seeded.txt",WriteMode::seed);
+REQUIRE(again);
+CHECK_FALSE((*again)->made());
+CHECK((*again)->size()==4);
+CHECK_FALSE((*again)->discard());
+again->reset();
+CHECK(read_disk(temp.at("seeded.txt"))=="seed");
+}
+
+#if defined(ZODIAC_TEST_HOOKS)
+// The folder cache's stamp rule (folder_source.hpp): a scan stores its names only when no change and no drop of its folder came
+// after it began. Through the scan hook, the folder gains a file between the scan and its store, the change is made known as this
+// source's own writes make it known (forget drops the folder), and the folder's time is set back as if unchanged: the scan's names
+// must not be stored, so the next lookup scans again and finds the file. Once for a folder with no entry, once for a cached one.
+TEST_CASE("a scan that a change or a drop of its folder came after stores nothing")
+{
+const TempDir temp;
+fs::create_directories(temp.at("d"));
+const auto old_time=fs::last_write_time(temp.at("d"))-std::chrono::hours(1);
+fs::last_write_time(temp.at("d"),old_time);
+const auto source=std::make_shared<FolderSource>(temp.dir(),false);
+Vfs vfs;
+REQUIRE(vfs.mount("/",source,true,nullptr));
+struct Change{
+const TempDir* temp;
+FolderSource* source;
+std::string name;
+fs::file_time_type time;
+};
+const auto change=[](void* context){
+const Change& state=*static_cast<const Change*>(context);
+state.temp->write("d/"+state.name,"x");
+state.source->forget("d/"+state.name);
+fs::last_write_time(state.temp->at("d"),state.time);
+};
+for(const bool cached:{false,true}){
+CAPTURE(cached);
+Change state{&temp,source.get(),cached?"second.txt":"first.txt",cached?old_time-std::chrono::minutes(1):old_time};
+// A cached folder is scanned again when its time changes.
+if(cached)fs::last_write_time(temp.at("d"),state.time);
+zodiac::vfs::testing::set_scan_hook(change,&state);
+REQUIRE(vfs.list("d",ListKind::files));
+const std::uint64_t before=source->scans();
+const auto listed=vfs.list("d",ListKind::files);
+REQUIRE(listed);
+CHECK(source->scans()==before+1);
+CHECK(std::ranges::count(*listed,state.name)==1);
+}
+zodiac::vfs::testing::set_scan_hook(nullptr,nullptr);
+std::printf("folder cache stamp rule checked\n");
+}
+#endif
+
+TEST_CASE("the folder cache keeps at most max_cached_folders folders, the least recently looked up going first")
+{
+const TempDir temp;
+constexpr std::size_t count=FolderSource::max_cached_folders+FolderSource::max_cached_folders/8;
+for(std::size_t i=0;i<count;++i)fs::create_directory(temp.at("d"+std::to_string(i)));
+const auto source=std::make_shared<FolderSource>(temp.dir(),false);
+Vfs vfs;
+REQUIRE(vfs.mount("/",source,true,nullptr));
+std::size_t most=0;
+for(std::size_t i=0;i<count;++i){
+REQUIRE(vfs.list("d"+std::to_string(i),ListKind::files));
+most=std::max(most,source->cached_folders());
+}
+CHECK(most==FolderSource::max_cached_folders);
+CHECK(source->cached_folders()<=FolderSource::max_cached_folders);
+CHECK(source->cached_folders()>=FolderSource::max_cached_folders*3/4);
+// The newest folder is still cached; the oldest went, and is scanned again.
+const std::uint64_t before=source->scans();
+REQUIRE(vfs.list("d"+std::to_string(count-1),ListKind::files));
+CHECK(source->scans()==before);
+REQUIRE(vfs.list("d0",ListKind::files));
+CHECK(source->scans()==before+1);
 }
 
 namespace {

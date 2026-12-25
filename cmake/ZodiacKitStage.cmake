@@ -4,7 +4,8 @@
 # and makes every zodiac build depend on it:
 # - lib/release/: libzodiac_release_stub.a, libzodiac_core_release.a, libangelscript.a, zodiac_manifest.obj (the application manifest
 #   resource every game links: the Segment Heap, asInvoker), zodiac_manifest_admin.obj (the same with requireAdministrator, linked instead with [release] run_as_admin), and crt/ with every toolchain file the captured link line names (ZODIAC_RELEASE_CRT_FILES,
-#   from zodiac_capture_release_link, which also writes link.txt and toolchain.txt there; call it first).
+#   from zodiac_capture_release_link, which also writes link.txt and toolchain.txt there; call it first). With ZODIAC_RELEASE_ORDER set,
+#   also order.txt, the function order link.txt names.
 # - bin/: ld.lld.exe from the toolchain, with the toolchain DLLs it loads (found through llvm-objdump's import tables, transitively), because the
 #   toolchain's ld.lld.exe is not self-contained (it loads libLLVM-<n>.dll and libc++.dll from its own folder).
 # - modules/static/: zodiac_mod_<name>.a for every module zodiac_add_module built with a static variant (renamed from libzodiac_mod_<name>_static.a),
@@ -42,6 +43,13 @@ add_custom_command(OUTPUT "${staged}" COMMAND "${CMAKE_COMMAND}" -E copy "$<TARG
 list(APPEND outputs "${staged}")
 list(APPEND install_lib "${staged}")
 endforeach()
+# The function order link.txt names (ZODIAC_RELEASE_ORDER, cmake/ZodiacReleaseFlags.cmake).
+if(NOT "${ZODIAC_RELEASE_ORDER_FILE}" STREQUAL "")
+set(staged "${release_lib}/order.txt")
+add_custom_command(OUTPUT "${staged}" COMMAND "${CMAKE_COMMAND}" -E copy "${ZODIAC_RELEASE_ORDER_FILE}" "${staged}" DEPENDS "${ZODIAC_RELEASE_ORDER_FILE}" VERBATIM)
+list(APPEND outputs "${staged}")
+list(APPEND install_lib "${staged}")
+endif()
 foreach(file IN LISTS ZODIAC_RELEASE_CRT_FILES)
 cmake_path(GET file FILENAME name)
 set(staged "${release_lib}/crt/${name}")

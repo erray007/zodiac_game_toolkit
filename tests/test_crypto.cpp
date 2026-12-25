@@ -731,6 +731,28 @@ CHECK(tag==reference_tag);
 }
 #endif
 
+namespace {
+// The derivations' keys as values, for comparing them here.
+crypto::Key password_key(std::string_view password,std::span<const std::uint8_t,16> salt,std::uint32_t kib,std::uint32_t passes)
+{
+crypto::Key key;
+crypto::derive_password_key(password,salt,kib,passes,key);
+return key;
+}
+crypto::Key file_key_of(const crypto::Key& master,std::span<const std::uint8_t,16> salt)
+{
+crypto::Key key;
+crypto::derive_file_key(master,salt,key);
+return key;
+}
+crypto::Key index_key_of(const crypto::Key& file_key)
+{
+crypto::Key key;
+crypto::derive_index_key(file_key,key);
+return key;
+}
+}
+
 TEST_CASE("derive_password_key is Argon2id with one lane")
 {
 // Single-lane Argon2id vectors of Monocypher 4.0.2's tests/vectors.h (generated there from libsodium): blocks, passes,
@@ -750,7 +772,7 @@ for(const Known& k:known){
 INFO(k.hash);
 const Bytes password=from_hex(k.password);
 const auto salt=array_of<std::array<std::uint8_t,16>>(from_hex(k.salt));
-const crypto::Key key=crypto::derive_password_key(std::string_view(reinterpret_cast<const char*>(password.data()),password.size()),salt,k.kib,k.passes);
+const crypto::Key key=password_key(std::string_view(reinterpret_cast<const char*>(password.data()),password.size()),salt,k.kib,k.passes);
 CHECK(Bytes(key.begin(),key.end())==from_hex(k.hash));
 }
 }
@@ -759,26 +781,26 @@ TEST_CASE("derive_password_key is deterministic for a salt and differs for anoth
 {
 std::array<std::uint8_t,16> salt{};
 for(std::size_t i=0;i<salt.size();++i)salt[i]=static_cast<std::uint8_t>(i*17+3);
-const crypto::Key first=crypto::derive_password_key("correct horse",salt,256,2);
-const crypto::Key again=crypto::derive_password_key("correct horse",salt,256,2);
+const crypto::Key first=password_key("correct horse",salt,256,2);
+const crypto::Key again=password_key("correct horse",salt,256,2);
 CHECK(first==again);
 std::array<std::uint8_t,16> other_salt=salt;
 other_salt[15]^=1;
-CHECK(crypto::derive_password_key("correct horse",other_salt,256,2)!=first);
-CHECK(crypto::derive_password_key("correct horsf",salt,256,2)!=first);
-CHECK(crypto::derive_password_key("correct horse",salt,264,2)!=first);
-CHECK(crypto::derive_password_key("correct horse",salt,256,3)!=first);
-CHECK(crypto::derive_password_key("",salt,crypto::kMinKdfKib,1)!=crypto::derive_password_key(std::string_view("\0",1),salt,crypto::kMinKdfKib,1));
+CHECK(password_key("correct horse",other_salt,256,2)!=first);
+CHECK(password_key("correct horsf",salt,256,2)!=first);
+CHECK(password_key("correct horse",salt,264,2)!=first);
+CHECK(password_key("correct horse",salt,256,3)!=first);
+CHECK(password_key("",salt,crypto::kMinKdfKib,1)!=password_key(std::string_view("\0",1),salt,crypto::kMinKdfKib,1));
 }
 
 TEST_CASE("derive_password_key refuses settings out of range")
 {
 const std::array<std::uint8_t,16> salt{};
-CHECK_THROWS_AS((void)crypto::derive_password_key("x",salt,crypto::kMinKdfKib-1,1),std::invalid_argument);
-CHECK_THROWS_AS((void)crypto::derive_password_key("x",salt,crypto::kMaxKdfKib+1,1),std::invalid_argument);
-CHECK_THROWS_AS((void)crypto::derive_password_key("x",salt,crypto::kMinKdfKib,0),std::invalid_argument);
-CHECK_THROWS_AS((void)crypto::derive_password_key("x",salt,crypto::kMinKdfKib,crypto::kMaxKdfPasses+1),std::invalid_argument);
-CHECK_NOTHROW((void)crypto::derive_password_key("x",salt,crypto::kMinKdfKib,crypto::kMaxKdfPasses));
+CHECK_THROWS_AS((void)password_key("x",salt,crypto::kMinKdfKib-1,1),std::invalid_argument);
+CHECK_THROWS_AS((void)password_key("x",salt,crypto::kMaxKdfKib+1,1),std::invalid_argument);
+CHECK_THROWS_AS((void)password_key("x",salt,crypto::kMinKdfKib,0),std::invalid_argument);
+CHECK_THROWS_AS((void)password_key("x",salt,crypto::kMinKdfKib,crypto::kMaxKdfPasses+1),std::invalid_argument);
+CHECK_NOTHROW((void)password_key("x",salt,crypto::kMinKdfKib,crypto::kMaxKdfPasses));
 CHECK(crypto::kDefaultKdfKib==8192);
 CHECK(crypto::kDefaultKdfPasses==3);
 CHECK(crypto::kMaxKdfKib==65536);
@@ -798,12 +820,12 @@ crypto::Key master;
 for(std::size_t i=0;i<master.size();++i)master[i]=static_cast<std::uint8_t>(i);
 std::array<std::uint8_t,16> salt;
 for(std::size_t i=0;i<salt.size();++i)salt[i]=static_cast<std::uint8_t>(100+i);
-const crypto::Key file_key=crypto::derive_file_key(master,salt);
+const crypto::Key file_key=file_key_of(master,salt);
 CHECK(Bytes(file_key.begin(),file_key.end())==from_hex("51a988cf5de401a222689a04fde7dd95d86de6d9e3efd8a227a072615a9a0159"));
 salt[0]^=1;
-CHECK(crypto::derive_file_key(master,salt)!=file_key);
+CHECK(file_key_of(master,salt)!=file_key);
 // hashlib.blake2b(b"zodiac pack index v1", key=bytes(range(32)), digest_size=32).
-const crypto::Key index_key=crypto::derive_index_key(master);
+const crypto::Key index_key=index_key_of(master);
 CHECK(Bytes(index_key.begin(),index_key.end())==from_hex("823f6d585dbfdd2f4b6386a809766caa2beec7b2b34184f5937226dcbbaba86a"));
 CHECK(index_key!=master);
 }

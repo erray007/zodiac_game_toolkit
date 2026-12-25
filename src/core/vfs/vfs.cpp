@@ -156,21 +156,21 @@ if(platform::error_kind(error)==platform::ErrorKind::not_found)return target;
 return std::unexpected(error);
 }
 // What writing the temporary file gave: a system error (EEXIST: the name is taken, another is tried; from: it was from that
-// failed), or a failure of its own (a read of from), and Windows' metadata warning.
+// failed), or a failure of its own (a read of from).
 struct TempWrite{
 std::error_code system;
 bool from=false;
 std::optional<MoveFailure> failure;
-std::error_code metadata;
 };
-// Replaces host file target with a new file that write(temp, plan) makes beside it (FileAccess::create_new or create_private, or
-// copy_file's create_new), by replace_file: the target is the old file or the complete new one, never a part. The name is held
-// from before the file exists until it is renamed or removed; the temporary file is removed (read-only or not) after any failure.
+// Replaces host file target with a new file that write(temp, plan, made) makes beside it (FileAccess::create_new or create_private,
+// or copy_file's create_new), setting made once the file exists, by replace_file: the target is the old file or the complete new
+// one, never a part. The name is held from before the file exists until it is renamed or removed; the temporary file is removed
+// (read-only or not) after any failure, and only when the write made it.
 // The new file takes target's POSIX mode before the rename, and a failure to give it aborts the replace. Without sync the result
 // survives a crash of the game, not necessarily one of the system; with sync the new file's data is flushed before the rename and
 // its folder (POSIX) after it.
 template<class Write>
-std::expected<void,MoveFailure> replace_host(const std::filesystem::path& target,bool sync,Write&& write,std::error_code& metadata)
+std::expected<void,MoveFailure> replace_host(const std::filesystem::path& target,bool sync,Write&& write)
 {
 const auto final=replacement_target(target);
 if(!final)return move_failed(Failure{detail::file_error(final.error()),{}},true);
@@ -178,16 +178,25 @@ const TempPlan plan{&*final,platform::stat_path(*final).has_value(),sync};
 for(int attempt=0;;++attempt){
 const HeldTemp held(temp_name());
 const std::filesystem::path temp=final->parent_path()/std::filesystem::path(held.name());
-TempWrite done=write(temp,plan);
+// A write that throws (no memory) leaves no part of its temporary file behind either; the throw goes on to the caller's guard.
+// Only a file the write made (made, set as soon as it exists) is removed then: a throw before that leaves the name alone.
+TempWrite done;
+bool made=false;
+try{
+done=write(temp,plan,made);
+}
+catch(...){
+if(made)platform::discard_file(temp);
+throw;
+}
 const bool taken=done.system&&platform::error_kind(done.system)==platform::ErrorKind::exists;
 if(taken&&attempt<8)continue;
 if(done.failure||done.system){
-// A name another writer holds is not ours to remove.
-if(!taken)platform::discard_file(temp);
+// Only a file this write made is ours to remove; a name another writer holds (taken) is not.
+if(made)platform::discard_file(temp);
 if(done.failure)return std::unexpected(std::move(*done.failure));
 return move_failed(Failure{detail::file_error(done.system),{}},!done.from);
 }
-metadata=done.metadata;
 std::error_code error;
 if(!platform::replace_file(temp,*final,error)){
 platform::discard_file(temp);
@@ -209,8 +218,8 @@ if(const std::error_code error=file.copy_mode(*plan.final))return error;
 if(plan.sync)if(auto synced=file.sync_data();!synced)return synced.error();
 return {};
 }
-// Writes bytes into a new file temp.
-TempWrite write_bytes(const std::filesystem::path& temp,const TempPlan& plan,std::span<const std::byte> bytes)
+// Writes bytes into a new file temp (made: replace_host's).
+TempWrite write_bytes(const std::filesystem::path& temp,const TempPlan& plan,bool& made,std::span<const std::byte> bytes)
 {
 TempWrite done;
 auto file=open_temp(temp,plan);
@@ -218,12 +227,13 @@ if(!file){
 done.system=file.error();
 return done;
 }
+made=true;
 if(auto written=file->write_at(0,bytes);!written)done.system=written.error();
 else done.system=finish_temp(*file,plan);
 return done;
 }
-// Copies reader's bytes into a new file temp.
-TempWrite write_reader(const std::filesystem::path& temp,const TempPlan& plan,Reader& reader,std::byte* buffer,std::size_t chunk)
+// Copies reader's bytes into a new file temp (made: replace_host's).
+TempWrite write_reader(const std::filesystem::path& temp,const TempPlan& plan,bool& made,Reader& reader,std::byte* buffer,std::size_t chunk)
 {
 TempWrite done;
 auto file=open_temp(temp,plan);
@@ -231,6 +241,7 @@ if(!file){
 done.system=file.error();
 return done;
 }
+made=true;
 const std::uint64_t size=reader.size();
 for(std::uint64_t at=0;at<size;){
 const auto wanted=static_cast<std::size_t>(std::min<std::uint64_t>(chunk,size-at));
@@ -340,6 +351,16 @@ const std::uint64_t at=size();
 if(at>std::numeric_limits<std::uint64_t>::max()-bytes.size())return std::unexpected(FileError::io);
 if(!bytes.empty())if(auto written=write_at(at,bytes);!written)return std::unexpected(written.error());
 return at+bytes.size();
+}
+
+bool WriteTarget::discard()
+{
+return false;
+}
+
+bool WriteTarget::made() const
+{
+return true;
 }
 
 std::expected<bool,MoveError> Source::rename(std::string_view,std::string_view)
@@ -845,6 +866,11 @@ return failure;
 }
 std::string prefix=target.mount->mount=="data:"?"data:/":"";
 if(!target.mount->at.empty())prefix.append(target.mount->at).push_back('/');
+// The path names nothing itself: only the one entry the file system takes it for is there to name.
+if(names->first.empty()){
+failure.message.append(" matches the existing ").append(quote_path(prefix+names->second)).append(" on this file system; use another name or rename that one");
+return failure;
+}
 failure.message.append(" matches both ").append(quote_path(prefix+names->first)).append(" and ").append(quote_path(prefix+names->second)).append("; rename one of them");
 return failure;
 }
@@ -1050,15 +1076,19 @@ if((*seed)->size()>source.max_file_size())return failed(FileError::disk_full);
 // end, after whatever another writer appends to the new copy meanwhile. The copy itself is appended too, so no positional write
 // ever reaches an append-mode target: into the new, empty file that puts the bytes where write_at would, and should another
 // writer make the file between the stat above and this open, its bytes are kept and the copy follows them on every system alike.
+// "r+" opens its copy with WriteMode::seed: should another writer make the file between the stat and this open, that file is
+// opened as it is and is the one "r+" continues, neither emptied nor seeded.
 const bool appending=mode==WriteMode::append;
-auto made=source.open_write(target.sub,appending?WriteMode::append:WriteMode::truncate);
+auto made=source.open_write(target.sub,appending?WriteMode::append:WriteMode::seed);
 if(!made)return fail(made.error());
 writer=std::move(*made);
-if(auto copied=fill(**seed,*writer,appending);!copied){
-// The file was made here for this copy (the mount lacked it): a part of it is not left behind. A pack stores nothing
-// before commit, so there it is only the target that goes.
+if(appending||writer->made())if(auto copied=fill(**seed,*writer,appending);!copied){
+// A file this open made for the copy is not left behind with a part of it, and only that file goes: one another writer
+// made under the name meanwhile, which this open found and appended to, stays (WriteTarget::discard). A pack stores
+// nothing before commit, so there it is only the target that goes.
+const std::optional<std::int64_t> before=source.before_change(target.sub);
+if(writer->discard())source.changed(target.sub,before,true);
 writer.reset();
-static_cast<void>(source.remove(target.sub,false));
 return failed(copied.error().code);
 }
 }
@@ -1266,19 +1296,6 @@ if(code==FileError::ambiguous&&end.mount)return ambiguous_failure(path,Target{en
 return Failure{code,{}};
 }
 
-void Vfs::warn_copy_metadata(std::string_view path,const std::error_code& error) const noexcept
-{
-if(!dev_mode())return;
-try{
-std::string line="warning: ";
-line.append(quote_path(path)).append(" was copied, but the time and attributes it took from its source could not be reset: ").append(reason_text(detail::file_error(error)));
-warn(line);
-}
-catch(...){
-report_internal_error("the copy's metadata reset",path);
-}
-}
-
 void Vfs::written(std::string_view path,const VfsPath& p,const End& end) noexcept
 {
 check_release_pack(path,p,end.source);
@@ -1363,28 +1380,26 @@ const auto same=same_file(from,to,**old_file,**new_file);
 if(!same)return std::unexpected(same.error());
 if(*same)return true;
 }
-std::error_code metadata;
 std::expected<void,MoveFailure> replaced;
 const std::optional<std::int64_t> before=target->source->before_change(target->sub);
 if(*old_file){
-// The system's copy makes the temporary file itself (O_EXCL, COPY_FILE_FAIL_IF_EXISTS), so it is never handed an existing file.
-replaced=replace_host(**new_file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan){
-const platform::CopyResult copied=platform::copy_file(**old_file,temp,platform::CopyOptions{true,plan.final,plan.sync});
-return TempWrite{copied.error,copied.from_failed,std::nullopt,copied.metadata};
-},metadata);
+// The system's copy makes the temporary file itself (O_EXCL, CREATE_NEW), so it is never handed an existing file.
+replaced=replace_host(**new_file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan,bool& made){
+const platform::CopyResult copied=platform::copy_file(**old_file,temp,platform::CopyOptions{true,plan.final,plan.sync,&made});
+return TempWrite{copied.error,copied.from_failed,std::nullopt};
+});
 }
 else{
 const auto reader=open_read(from);
 if(!reader)return move_failed(reader.error(),false);
 std::byte* const buffer=copy_buffer();
-replaced=replace_host(**new_file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan){return write_reader(temp,plan,**reader,buffer,copy_chunk);},metadata);
+replaced=replace_host(**new_file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan,bool& made){return write_reader(temp,plan,made,**reader,buffer,copy_chunk);});
 }
 if(!replaced){
 target->source->forget(target->sub);
 return std::unexpected(replaced.error());
 }
 target->source->changed(target->sub,before,false);
-if(metadata)warn_copy_metadata(to,metadata);
 written(to,*new_path,*target);
 return false;
 }
@@ -1420,9 +1435,8 @@ if(!target)return move_failed(target.error(),true);
 const auto file=target->source->host_file(target->sub,true);
 if(!file)return move_failed(end_failure(path,*target,file.error()),true);
 if(*file){
-std::error_code unused;
 const std::optional<std::int64_t> before=target->source->before_change(target->sub);
-const auto replaced=replace_host(**file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan){return write_reader(temp,plan,from,copy_buffer(),copy_chunk);},unused);
+const auto replaced=replace_host(**file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan,bool& made){return write_reader(temp,plan,made,from,copy_buffer(),copy_chunk);});
 if(!replaced){
 target->source->forget(target->sub);
 return std::unexpected(replaced.error());
@@ -1485,9 +1499,8 @@ if(!target)return std::unexpected(target.error());
 const auto file=target->source->host_file(target->sub,true);
 if(!file)return std::unexpected(end_failure(path,*target,file.error()));
 if(*file){
-std::error_code unused;
 const std::optional<std::int64_t> before=target->source->before_change(target->sub);
-const auto replaced=replace_host(**file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan){return write_bytes(temp,plan,bytes);},unused);
+const auto replaced=replace_host(**file,sync,[&](const std::filesystem::path& temp,const TempPlan& plan,bool& made){return write_bytes(temp,plan,made,bytes);});
 if(!replaced){
 target->source->forget(target->sub);
 return std::unexpected(replaced.error().failure);

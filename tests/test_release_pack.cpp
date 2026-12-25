@@ -630,3 +630,28 @@ CHECK((*storage)->stored_name("ASSETS/DOOR.OGG")==std::optional<std::string>("as
 CHECK(entry_bytes(**storage,"assets/door.ogg")=="door");
 REQUIRE((*storage)->close());
 }
+
+TEST_CASE("release_pack_key reads the payload's key, and forget_release_pack_key wipes and empties it in place")
+{
+const crypto::Key key=test_key(9);
+zodiac::GamePayload payload;
+payload.pack_key.assign(reinterpret_cast<const char*>(key.data()),key.size());
+crypto::Key read{};
+pack::release_pack_key(payload,read);
+CHECK(read==key);
+// The key's own buffer (a 32-byte key never fits a string's inline room): forget wipes it where it is and keeps it, so its
+// bytes can be read after the call.
+const char* const buffer=payload.pack_key.data();
+const std::size_t capacity=payload.pack_key.capacity();
+REQUIRE(capacity>=key.size());
+pack::forget_release_pack_key(payload);
+CHECK(payload.pack_key.empty());
+CHECK(payload.pack_key.data()==buffer);
+CHECK(payload.pack_key.capacity()==capacity);
+CHECK(std::all_of(buffer,buffer+key.size(),[](char c){return c=='\0';}));
+// A payload without a key (pack mode none) is left as it is, and reads as a zero key.
+pack::forget_release_pack_key(payload);
+CHECK(payload.pack_key.empty());
+pack::release_pack_key(payload,read);
+CHECK(std::all_of(read.begin(),read.end(),[](std::uint8_t byte){return byte==0;}));
+}

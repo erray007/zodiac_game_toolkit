@@ -24,6 +24,7 @@
 #include <array>
 #include <cstdlib>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -55,6 +56,7 @@
 #include <windows.h>
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace pack=zodiac::pack;
@@ -121,15 +123,13 @@ REQUIRE(out.good());
 std::shared_ptr<pack::PackStorage> make(const fs::path& path,const pack::KeySource& key,const pack::PackOptions& options=kFast)
 {
 auto storage=pack::PackStorage::open(path,key,true,options);
-if(!storage)INFO(storage.error().failure.message);
-REQUIRE(storage);
+REQUIRE_MESSAGE(storage,(storage?std::string():storage.error().failure.message));
 return std::move(*storage);
 }
 std::shared_ptr<pack::PackStorage> reopen(const fs::path& path,const pack::KeySource& key,std::optional<pack::PackLocation> window={})
 {
 auto storage=pack::PackStorage::open(path,key,false,{},window);
-if(!storage)INFO(storage.error().failure.message<<" / "<<zodiac::vfs::reason_text(storage.error().failure.code));
-REQUIRE(storage);
+REQUIRE_MESSAGE(storage,(storage?std::string():storage.error().failure.message+" / "+std::string(zodiac::vfs::reason_text(storage.error().failure.code))));
 return std::move(*storage);
 }
 // The text of a failed open: the pack's own text, else the reason.
@@ -180,7 +180,10 @@ pack::Index index_of(const std::string& file,const crypto::Key& key)
 REQUIRE(file.size()>=pack::kHeaderSize+pack::kMinIndexLength+pack::kFooterSize);
 const auto header=pack::decode_header(header_span(file));
 REQUIRE(header);
-const crypto::Key file_key=crypto::derive_index_key(crypto::derive_file_key(key,header->salt));
+crypto::Key derived;
+crypto::derive_file_key(key,header->salt,derived);
+crypto::Key file_key;
+crypto::derive_index_key(derived,file_key);
 pack::Footer footer;
 REQUIRE(pack::inspect_footer(footer_span(file,file.size()-pack::kFooterSize),file.size()-pack::kFooterSize,footer)==pack::FooterState::complete);
 std::string plain=file.substr(static_cast<std::size_t>(footer.index_offset),static_cast<std::size_t>(footer.index_length-pack::kTagSize));
@@ -771,6 +774,146 @@ REQUIRE(storage->close());
 CHECK(try_lock());
 }
 
+// close wipes the storage's keys under its exclusive lock, and a reader copies the file key under the shared lock it checks closed_
+// under, so a reader opened while the pack closes either is refused (not found) or reads the entry's real bytes, never bytes
+// opened with a wiped key (damaged). The window is a few instructions wide, so many rounds race close against a loop of opens.
+TEST_CASE("readers opened while the pack closes read its bytes or are refused, never a wiped key")
+{
+TempDir dir;
+const fs::path path=dir.path/"closing.zpk";
+const crypto::Key key=test_key(53);
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+}
+int refused=0;
+int read=0;
+for(int round=0;round<200;++round){
+const auto storage=reopen(path,key);
+std::atomic<bool> stop{false};
+std::atomic<int> bad{0};
+std::atomic<int> opened{0};
+std::atomic<int> missing{0};
+std::thread readers([&]{
+while(!stop.load(std::memory_order_relaxed)){
+for(const bool mounted:{false,true}){
+auto reader=mounted?storage->open_mounted("a",nullptr):storage->open_reader("a");
+if(!reader){
+if(reader.error()!=FileError::not_found)bad.fetch_add(1);
+missing.fetch_add(1);
+continue;
+}
+std::string bytes(5,'\0');
+if((*reader)->read_at(0,writable(bytes))!=5||bytes!="alpha")bad.fetch_add(1);
+opened.fetch_add(1);
+}
+}
+});
+// Stops and joins the readers whatever happens, so a failed check never leaves a joinable thread (std::terminate).
+struct Join{
+std::atomic<bool>& stop;
+std::thread& thread;
+~Join()
+{
+stop.store(true);
+if(thread.joinable())thread.join();
+}
+} join{stop,readers};
+while(opened.load()==0&&missing.load()==0)std::this_thread::yield();
+CHECK(storage->close());
+stop.store(true);
+readers.join();
+// Every outcome a correct pack allows is counted; only a damaged read or another error is bad, so this cannot fail by chance.
+CHECK(bad.load()==0);
+refused+=missing.load();
+read+=opened.load();
+}
+MESSAGE("readers that read: "<<read<<", refused after close: "<<refused);
+}
+
+#if defined(ZODIAC_TEST_HOOKS)
+namespace {
+void close_storage(void* storage)
+{
+static_cast<void>(static_cast<pack::PackStorage*>(storage)->close());
+}
+}
+
+// The open-while-closing branch of PackStorage::open, forced (testing::set_pack_hook): an open of a pack that is open already
+// shares that storage, unless it closes between the registry's lock and the key compare, as here. The open then waits for the
+// close and loads the pack again; it never compares its key against the closed storage's wiped one (a wrong key).
+TEST_CASE("an open that meets the same pack closing waits for it and loads it again, never taking the right key for a wrong one")
+{
+TempDir dir;
+const fs::path path=dir.path/"reopened.zpk";
+const crypto::Key key=test_key(54);
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+}
+for(const pack::PackLock lock:{pack::PackLock::at_open,pack::PackLock::at_first_change}){
+const auto first=reopen(path,key);
+const std::uint64_t before=pack::testing::pack_open_closing_count();
+pack::testing::set_pack_hook(pack::testing::PackHookPoint::open_compare,close_storage,first.get());
+const auto again=pack::PackStorage::open(path,key,false,{},std::nullopt,lock);
+pack::testing::set_pack_hook(pack::testing::PackHookPoint::open_compare,nullptr,nullptr);
+REQUIRE_MESSAGE(again,(again?std::string():again.error().failure.message));
+CHECK(pack::testing::pack_open_closing_count()==before+1);
+CHECK_FALSE(first->is_open());
+CHECK(again->get()!=first.get());
+CHECK(read_ok(**again,"a")=="alpha");
+}
+std::printf("pack open closing branch checked\n");
+}
+
+// A reader copies the file key under the lock it checks closed_ under: a close right after that copy (forced through the hook)
+// leaves the reader its own key, so it reads the entry's bytes, never bytes opened with the wiped key.
+TEST_CASE("a reader made just as the pack closes keeps the key it copied under the lock")
+{
+TempDir dir;
+const fs::path path=dir.path/"snapshot.zpk";
+const crypto::Key key=test_key(56);
+{
+const auto storage=make(path,key);
+add(*storage,"a","alpha");
+}
+for(const bool mounted:{false,true}){
+const auto storage=reopen(path,key);
+pack::testing::set_pack_hook(pack::testing::PackHookPoint::reader_snapshot,close_storage,storage.get());
+auto reader=mounted?storage->open_mounted("a",nullptr):storage->open_reader("a");
+pack::testing::set_pack_hook(pack::testing::PackHookPoint::reader_snapshot,nullptr,nullptr);
+REQUIRE(reader);
+REQUIRE(*reader);
+CHECK_FALSE(storage->is_open());
+CHECK(pack::testing::pack_keys_wiped(*storage));
+std::string bytes(5,'\0');
+CHECK((*reader)->read_at(0,writable(bytes))==5);
+CHECK(bytes=="alpha");
+}
+std::printf("pack reader key checked\n");
+}
+#endif
+
+#ifndef _WIN32
+// The delete-pending remap of PackStorage::open (029bb18) is for that case only: a create whose folder cannot be read for real
+// (a folder with no permissions) keeps its access denied, and is never told not found.
+TEST_CASE("a create in a folder this program may not read keeps access denied")
+{
+if(::geteuid()==0){
+MESSAGE("root reads every folder; the check was skipped");
+return;
+}
+TempDir dir;
+const fs::path closed=dir.path/"closed";
+fs::create_directories(closed/"inner");
+REQUIRE(::chmod(closed.c_str(),0)==0);
+const auto refused=pack::PackStorage::open(closed/"inner"/"save.zpk",test_key(55),true,kFast);
+::chmod(closed.c_str(),0700);
+REQUIRE_FALSE(refused);
+CHECK(refused.error().failure.code==FileError::access_denied);
+}
+#endif
+
 // The lock covers the writable life only: a reader that outlives close (a file object reading an entry) keeps the file open
 // but not locked, so the pack reopens for writing at once; while it is open for writing, another open still finds it locked.
 TEST_CASE("a reader that outlives close keeps no lock, and the pack reopens for writing")
@@ -1109,6 +1252,48 @@ CHECK(distinct.size()==seals.size());
 CHECK(chunks>1000);
 std::printf("pack seal log checked %zu seals, %zu of them chunks\n",seals.size(),chunks);
 }
+
+// The pack's keys leave memory when it closes: the file key and the index key read zero once close returns, for a pack made with a
+// raw key, one reopened with a password (Argon2id) and a windowed read-only one, while each storage object itself is still alive.
+TEST_CASE("closing a pack wipes its file key and index key")
+{
+TempDir dir;
+const crypto::Key key=test_key(21);
+const fs::path raw=dir.path/"raw.zpk";
+const fs::path secret=dir.path/"secret.zpk";
+{
+const auto made=make(raw,key);
+CHECK_FALSE(pack::testing::pack_keys_wiped(*made));
+add(*made,"a","alpha");
+REQUIRE(made->close());
+CHECK(pack::testing::pack_keys_wiped(*made));
+// A second close finds them wiped already and changes nothing.
+REQUIRE(made->close());
+CHECK(pack::testing::pack_keys_wiped(*made));
+}
+{
+const auto made=make(secret,std::string("a password"));
+add(*made,"b","beta");
+REQUIRE(made->flush());
+}
+const auto by_password=reopen(secret,std::string("a password"));
+CHECK(read_ok(*by_password,"b")=="beta");
+CHECK_FALSE(pack::testing::pack_keys_wiped(*by_password));
+REQUIRE(by_password->close());
+CHECK(pack::testing::pack_keys_wiped(*by_password));
+const std::uint64_t size=fs::file_size(raw);
+const auto windowed=reopen(raw,key,pack::PackLocation{0,size});
+CHECK(read_ok(*windowed,"a")=="alpha");
+// A reader keeps its own copy of the file key, so it reads on after the close; the storage's copies are gone.
+auto reader=windowed->open_reader("a");
+REQUIRE(reader);
+REQUIRE(windowed->close());
+CHECK(pack::testing::pack_keys_wiped(*windowed));
+std::string bytes(5,'\0');
+CHECK((*reader)->read_at(0,writable(bytes))==5);
+CHECK(bytes=="alpha");
+std::printf("pack keys wiped checked\n");
+}
 #endif
 
 namespace {
@@ -1380,6 +1565,27 @@ REQUIRE(storage->flush());
 CHECK_FALSE(fs::exists(temp));
 CHECK(read_ok(*reopen(path,key),"a")=="alpha");
 }
+
+TEST_CASE("a create in a folder that is being deleted fails at once with not_found, never in_use")
+{
+// The folder's legacy delete (FileDispositionInfo) with its handle still open leaves it delete pending: Win32 refuses every
+// create in it as access denied, and a create of the temporary file once read that as "taken", round after round, until in_use.
+TempDir dir;
+const fs::path folder=dir.path/"going";
+fs::create_directory(folder);
+const HANDLE held=CreateFileW(folder.c_str(),DELETE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+REQUIRE(held!=INVALID_HANDLE_VALUE);
+FILE_DISPOSITION_INFO marked{TRUE};
+const BOOL set=SetFileInformationByHandle(held,FileDispositionInfo,&marked,sizeof marked);
+if(!set)CloseHandle(held);
+REQUIRE(set);
+const auto refused=pack::PackStorage::open(folder/"save.zpk",test_key(48),true,kFast);
+CloseHandle(held);
+REQUIRE_FALSE(refused);
+CHECK_FALSE(refused.error().in_use);
+CHECK(refused.error().failure.code==FileError::not_found);
+CHECK_FALSE(fs::exists(folder));
+}
 #endif
 
 TEST_CASE("a compact's leftover goes once the pack is locked")
@@ -1445,6 +1651,92 @@ REQUIRE(result);
 INFO(result->output);
 return *result;
 }
+}
+
+// R1 of fix-wave-3 end to end: two programs (pack_create_probe) create one pack at the same moment, round after round, both let go
+// together by a go file once both are waiting. Each probe looks whether the pack is there and then waits for the other's look, so
+// in every round both opens begin with no pack there, as creates, deterministically. Each round exactly one create succeeds and
+// the other fails with in_use; the winner holds the pack until both have answered. Afterwards the pack's name leads to a whole
+// pack (it opens, with its key, and holds nothing) and no temporary file of either create is left. Each round has a folder and a
+// pack of its own, so nothing a scanner still holds from one round is in the next one's way.
+TEST_CASE("two programs creating one pack at once: one creates it, the other is told in_use, and the name only ever gets a whole pack")
+{
+TempDir dir;
+const fs::path probe=zodiac::path_from_utf8(ZODIAC_TEST_PACK_CREATE_PROBE);
+crypto::Key key;
+for(std::size_t i=0;i<key.size();++i)key[i]=static_cast<std::uint8_t>(0x3C^(i*11));
+constexpr int rounds=30;
+int first_won=0;
+int raced=0;
+for(int round=0;round<rounds;++round){
+CAPTURE(round);
+const fs::path signals=dir.path/("round "+std::to_string(round));
+fs::create_directories(signals);
+const fs::path path=signals/"raced.zpk";
+fs::path temp=path;
+temp+=".create.tmp";
+const fs::path go=signals/"go";
+const fs::path release=signals/"release";
+const auto file_of=[&signals](int side,const char* what){return signals/(std::string(what)+" "+std::to_string(side));};
+std::array<std::optional<std::expected<zodiac::platform::ProcessResult,std::string>>,2> results;
+std::array<std::thread,2> threads;
+for(int side=0;side<2;++side){
+threads[static_cast<std::size_t>(side)]=std::thread([&,side]{
+const std::vector<std::string> argv{zodiac::path_to_utf8(probe),zodiac::path_to_utf8(path),zodiac::path_to_utf8(file_of(side,"ready")),zodiac::path_to_utf8(go),zodiac::path_to_utf8(file_of(side,"checked")),zodiac::path_to_utf8(file_of(1-side,"checked")),zodiac::path_to_utf8(file_of(side,"done")),zodiac::path_to_utf8(release)};
+results[static_cast<std::size_t>(side)]=zodiac::platform::run_process(argv);
+});
+}
+// Released whatever happens below, so a failed check never leaves a probe waiting.
+struct Release{
+const fs::path& release;
+const fs::path& go;
+std::array<std::thread,2>& threads;
+~Release()
+{
+// No REQUIRE here: this may run while a failed one unwinds.
+std::ofstream{go,std::ios::binary};
+std::ofstream{release,std::ios::binary};
+for(std::thread& thread:threads)if(thread.joinable())thread.join();
+}
+} finish{release,go,threads};
+const auto wait=[](const fs::path& file){
+const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(60);
+while(!fs::exists(file)&&std::chrono::steady_clock::now()<end)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+return fs::exists(file);
+};
+REQUIRE(wait(file_of(0,"ready")));
+REQUIRE(wait(file_of(1,"ready")));
+put_bytes(go,"go");
+REQUIRE(wait(file_of(0,"done")));
+REQUIRE(wait(file_of(1,"done")));
+// Each done file: the outcome, then whether a pack was there as that probe looked, before either open.
+std::array<std::string,2> outcomes;
+std::array<bool,2> saw_none{};
+for(int side=0;side<2;++side){
+const std::string text=file_bytes(file_of(side,"done"));
+const std::size_t cut=text.find('\n');
+outcomes[static_cast<std::size_t>(side)]=text.substr(0,cut);
+saw_none[static_cast<std::size_t>(side)]=cut!=std::string::npos&&text.substr(cut+1)=="none";
+}
+INFO(outcomes[0]<<" / "<<outcomes[1]);
+CHECK(((outcomes[0]=="created"&&outcomes[1]=="in_use")||(outcomes[0]=="in_use"&&outcomes[1]=="created")));
+first_won+=outcomes[0]=="created"?1:0;
+raced+=saw_none[0]&&saw_none[1]?1:0;
+put_bytes(release,"release");
+for(std::thread& thread:threads)thread.join();
+for(const auto& result:results){
+REQUIRE(result);
+REQUIRE(*result);
+INFO((*result)->output);
+CHECK((*result)->exit_code==0);
+}
+// A whole pack under the name, and nothing left under the temporary one.
+CHECK(reopen(path,key)->list().empty());
+CHECK_FALSE(fs::exists(temp));
+}
+MESSAGE("the first probe created the pack in "<<first_won<<" of "<<rounds<<" rounds; both opens began before the pack existed in "<<raced);
+// The barrier makes every round one in which both opens began as creates with no pack there, the race R1 is about.
+CHECK(raced==rounds);
 }
 
 // Not a test on its own: run by run_helper as a second program (it does nothing when ZODIAC_PACK_HELPER is not set).

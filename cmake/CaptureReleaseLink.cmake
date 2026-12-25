@@ -9,7 +9,8 @@
 # native objects, and lld ignores the LTO options when no input is bitcode.
 # - <release_lib_dir>/link.txt: one argument per line. Every file of the toolchain becomes {release_lib}/crt/<file name> (an -l library is resolved the way
 #   lld's MinGW driver does under -Bstatic, lib<name>.a then <name>.lib in each -L folder in order, and the -L folders are dropped), the output path
-#   becomes {output} and the placeholder object {inputs}. cli/linker.hpp expands it.
+#   becomes {output} and the placeholder object {inputs}. The function order file (ZODIAC_RELEASE_ORDER_FILE) becomes {release_lib}/order.txt,
+#   where zodiac_kit_stage copies it. cli/linker.hpp expands it.
 # - <release_lib_dir>/toolchain.txt: "llvm-mingw <version> <crt> <arch>" without a line break, e.g. "llvm-mingw 20261104 ucrt x86_64": the version from
 #   the toolchain's .stamp (written by bootstrap.py), ucrt when the linked libmsvcrt.a is the toolchain's libucrt.a (msvcrt otherwise), the arch from the driver's target.
 # Sets ZODIAC_RELEASE_CRT_FILES in the caller's scope to the absolute toolchain files link.txt names, in link order; zodiac_kit_stage copies them to <release_lib_dir>/crt.
@@ -129,6 +130,10 @@ set(static TRUE)
 elseif(argument MATCHES "^(-Bdynamic|--Bdynamic|-dy|-call_shared)$")
 set(static FALSE)
 endif()
+if(NOT "${ZODIAC_RELEASE_ORDER_FILE}" STREQUAL "" AND argument STREQUAL "-Xlink=-order:@${ZODIAC_RELEASE_ORDER_FILE}")
+list(APPEND lines "-Xlink=-order:@{release_lib}/order.txt")
+continue()
+endif()
 if(argument MATCHES "^-L(.+)$")
 set(dir "${CMAKE_MATCH_1}")
 _zodiac_path_key(key "${dir}/")
@@ -209,6 +214,10 @@ list(FIND lines "{inputs}" inputs_at)
 list(FIND lines "{output}" output_at)
 if(inputs_at EQUAL -1 OR output_at EQUAL -1)
 message(FATAL_ERROR "Cannot capture the release link line: the placeholder object or the output is missing from it:\n${driver_output}")
+endif()
+# The function order file is in the line under its kit name, or a path of this machine went through in another form (-Wl, splits at a comma).
+if(NOT "${ZODIAC_RELEASE_ORDER_FILE}" STREQUAL "" AND NOT "-Xlink=-order:@{release_lib}/order.txt" IN_LIST lines)
+message(FATAL_ERROR "Cannot capture the release link line: it does not name the function order file ${ZODIAC_RELEASE_ORDER_FILE} as one argument (a path with a comma cannot be used):\n${driver_output}")
 endif()
 # The C runtime the toolchain links by default: llvm-mingw's UCRT flavour installs its libucrt.a as libmsvcrt.a.
 set(crt "")
