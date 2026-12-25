@@ -181,7 +181,7 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  	return asSUCCESS;
  }
 
-@@ -2168,6 +2228,50 @@ void asCContext::PrepareScriptFunction()
+@@ -2168,6 +2228,66 @@ void asCContext::PrepareScriptFunction()
  	}
  }
 
@@ -229,29 +229,38 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 +	return true;
 +}
 +
++// Zodiac (altered source): stops the execution before the instruction at bc when it was asked to abort and can stop there. Out of line,
++// so that the loop in ExecuteNext is compiled as if it did not call this.
++// internal
++bool asCContext::StopForAbort(asDWORD *bc, asDWORD *sp, asDWORD *fp)
++{
++	if( !m_doAbort || m_status != asEXECUTION_ACTIVE || !CanAbortAt(bc) )
++		return false;
++
++	m_regs.programPointer    = bc;
++	m_regs.stackPointer      = sp;
++	m_regs.stackFramePointer = fp;
++
++	m_status = asEXECUTION_SUSPENDED;
++	return true;
++}
++
  void asCContext::CallInterfaceMethod(asCScriptFunction *func)
  {
  	// Resolve the interface method using the current script type
-@@ -2478,6 +2582,18 @@ static const void *const dispatch_table[256] = {
+@@ -2478,6 +2598,11 @@ static const void *const dispatch_table[256] = {
 
  			// Pop arguments from stack
  			l_sp += w;
 +
 +// Zodiac (altered source): a destructor at the end of the function may have asked to abort, and nothing else would stop before the
 +// next statement.
-+			if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
-+			{
-+				m_regs.programPointer    = l_bc;
-+				m_regs.stackPointer      = l_sp;
-+				m_regs.stackFramePointer = l_fp;
-+
-+				m_status = asEXECUTION_SUSPENDED;
++			if( m_regs.doProcessSuspend && StopForAbort(l_bc, l_sp, l_fp) )
 +				return;
-+			}
  		}
  		NEXT_INSTRUCTION();
 
-@@ -3024,7 +3140,8 @@ static const void *const dispatch_table[256] = {
+@@ -3024,7 +3149,8 @@ static const void *const dispatch_table[256] = {
  			if( m_regs.doProcessSuspend )
  			{
  				// Should the execution be suspended?
@@ -261,7 +270,7 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  				{
  					m_regs.programPointer    = l_bc;
  					m_regs.stackPointer      = l_sp;
-@@ -3207,7 +3324,8 @@ static const void *const dispatch_table[256] = {
+@@ -3207,7 +3333,8 @@ static const void *const dispatch_table[256] = {
  				if( m_regs.doProcessSuspend )
  				{
  					// Should the execution be suspended?
@@ -271,98 +280,63 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  					{
  						m_regs.programPointer    = l_bc;
  						m_regs.stackPointer      = l_sp;
-@@ -3269,6 +3387,18 @@ static const void *const dispatch_table[256] = {
+@@ -3269,6 +3396,11 @@ static const void *const dispatch_table[256] = {
  			}
  		}
  		l_bc += 1+AS_PTR_SIZE;
 +
 +// Zodiac (altered source): the destructor may have asked to abort, and a native function could be called before the next
 +// statement.
-+		if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
-+		{
-+			m_regs.programPointer    = l_bc;
-+			m_regs.stackPointer      = l_sp;
-+			m_regs.stackFramePointer = l_fp;
-+
-+			m_status = asEXECUTION_SUSPENDED;
++		if( m_regs.doProcessSuspend && StopForAbort(l_bc, l_sp, l_fp) )
 +			return;
-+		}
  		NEXT_INSTRUCTION();
 
  	INSTRUCTION(asBC_LOADOBJ):
-@@ -3287,6 +3417,17 @@ static const void *const dispatch_table[256] = {
+@@ -3287,6 +3419,10 @@ static const void *const dispatch_table[256] = {
  		*(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asPWORD(m_regs.objectRegister);
  		m_regs.objectRegister = 0;
  		l_bc++;
 +
 +// Zodiac (altered source): here an abort that waited for the returned object to be stored takes effect, see CanAbortAt.
-+		if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
-+		{
-+			m_regs.programPointer    = l_bc;
-+			m_regs.stackPointer      = l_sp;
-+			m_regs.stackFramePointer = l_fp;
-+
-+			m_status = asEXECUTION_SUSPENDED;
++		if( m_regs.doProcessSuspend && StopForAbort(l_bc, l_sp, l_fp) )
 +			return;
-+		}
  		NEXT_INSTRUCTION();
 
  	INSTRUCTION(asBC_GETOBJ):
-@@ -3336,6 +3477,17 @@ static const void *const dispatch_table[256] = {
+@@ -3336,6 +3472,10 @@ static const void *const dispatch_table[256] = {
  			*d = s;
  		}
  		l_bc += 1+AS_PTR_SIZE;
 +
 +// Zodiac (altered source): as in FREE.
-+		if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
-+		{
-+			m_regs.programPointer    = l_bc;
-+			m_regs.stackPointer      = l_sp;
-+			m_regs.stackFramePointer = l_fp;
-+
-+			m_status = asEXECUTION_SUSPENDED;
++		if( m_regs.doProcessSuspend && StopForAbort(l_bc, l_sp, l_fp) )
 +			return;
-+		}
  		NEXT_INSTRUCTION();
 
  	INSTRUCTION(asBC_CHKREF):
-@@ -4454,6 +4606,17 @@ static const void *const dispatch_table[256] = {
+@@ -4454,6 +4594,10 @@ static const void *const dispatch_table[256] = {
  			l_sp = m_regs.stackPointer;
  			l_fp = m_regs.stackFramePointer;
 
 +// Zodiac (altered source): a native function called through a handle may have asked to abort.
-+			if( m_status == asEXECUTION_ACTIVE && m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
-+			{
-+				m_regs.programPointer    = l_bc;
-+				m_regs.stackPointer      = l_sp;
-+				m_regs.stackFramePointer = l_fp;
-+
-+				m_status = asEXECUTION_SUSPENDED;
++			if( m_regs.doProcessSuspend && StopForAbort(l_bc, l_sp, l_fp) )
 +				return;
-+			}
 +
  			// If status isn't active anymore then we must stop
  			if( m_status != asEXECUTION_ACTIVE )
  				return;
-@@ -4651,6 +4814,17 @@ static const void *const dispatch_table[256] = {
+@@ -4651,6 +4795,10 @@ static const void *const dispatch_table[256] = {
  			*d = s;
  		}
  		l_bc += 1+AS_PTR_SIZE;
 +
 +// Zodiac (altered source): as in FREE.
-+		if( m_regs.doProcessSuspend && m_doAbort && CanAbortAt(l_bc) )
-+		{
-+			m_regs.programPointer    = l_bc;
-+			m_regs.stackPointer      = l_sp;
-+			m_regs.stackFramePointer = l_fp;
-+
-+			m_status = asEXECUTION_SUSPENDED;
++		if( m_regs.doProcessSuspend && StopForAbort(l_bc, l_sp, l_fp) )
 +			return;
-+		}
  		NEXT_INSTRUCTION();
 
  	INSTRUCTION(asBC_JLowZ):
-@@ -4928,7 +5102,8 @@ static const void *const dispatch_table[256] = {
+@@ -4928,7 +5076,8 @@ static const void *const dispatch_table[256] = {
  			if( m_regs.doProcessSuspend )
  			{
  				// Should the execution be suspended?
@@ -375,12 +349,13 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
 --- a/angelscript/source/as_context.h
 +++ b/angelscript/source/as_context.h
-@@ -174,6 +174,11 @@ public:
+@@ -174,6 +174,12 @@ public:
  	void CallScriptFunction(asCScriptFunction *func);
  	void CallInterfaceMethod(asCScriptFunction *func);
  	void PrepareScriptFunction();
-+// Zodiac (altered source): see its definition.
-+	bool CanAbortAt(const asDWORD *bc) const;
++// Zodiac (altered source): see their definitions.
++	__attribute__((noinline)) bool CanAbortAt(const asDWORD *bc) const;
++	__attribute__((noinline)) bool StopForAbort(asDWORD *bc, asDWORD *sp, asDWORD *fp);
 +// Zodiac (altered source): whether the execution is about to stop, so a native function that assigns object after object has no more
 +// opAssign to call. The result of an assignment does not reach it.
 +	bool IsStopping() const { return m_doAbort || m_status == asEXECUTION_EXCEPTION; }

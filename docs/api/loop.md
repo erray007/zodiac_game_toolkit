@@ -277,7 +277,7 @@ void coroutine::cancel()
 Stops the coroutine where it waits. It never runs again, and its local variables and objects go as when a function ends, before `cancel` returns.
 
 - Cancelling a coroutine that has already ended does nothing. One that has not had its first turn yet never runs at all.
-- A coroutine may cancel itself, through a handle to itself. It stops at that call, and `try` cannot catch it. When a destructor makes the call, the coroutine stops once the cleaning up it belongs to is done.
+- A coroutine may cancel itself, through a handle to itself. It stops at that call: apart from the destructors of its objects, nothing else of it runs, and `try` cannot catch it. When a destructor makes the call, the coroutine stops once the cleaning up it belongs to is done, before a `catch` block would begin.
 - The destructors of its objects run during the call. They may start and cancel other coroutines (the objects of one they cancel go a moment later, still during the first `cancel`), but they cannot wait; see [Where waiting is impossible](#where-waiting-is-impossible).
 
 ```angelscript

@@ -819,8 +819,12 @@ CHECK(loop.run(
 "void second(){try{string s=suspend_and_fail();note(\"never\");}catch{note(exception_info());}note(\"on\");}\n"
 "void third(){try{string s=abort_and_fail()+\"x\";note(\"never\");}catch{note(\"never\");}note(\"never\");}\n"
 "void fourth(){string s=abort_and_fail();note(\"never\");}\n"
-"void main(){coroutine a(first);coroutine b(second);coroutine c(third);coroutine d(fourth);wait(5);note(a.error);note(b.error);note(c.error);note(d.error);}")==MainEnd::finished);
-CHECK(loop.noted=="!failed! failed on failed  the coroutine did not finish (execution state 2) the coroutine did not finish (execution state 2) ");
+"funcdef string maker();\n"
+"void fifth(){maker@ f=abort_and_fail;try{string s=f()+\"x\";note(\"never\");}catch{note(\"never\");}note(\"never\");}\n"
+"void main(){coroutine a(first);coroutine b(second);coroutine c(third);coroutine d(fourth);coroutine e(fifth);wait(5);\n"
+"note(a.error);note(b.error);note(c.error);note(d.error);note(e.error);}")==MainEnd::finished);
+const std::string stopped="the coroutine did not finish (execution state 2) ";
+CHECK(loop.noted=="!failed! failed on failed  "+stopped+stopped+stopped);
 }
 
 TEST_CASE("wherever a script stops, nothing it had left to run runs, nothing leaks and no crash is lost")
