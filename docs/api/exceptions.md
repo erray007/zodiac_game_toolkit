@@ -29,9 +29,9 @@ string reason = exception_info(); // "index out of range"
 }
 ```
 
-An exception nobody catches ends `main()`. The game then reports `<script>:<line>: runtime error: <text>`, followed by one line per function on the call stack, `  at <function> (<script>:<line>)`, and exits with code 1. A release built with `[build] strip_debug_info` cannot name lines: it reports ` (line unknown)` after the text.
+An exception nobody catches ends `main()`. The game then reports `<script>:<line>: runtime error: <text>`, followed by one line per function on the call stack, `  at <function> (<script>:<line>)`, and exits with code 1. When a class's constructor throws while Zodiac creates an array with a length, as in `array<Enemy> enemies(2)`, the first line names only the main script, without a line number, and the call stack below it shows where the array was created. A release built with `[build] strip_debug_info` cannot name lines: it reports ` (line unknown)` after the text.
 
-An exception nobody catches while a global variable gets its first value stops the game before `main()` starts. The report is `<script>:<line>:<column>: error: Failed to initialize global variable '<name>'`, then `<script>:<line>: runtime error: <text>` with the line that threw. When the exception comes from Zodiac creating an array's objects, as in `array<Enemy> enemies(2)` with a constructor that throws, that line is the variable's own, and the text is `An exception occurred in a nested call`.
+An exception nobody catches while a global variable gets its first value stops the game before `main()` starts. The report is `<script>:<line>:<column>: error: Failed to initialize global variable '<name>'`, then `<script>:<line>: runtime error: <text>` with the line that threw. When the constructor of `Enemy` throws while Zodiac creates an array's objects, the text is `An exception occurred in a nested call` and the line is not the constructor's: for an array created with a length, as in `array<Enemy> enemies(2)`, it is the variable's own line, and for `enemies.resize(2)` it is the line of that call.
 
 [Back to contents](#contents)
 
