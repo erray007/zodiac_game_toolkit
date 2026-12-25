@@ -159,4 +159,15 @@ The implementer's choices, for the owner to look at:
 
 CI 51854265091 on 9c6677e is green on every job. The Windows gate drew the Xeon 8573C for the first time on this branch, the processor of the earlier dictionary slowdown, and passes there: 47 operations within their limits, geometric mean 0.9984 against main. The Linux benchmark passes all 47 operations on an EPYC 9V45, so the slow string construction noted above does not show on every AMD processor. Hello is 3 675 648 bytes. A 5 ms wait, median of 200: 5.105 ms on Windows, 5.063 ms on Linux. The slow test in `test_pack_mount` took 14.9 s.
 
-1. The third review of Task 2, of 184dae4..9c6677e, is running.
+Third review, of 184dae4..9c6677e: **ready, Task 2 is done.** All five findings are fixed at their cause; no lost crash, late stop, leak or double release was found. Left, to be fixed with Task 3 and reviewed there:
+
+- Minor 1: `cmake/Dependencies.cmake` and `THIRD_PARTY_LICENSES` say a request to abort "never takes the place of an exception". It does when it came first, or when a `try` would have caught the exception.
+- Minor 2: no test catches the fault "can: any call" in `CanAbortAt`. One is possible: a method without arguments on a returned value in a `return`, `return text().used_method();`, with a test method registered on `string`. No visible effect with today's API.
+- Nit 1: `main()`'s "did not finish" line prints a constant state, so another state, such as an error, would be named wrongly.
+- Nit 2, by reading: after any destructor the engine makes a pending request again, which turns "behind an exception" into "before it". No caller today pops a crashed call, destroys an object and only then raises.
+
+## Task 3: `exit` and the end of the game
+
+To know from the review: `Abort` alone does not end the game when nothing runs below the context, so `exit()` needs its own flag in the scheduler. For the owner, once it is built: what `exit(0)` means when the clean-up behind an uncaught crash of `main()` calls it.
+
+1. Task 3 is being implemented, with Task 2's leftovers first. Then a green CI and a review of it.
