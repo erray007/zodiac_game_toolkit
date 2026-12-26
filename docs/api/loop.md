@@ -337,7 +337,9 @@ Other objects can hold each other in a ring. If a player has a handle to its ene
 - An object of this kind that is in no ring and was made not long ago usually goes in the next moment in which your game waits. A ring, or an object that has been there for a while, usually goes within a second or two. In a game with many thousands of such objects it can take longer, up to about a minute.
 - Zodiac uses the time in which your game has nothing to do, so your waits end on time. In a loop that never has such time, it takes up to a fifth of the time for this, and only while there is something to look for.
 - During one long wait in which no part of your script runs, Zodiac does not begin to look for rings. It goes on once something runs again. A script that never waits is taken care of as well, while it makes new objects.
+- Zodiac looks sooner when many such objects have been added, or when your arrays, strings and dictionaries have grown by many megabytes. Until then, some thousands of forgotten objects or some tens of megabytes can still be there; in a game that uses much memory, about as much again as it uses, or somewhat more if it never waits. To let large data go at once, hold it with a handle, such as `array<uint8>@ picture`, and set that to `null`. `clear` is not enough, as it keeps the memory.
 - An object goes before the ones that only it holds. In a ring, any object may go first, so in its destructor the others may already have run theirs.
+- Do not keep such an object from inside its own destructor, for example by putting it into a global variable. It stays, but it can lose its handles and what is in its dictionaries, even if it was in no ring.
 - Their destructors run between two turns, or when your script makes a new object of this kind. They may start and cancel coroutines and call [exit](#exit), but they cannot wait. While a destructor runs, the rest of the game stands still, so keep it short.
 
 When something has to happen at a certain moment, such as saving, do it in a function that you call yourself instead of in the destructor of such an object. You can also end a ring yourself when you no longer need it, by setting one of its handles to `null`. Then nothing has to look for it, and its objects usually go sooner:
@@ -367,7 +369,7 @@ wait(5);
 }
 ```
 
-An exception in a constructor can leave an object without some of its members. The destructor of its class does not run then, as it could not use them.
+An exception in a constructor can leave an object without some of its members. When a string, an array or another object is among the missing ones, the destructor does not run, as it could not use it. When only numbers and handles are missing, the destructor does run, and finds `0` and `null` in them. For a class with a base class, each of the two destructors runs or does not run by this rule, for all members its class has, the inherited ones included.
 
 [Back to contents](#contents)
 
