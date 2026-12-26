@@ -263,6 +263,16 @@ Second review, of 3a18467..19d65da: not ready. All six findings are fixed at the
 - Nit 2: the first lines of `sdl_window.cpp` and `window_part.hpp` still say that `close()` ends all of SDL.
 - Nit 3: one Windows test needs the whole run to end within 3.9 seconds, which a stalled machine could miss.
 
+Second fix round for all six, not yet reviewed: 11b5d8c (code and docs), f8ce545 (tests). Reported by the implementer:
+
+- The race of the question and the end of a session is not closed: one Windows call takes in every sent message that is there, and a way around that would need extra threads, fibers or hooks. `window.md` now says that very rarely Windows ends the game without the seconds to save. Under Wine 1 of 60 and 3 of 60 of the reviewer's probes still lose the time; they send both messages directly after each other, which real Windows should do far less often.
+- A test without guesses about time now notices when the fix in `pump()` is removed, and the end told straight after the answer is tested again.
+- During the time to save the clipboard behaves as if there were no window, so it can no longer end that time. This also holds when the shutdown is called off.
+- A window opened again is tested as open, focused, still there after the time, and able to take a request.
+- 46 of 46 on the Linux preset, `test_window` clean under AddressSanitizer, 22 runs under Wine passed, 12 of them under load.
+
+CI 51924213492 runs on f8ce545.
+
 ## Memory grows in a long run (to do behind Task 4)
 
 2026-12-26, the owner reported that NVGT leaks memory in games without a window, such as servers on Linux, because garbage is not collected properly there. Measured in Zodiac, `zodiac run` of a Linux release build without a display: it has a leak of this kind too.
@@ -273,5 +283,5 @@ Second review, of 3a18467..19d65da: not ready. All six findings are fixed at the
 - The cause, by reading: Zodiac leaves garbage collection to AngelScript, which takes one small step of its search for such rings each time a new object is made. That falls behind for good. `GarbageCollect` is called only when the runtime ends.
 - Needed: the loop collects step by step itself, within a time limit per turn so that no turn is held up, with or without a window, in coroutines and in a loop that is never idle, and in releases as in `zodiac run`. A test must show that memory stays flat. The costs for games without such objects have to be measured. `loop.md` should say when destructors of such objects run.
 
-1. The second fix round of Task 4 is being made. Then a green CI and a third review. The keyboard waits for that; the owner is in no hurry.
+1. When CI 51924213492 is green, a third review of Task 4, of 9855808..f8ce545. The keyboard waits for that; the owner is in no hurry.
 2. Then the memory growth above, reviewed like a task of its own, before Task 5.
