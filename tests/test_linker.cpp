@@ -108,8 +108,9 @@ struct Linked{
 std::expected<void,std::string> result;
 std::vector<std::string> lines;
 };
-// Links folder/game.exe from the payload's object, the release stub, the given static modules, the release core and AngelScript, in the order zodiac build uses.
-Linked link_game(const fs::path& folder,std::string_view payload,const std::vector<std::string>& static_modules,const std::vector<fs::path>& extra_inputs={})
+// Links folder/game.exe from the payload's object, the release stub, the given static modules, the window with SDL unless the game excludes it,
+// the release core and AngelScript, in the order zodiac build uses.
+Linked link_game(const fs::path& folder,std::string_view payload,const std::vector<std::string>& static_modules,const std::vector<fs::path>& extra_inputs={},bool window=false)
 {
 const zodiac::KitLayout kit=build_kit();
 const fs::path object=folder/"game.zodpay.obj";
@@ -122,6 +123,11 @@ request.inputs.push_back(kit.release_lib/"libzodiac_release_stub.a");
 for(const std::string& name:static_modules){
 request.inputs.push_back(kit.static_modules/("zodiac_mod_"+name+".a"));
 request.forced_symbols.push_back("zodiac_static_module_"+name);
+}
+if(window){
+request.inputs.push_back(kit.release_lib/"libzodiac_window.a");
+request.inputs.push_back(kit.release_lib/"libSDL3.a");
+request.forced_symbols.push_back("zodiac_window_part");
 }
 request.inputs.push_back(kit.release_lib/"libzodiac_core_release.a");
 request.inputs.push_back(kit.release_lib/"libangelscript.a");
@@ -185,6 +191,8 @@ CHECK(fs::is_regular_file(kit.bin/"ld.lld.exe"));
 CHECK(fs::is_regular_file(kit.release_lib/"libzodiac_release_stub.a"));
 CHECK(fs::is_regular_file(kit.release_lib/"libzodiac_core_release.a"));
 CHECK(fs::is_regular_file(kit.release_lib/"libangelscript.a"));
+CHECK(fs::is_regular_file(kit.release_lib/"libzodiac_window.a"));
+CHECK(fs::is_regular_file(kit.release_lib/"libSDL3.a"));
 CHECK(fs::is_regular_file(kit.release_lib/"zodiac_manifest.obj"));
 CHECK(fs::is_regular_file(kit.release_lib/"zodiac_manifest_admin.obj"));
 CHECK(fs::is_regular_file(kit.release_lib/"crt"/"crt2u.o"));
@@ -263,6 +271,35 @@ check_function_order("module_game");
 const zodiac::platform::ProcessResult ran=run_exe(folder.dir()/"game.exe");
 CHECK(ran.output=="merhaba kanka \xC5\x9F\n");
 CHECK(ran.exit_code==23);
+}
+
+TEST_CASE("a game that excludes the window contains no SDL code, by its link map")
+{
+const std::string payload=payload_of(from_utf8(ZODIAC_TEST_SCRIPT_DIR)/"int_main");
+// How many lines of the game's map name a function of SDL or the window's part. In a release tree both come out of the LTO object, so only
+// symbols tell; the map lists them before -s strips them.
+const auto window_lines=[](std::string_view game){
+std::ifstream in(map_of(game),std::ios::binary);
+REQUIRE(in.good());
+int count=0;
+for(std::string line;std::getline(in,line);)if(line.find("SDL_")!=std::string::npos||line.find("WIN_")!=std::string::npos||line.find("SdlWindow")!=std::string::npos||line.find("libSDL3")!=std::string::npos)++count;
+return count;
+};
+{
+const TempDir folder;
+const Linked linked=link_game(folder.dir(),payload,{},with_map("windowless_game"));
+INFO(join(linked.lines));
+REQUIRE(linked.result.has_value());
+CHECK(window_lines("windowless_game")==0);
+}
+const TempDir folder;
+const Linked linked=link_game(folder.dir(),payload,{},with_map("window_game"),true);
+INFO(join(linked.lines));
+REQUIRE(linked.result.has_value());
+CHECK(linked.lines.empty());
+CHECK(window_lines("window_game")>100);
+check_function_order("window_game");
+CHECK(run_exe(folder.dir()/"game.exe").exit_code==7);
 }
 
 TEST_CASE("link_release reports the linker's output when linking fails")

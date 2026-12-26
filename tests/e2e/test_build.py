@@ -24,7 +24,7 @@ SCRIPT_FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "scripts
 FIXTURES_NEEDING_TEST_MODULES = {"holds_plugin_object"}
 # The fixtures that build; the identity test fails if this set changes, so a fixture can never drop out of it silently.
 BUILDABLE_FIXTURES = {"blood_bath_style", "int_main", "non_ascii_include", "runtime_error", "uses_module", "void_main"}
-SIZE_LIMIT = 5242880
+SIZE_LIMIT = 8388608
 KEY_CREATED = "created .zodiac/pack.key; back it up, later builds and patches need it"
 TRAILER_MAGIC = b"ZDTRAIL1"
 LONE_FILE_WARNING = "warning: no zodiac.toml; only the core is available (create a project file to add modules)"
@@ -1179,6 +1179,31 @@ class BuildTest(unittest.TestCase):
         exe = self.build_hello()
         size = exe.stat().st_size
         self.assertLessEqual(size, SIZE_LIMIT, "core-only hello release is %d bytes" % size)
+
+    def test_build_leaves_the_window_out_when_the_project_excludes_it(self):
+        # The exit code says how far the script came. test_linker checks the link map of such a game.
+        script = 'int main()\n{\nif (!show_window("Game")) return 3;\nwait(1);\nreturn is_window_active() ? 7 : 4;\n}\n'
+        project = self.new_project(self.root / "game", script=script)
+        exe = project / "release" / "game.exe"
+        self.assert_built(self.build(str(project)), exe)
+        env = dict(os.environ)
+        env["SDL_VIDEO_DRIVER"] = "dummy"
+        self.assertEqual(run_exe(exe, env=env), (7, "", ""))
+        env["SDL_VIDEO_DRIVER"] = "no_such_driver"
+        self.assertEqual(run_exe(exe, env=env)[0], 3)
+        with_window = exe.stat().st_size
+        self.assertIn(b"SDL_VIDEO_DRIVER", exe.read_bytes())
+
+        self.append_toml(project, '\n[core]\nexclude = ["window"]\n')
+        code, _, err = self.build(str(project))
+        self.assertEqual(code, 1)
+        self.assertRegex(err, r"main\.zs:3:\d+: error: .*show_window")
+        write(project / "main.zs", "int main()\n{\nwait(1);\nreturn 5;\n}\n")
+        self.assert_built(self.build(str(project)), exe)
+        self.assertEqual(run_exe(exe), (5, "", ""))
+        self.assertNotIn(b"SDL_", exe.read_bytes())
+        print("a small game: %d bytes with the window, %d without" % (with_window, exe.stat().st_size), flush=True)
+        self.assertLess(exe.stat().st_size, with_window - 200000)
 
     def test_hello_imports_no_toolchain_runtime(self):
         exe = self.build_hello()

@@ -421,6 +421,7 @@ However a game ends, it cleans up in this order:
 - When `main()` returns, its local objects go first, as in any function. The game has not ended yet while their destructors run: `exit` in one of them still decides the [exit code](#the-exit-code-of-a-game), and a coroutine started there causes no error, but it never gets a turn.
 - Every coroutine still running is cancelled, in the order they were started, and its objects go.
 - When `main()` was stopped by [exit](#exit) or by an exception, its local objects go now.
+- [The window](window.md) closes.
 - The objects in global variables go, and what is left besides.
 - The modules shut down, and the log is written to the end.
 

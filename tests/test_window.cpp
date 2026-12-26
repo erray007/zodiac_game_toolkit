@@ -489,6 +489,9 @@ CHECK(late[late.size()/2]<15000);
 // A real window of SDL's Windows driver. Nothing here needs the focus, which a machine without a user may not give.
 TEST_CASE("on Windows, Alt+F4, the close button and the end of the session only ask")
 {
+// From Windows 10 version 1607 on; before it, there is nothing to compare.
+const auto dpi_context=reinterpret_cast<void*(WINAPI*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetThreadDpiAwarenessContext")));
+void* const dpi=dpi_context?dpi_context():nullptr;
 const std::unique_ptr<WindowPart> part=zodiac::window::make_window_part();
 const auto shown=part->show("Zodiac window test");
 INFO(shown.error_or(""));
@@ -512,7 +515,24 @@ PostMessageW(window,WM_CLOSE,0,0);
 CHECK(requests()==1);
 PostMessageW(window,WM_SYSCOMMAND,SC_CLOSE,0);
 CHECK(requests()==1);
+// Alt+F4 as Windows sends it, held long enough to repeat: one request each time it is pressed.
+const auto key=[&](UINT message,WPARAM code,LPARAM scancode,LPARAM flags){PostMessageW(window,message,code,1|(scancode<<16)|flags);};
+constexpr LPARAM alt_down=LPARAM{1}<<29;
+constexpr LPARAM was_down=LPARAM{1}<<30;
+constexpr LPARAM released=LPARAM{3}<<30;
+key(WM_SYSKEYDOWN,VK_MENU,0x38,alt_down);
+for(int press=0;press<2;++press){
+key(WM_SYSKEYDOWN,VK_F4,0x3E,alt_down);
+for(int i=0;i<3;++i)key(WM_SYSKEYDOWN,VK_F4,0x3E,alt_down|was_down);
+key(WM_SYSKEYUP,VK_F4,0x3E,alt_down|released);
+CHECK(requests()==1);
+}
+key(WM_KEYUP,VK_MENU,0x38,released);
+key(WM_KEYDOWN,VK_F4,0x3E,0);
+key(WM_KEYUP,VK_F4,0x3E,released);
+CHECK(requests()==0);
 CHECK(IsWindow(window));
+CHECK((dpi_context?dpi_context():nullptr)==dpi);
 
 // The answer to the session's end is yes and comes from this thread's poll; the message after it waits, so that the script has time.
 std::atomic<LRESULT> answer{-1};

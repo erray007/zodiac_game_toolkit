@@ -87,7 +87,10 @@ set(SDL_ASSERTIONS disabled CACHE STRING "" FORCE)
 foreach(part AUDIO GPU RENDER CAMERA JOYSTICK HAPTIC HIDAPI POWER SENSOR DIALOG TRAY TEST_LIBRARY TESTS EXAMPLES INSTALL OPENGL OPENGLES VULKAN OPENVR KMSDRM OFFSCREEN DBUS IBUS LIBURING LIBUDEV PIPEWIRE XINPUT DIRECTX ASSEMBLY FRIBIDI LIBTHAI RPATH DLOPEN_NOTES X11_XTEST X11_XCURSOR X11_XINPUT X11_XFIXES X11_XRANDR X11_XDBE X11_XSCRNSAVER X11_XSHAPE X11_XSYNC)
 set(SDL_${part} OFF CACHE BOOL "" FORCE)
 endforeach()
+# Without its report of every option, some 150 lines at each configure.
+set(CMAKE_MESSAGE_LOG_LEVEL NOTICE)
 add_subdirectory("${sdl3_SOURCE_DIR}" "${sdl3_BINARY_DIR}" EXCLUDE_FROM_ALL)
+unset(CMAKE_MESSAGE_LOG_LEVEL)
 # SDL_THREAD_SAFETY_ANALYSIS, which SDL sets for clang's analyzer, also leaves out its jump table (SDL_dynapi.h). With the table, the
 # environment variable SDL3_DYNAMIC_API could load another library into a game, and every function of SDL would be linked.
 target_compile_definitions(SDL3-static PRIVATE SDL_THREAD_SAFETY_ANALYSIS)

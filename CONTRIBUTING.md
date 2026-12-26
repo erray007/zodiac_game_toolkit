@@ -4,7 +4,7 @@ Zodiac is community owned and every change arrives as a pull request on GitHub. 
 
 ## Set up
 
-Requirements: Python 3.9 or newer. On Linux you also need clang 18 or newer with libc++ from your package manager, for example: sudo apt install clang-18 libc++-18-dev libc++abi-18-dev
+Requirements: Python 3.9 or newer. On Linux you also need clang 18 or newer with libc++ from your package manager, for example: sudo apt install clang-18 libc++-18-dev libc++abi-18-dev. The game's window needs the headers of X11 and Wayland to build, too: sudo apt install pkg-config libx11-dev libxext-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev
 
 1. Install the pinned toolchain into the .tools folder:
    `python bootstrap.py`

@@ -212,7 +212,6 @@ thread_=SDL_GetCurrentThreadID();
 SDL_AddEventWatch(event_added,this);
 window_=SDL_CreateWindow(title,window_width,window_height,0);
 if(!window_)return sdl_failure();
-const SDL_PropertiesID properties=SDL_GetWindowProperties(window_);
 #ifdef _WIN32
 if(handle()){
 sleep_events_.messages=true;
@@ -220,6 +219,7 @@ session_window=this;
 procedure_=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(handle(),GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(window_procedure)));
 }
 #else
+const SDL_PropertiesID properties=SDL_GetWindowProperties(window_);
 if(void* const display=SDL_GetPointerProperty(properties,SDL_PROP_WINDOW_X11_DISPLAY_POINTER,nullptr))sleep_events_.descriptor=ConnectionNumber(static_cast<Display*>(display));
 if(void* const display=SDL_GetPointerProperty(properties,SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,nullptr)){
 if(auto shown=wayland_.attach(display,SDL_GetPointerProperty(properties,SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER,nullptr),window_width,window_height);!shown)return shown;

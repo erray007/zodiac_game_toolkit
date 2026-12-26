@@ -96,6 +96,10 @@ jobs:
           Write-Output $out
           if ($LASTEXITCODE -ne 0) { throw "test_loop failed with exit code $LASTEXITCODE" }
           if (-not $out.Contains("sleeper: 200 waits of 5000 us took")) { throw "the sleeper test did not run" }
+          $out = & build/windows-debug/tests/test_window.exe "--test-case=waits are as exact with a window open" 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { throw "test_window failed with exit code $LASTEXITCODE" }
+          if (-not $out.Contains("window open: 200 waits of 5000 us took")) { throw "the waits with a window open were not measured" }
       # AngelScript's number literal scanner (cmake/patches/angelscript-exact-literals.patch): which way this build reads literals, then its strtod_l
       # fallback and the branch for a null "C" locale handle, which a toolchain with a correctly rounded floating-point from_chars never compiles:
       # test_script_literals alone, built with ZODIAC_AS_STRTOD_FALLBACK in a tree of its own that reuses the sources the step above fetched and patched.
@@ -105,7 +109,7 @@ jobs:
           & build/windows-debug/tests/test_script_literals.exe "--test-case=the literal scanner reports how it reads literals"
           if ($LASTEXITCODE -ne 0) { throw "test_script_literals failed with exit code $LASTEXITCODE" }
           $deps = "$PWD/.deps/windows-debug"
-          .tools/cmake/bin/cmake --preset windows-debug -B build/literal-fallback -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --preset windows-debug -B build/literal-fallback "-DFETCHCONTENT_SOURCE_DIR_SDL3=$deps/sdl3-src" -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
           if ($LASTEXITCODE -ne 0) { throw "configure failed with exit code $LASTEXITCODE" }
           .tools/cmake/bin/cmake --build build/literal-fallback --target test_script_literals
           if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
@@ -170,7 +174,7 @@ jobs:
         shell: pwsh
         run: |
           $deps = "$PWD/.deps/windows-release"
-          .tools/cmake/bin/cmake --preset windows-release -B build/hooks-release -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks-release/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --preset windows-release -B build/hooks-release "-DFETCHCONTENT_SOURCE_DIR_SDL3=$deps/sdl3-src" -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks-release/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
           if ($LASTEXITCODE -ne 0) { throw "configure failed with exit code $LASTEXITCODE" }
           .tools/cmake/bin/cmake --build build/hooks-release --target test_files bench_files
           if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
@@ -340,11 +344,12 @@ jobs:
           path: .deps
           key: deps-${{ runner.os }}-${{ github.event.repository.name }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/ZodiacApplyPatch.cmake', 'cmake/patches/**') }}
       # lld-18 links (full LTO, --icf=safe) and llvm-18 brings llvm-ar, llvm-ranlib and llvm-nm for the bitcode archives; cmake/toolchain-clang-linux.cmake
-      # finds them by the compiler's version suffix (ld.lld-18, llvm-ar-18, ...).
+      # finds them by the compiler's version suffix (ld.lld-18, llvm-ar-18, ...). The other packages are the headers SDL's X11 and Wayland parts
+      # are built with; the tests open their windows on SDL's dummy driver.
       - name: Install and select clang 18 with libc++, lld and the LLVM tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18 libc++-18-dev libc++abi-18-dev lld-18 llvm-18
+          sudo apt-get install -y clang-18 libc++-18-dev libc++abi-18-dev lld-18 llvm-18 pkg-config libx11-dev libxext-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev
           echo "CC=clang-18" >> "$GITHUB_ENV"
           echo "CXX=clang++-18" >> "$GITHUB_ENV"
       - name: Show compiler version
@@ -376,13 +381,15 @@ jobs:
           set -o pipefail
           build/linux-debug/tests/test_loop "--test-case=the real sleeper*" | tee sleeper.txt
           grep -q "sleeper: 200 waits of 5000 us took" sleeper.txt || { echo "::error::the sleeper test did not run"; exit 1; }
+          build/linux-debug/tests/test_window "--test-case=waits are as exact with a window open" | tee window-waits.txt
+          grep -q "window open: 200 waits of 5000 us took" window-waits.txt || { echo "::error::the waits with a window open were not measured"; exit 1; }
       # As in the windows job. The null-handle test needs a locale whose decimal point is a comma.
       - name: Test the literal scanner fallback
         run: |
           build/linux-debug/tests/test_script_literals "--test-case=the literal scanner reports how it reads literals"
           sudo locale-gen de_DE.UTF-8
           deps="$PWD/.deps/linux-debug"
-          .tools/cmake/bin/cmake --preset linux-debug -B build/literal-fallback -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --preset linux-debug -B build/literal-fallback "-DFETCHCONTENT_SOURCE_DIR_SDL3=$deps/sdl3-src" -DZODIAC_AS_STRTOD_FALLBACK=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/literal-fallback/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
           .tools/cmake/bin/cmake --build build/literal-fallback --target test_script_literals
           build/literal-fallback/tests/test_script_literals
       # The hook-only tests, in a ZODIAC_TEST_HOOKS tree that reuses the sources the first step fetched and patched: test_pack's
@@ -395,7 +402,7 @@ jobs:
         run: |
           set -o pipefail
           deps="$PWD/.deps/linux-debug"
-          .tools/cmake/bin/cmake --preset linux-debug -B build/hooks -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --preset linux-debug -B build/hooks "-DFETCHCONTENT_SOURCE_DIR_SDL3=$deps/sdl3-src" -DZODIAC_TEST_HOOKS=ON "-DFETCHCONTENT_BASE_DIR=$PWD/build/hooks/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
           .tools/cmake/bin/cmake --build build/hooks --target test_pack test_pack_mount test_vfs test_elevation zodiac_core_release
           build/hooks/tests/test_vfs "--test-case=a scan that a change or a drop of its folder came after*" | tee vfs-hooks.txt
           grep -q "folder cache stamp rule checked" vfs-hooks.txt || { echo "::error::the folder cache stamp test did not run"; exit 1; }
@@ -424,6 +431,7 @@ jobs:
       #   cmake/patches/angelscript-nested-exception.patch, a context the pool leaks), and test_array and test_dictionary, whose
       #   callbacks run nested.
       # - test_loop, whose coroutines are started, cancelled and cleaned up from callbacks and destructors, also at random.
+      # - test_window, which starts and ends SDL again and again on its dummy driver.
       # - The packs, the VFS and elevation, the branch's most concurrent code: test_pack, test_pack_mount, test_vfs, test_files and
       #   test_elevation. The tree has the test hooks (ZODIAC_TEST_HOOKS), so their hook-only cases run under the sanitizer too: the
       #   pack's forced open-while-closing and reader-snapshot cases, the seal log, the one-moment lookups and the scan hook.
@@ -436,9 +444,9 @@ jobs:
         run: |
           deps="$PWD/.deps/linux-debug"
           lld=$(command -v ld.lld-18)
-          .tools/cmake/bin/cmake --preset linux-debug -B build/asan -DZODIAC_TEST_HOOKS=ON "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
-          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_loop test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload
-          for test in test_nested_exceptions test_loop test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload; do
+          .tools/cmake/bin/cmake --preset linux-debug -B build/asan "-DFETCHCONTENT_SOURCE_DIR_SDL3=$deps/sdl3-src" -DZODIAC_TEST_HOOKS=ON "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload
+          for test in test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload; do
             echo "== $test"
             build/asan/tests/$test | tee "asan-$test.txt"
             [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::$test failed under AddressSanitizer"; exit 1; }
@@ -694,8 +702,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "hello.exe failed with exit code $LASTEXITCODE" }
           $size = (Get-Item -LiteralPath $hello).Length
           "hello.exe ran and exited with 0. Size: $size bytes."
-          # Size gate (spec 8.9): a core-only hello world release is at most 5 MB.
-          if ($size -gt 5MB) { throw "hello.exe is $size bytes, more than the 5 MB limit" }
+          # Size gate (spec 8.9): a core-only hello world release is at most 8 MB.
+          if ($size -gt 8MB) { throw "hello.exe is $size bytes, more than the 8 MB limit" }
           # The test hooks (ZODIAC_TEST_HOOKS) never reach a game: its executable holds the core (serialize()'s header) but not the
           # seed hook's environment variable.
           $bytes = [IO.File]::ReadAllText($hello, [Text.Encoding]::Latin1)

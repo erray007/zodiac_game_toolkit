@@ -183,7 +183,7 @@ zodiac_add_test(test_window SOURCES test_window.cpp scoped_env.hpp script_fixtur
 # zodiac_ship_module), joined with commas since a list's semicolons would split the definition.
 get_property(zodiac_api_docs_modules GLOBAL PROPERTY ZODIAC_SHIPPED_MODULES)
 list(JOIN zodiac_api_docs_modules "," zodiac_api_docs_module_text)
-zodiac_add_test(test_api_docs SOURCES test_api_docs.cpp LIBRARIES zodiac_core)
+zodiac_add_test(test_api_docs SOURCES test_api_docs.cpp scoped_env.hpp LIBRARIES zodiac_window)
 target_compile_definitions(test_api_docs PRIVATE
 "ZODIAC_TEST_MODULE_DIR=\"${CMAKE_BINARY_DIR}/modules\""
 "ZODIAC_DOCS_API_DIR=\"${PROJECT_SOURCE_DIR}/docs/api\""

@@ -15,8 +15,9 @@
 // - Every fenced block whose info string is "angelscript" is a complete example script: it is compiled as a module of its own
 //   against the same engine (its messages name the page and the page's line) and must compile without an error or a warning;
 //   then its main() runs in the runtime's game loop, on the real clock, with an empty folder of its own mounted read-write at "/" and
-//   another at "data:/", and must finish without an exception. restart_as_admin does nothing there: it acts only while
+//   another at "data:/", and must finish without an exception. Windows open on SDL's dummy driver. restart_as_admin does nothing there: it acts only while
 //   ScriptRuntime::run runs main().
+#include "scoped_env.hpp"
 #include <core/diagnostics.hpp>
 #include <core/loop/scheduler.hpp>
 #include <core/project_file.hpp>
@@ -25,6 +26,7 @@
 #include <doctest/doctest.h>
 #include <platform/console.hpp>
 #include <platform/entropy.hpp>
+#include <window/window_part.hpp>
 #include <angelscript.h>
 #include <algorithm>
 #include <cstdint>
@@ -368,7 +370,9 @@ TEST_CASE("the script API reference documents exactly the registered declaration
 std::vector<std::string> messages;
 zodiac::Diagnostics diagnostics;
 diagnostics.add_sink(std::make_unique<MemorySink>(messages));
+const zodiac_test::ScopedEnv driver("SDL_VIDEO_DRIVER","dummy");
 zodiac::ScriptRuntime runtime(diagnostics,zodiac::ModuleSearchPaths{{from_utf8(ZODIAC_TEST_MODULE_DIR)}});
+runtime.set_window_part(zodiac::window::make_window_part);
 TempFolder folder;
 const fs::path main_script=folder.path()/"main.zs";
 {

@@ -80,6 +80,24 @@ class CliTest(unittest.TestCase):
         code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
         self.assertEqual((code, out, err), (0, "", ""))
 
+    def test_run_has_a_window_unless_the_project_excludes_it(self):
+        project = self.root / "window"
+        self.make_project(project, ["example"], 'void main()\n{\nexample_print(show_window("Game") && is_window_active() ? "open" : "failed");\nwait(1);\n}\n')
+        self.addCleanup(restore_environment, "SDL_VIDEO_DRIVER", os.environ.get("SDL_VIDEO_DRIVER"))
+        os.environ["SDL_VIDEO_DRIVER"] = "dummy"
+        code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual((code, out.splitlines(), err), (0, ["open"], ""))
+        os.environ["SDL_VIDEO_DRIVER"] = "no_such_driver"
+        code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual((code, out.splitlines()), (0, ["failed"]))
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertIn("warning: show_window() cannot open the window: ", err)
+        toml = project / "zodiac.toml"
+        write(toml, toml.read_text(encoding="utf-8") + '\n[core]\nexclude = ["window"]\n')
+        code, _, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual(code, 1)
+        self.assertRegex(err, r"main\.zs:3:\d+: error: .*show_window")
+
     def test_run_warns_about_unknown_project_file_keys(self):
         project = self.root / "plain"
         code, _, err = zodiac("new", str(project))

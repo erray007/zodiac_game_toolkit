@@ -59,6 +59,7 @@ To contribute, read CONTRIBUTING.md.
 - The bootstrap script verifies every download against a pinned SHA-256 checksum.
 - Running the bootstrap script again does nothing if the tools are already installed.
 - On Linux, clang 18 or newer with libc++ must be installed through your package manager, for example: sudo apt install clang-18 libc++-18-dev libc++abi-18-dev
+- On Linux, the headers of X11 and Wayland are needed as well: sudo apt install pkg-config libx11-dev libxext-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev
 
 ## License
 
