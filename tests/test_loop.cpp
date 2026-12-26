@@ -1663,6 +1663,11 @@ CHECK(returned.lines.empty());
 const Ran local=run_project(classes+"int main(){ender e;return 5;}\n");
 CHECK(local.run==9);
 CHECK(local.lines.empty());
+// Until then a coroutine can be started too, but it never gets a turn.
+LoopFixture loop;
+CHECK(loop.run("void job(){note(\"turn\");}\nclass starter{~starter(){coroutine c(job);note(c.running?\"started\":\"refused\");}}\nint main(){starter s;return 5;}")==MainEnd::finished);
+CHECK(loop.returned()==5);
+CHECK(loop.noted=="started ");
 }
 
 TEST_CASE("an exit in the clean-up behind a crash never hides the crash")

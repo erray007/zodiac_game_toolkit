@@ -21,7 +21,9 @@
 // exit(code) ends the game from any script call, main()'s, a coroutine's, a callback's or a destructor's: what called it stops at that
 // call, and so does everything that called it, as by an abort, which no try catches and behind which no catch block begins. From then on
 // only destructors run. The first thing that ends the game decides how it ended:
-// - main() returned, or crashed: that stands. An exit() out of the clean-up or the garbage collection behind it changes nothing.
+// - main() returned, or crashed: that stands. An exit() out of the clean-up or the garbage collection behind it changes nothing. main()
+//   has returned only once its own local objects are gone: an exit() in a destructor of one of those comes first and counts, and a
+//   coroutine can still be started there, though it never gets a turn.
 // - exit(): its code. A later one, from a destructor, only stops that destructor.
 // A coroutine that crashes does not end the game, so an exit() from the clean-up behind its crash does; the crash is reported as ever.
 // One that exits itself has no error, like a cancelled one.

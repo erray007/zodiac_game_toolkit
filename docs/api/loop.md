@@ -194,7 +194,7 @@ Starts a function as a coroutine. The function does not run inside this call. It
 
 - Parameters: `func`, a function without parameters and without a result, or one that takes a dictionary; `args`, the dictionary it gets. It is the same dictionary, not a copy: what the coroutine changes in it, you see too. It may be `null`.
 - To run a method of an object, write `coroutine_function(object.method)`, or `coroutine_args_function(object.method)` for one that takes a dictionary. The job keeps the object alive while it runs.
-- Errors: `the function of the coroutine is null`; `coroutine() cannot be used before main() starts` in the first value of a global variable; `coroutine() cannot be used after main() has ended` in the destructor of an object that goes when the game ends, after [exit](#exit) too.
+- Errors: `the function of the coroutine is null`; `coroutine() cannot be used before main() starts` in the first value of a global variable; `coroutine() cannot be used after main() has ended` in the destructor of an object that goes once `main()` has returned or [exit](#exit) was called.
 
 ```angelscript
 class Door
@@ -389,11 +389,11 @@ wait(5);
 
 A program leaves a number behind when it ends, which the program that started it, such as a script of yours, can read. The first of these that happens decides it:
 
-- `main()` returns: the value of an `int main()`, and 0 for a `void main()`.
+- `main()` returns: the value of an `int main()`, and 0 for a `void main()`. It has returned only once its local objects are gone, so an `exit` in the destructor of one of them comes first, and its code counts.
 - Your script calls [exit](#exit): the code you gave.
 - An exception nobody catches ends `main()`: 1. That stays so when the destructor of an object that goes because of the exception calls `exit(0)`: a crash is always reported and never looks like a normal end.
 
-What comes later changes nothing. A second `exit`, in the destructor of an object that goes when the game ends, only stops that destructor.
+What comes later changes nothing. An `exit` in the destructor of an object that goes after that, such as one in a global variable, only stops that destructor.
 
 - A code must be from 0 to 255. Any other gives 1 and a warning, which names `main()` also when the code came from `exit`: `warning: main() returned 300; exit codes must be 0-255, using 1`.
 - An exception nobody catches in a [coroutine](#when-a-coroutine-crashes) does not end the game and has no exit code. When a destructor that runs because of it calls `exit`, the exception is reported and the game ends with that code.
@@ -418,13 +418,13 @@ return 0;
 
 However a game ends, it cleans up in this order:
 
-- When `main()` returns, its local objects go first, as in any function.
+- When `main()` returns, its local objects go first, as in any function. The game has not ended yet while their destructors run: `exit` in one of them still decides the [exit code](#the-exit-code-of-a-game), and a coroutine started there causes no error, but it never gets a turn.
 - Every coroutine still running is cancelled, in the order they were started, and its objects go.
 - When `main()` was stopped by [exit](#exit) or by an exception, its local objects go now.
 - The objects in global variables go, and what is left besides.
 - The modules shut down, and the log is written to the end.
 
-The destructors of these objects run, so an object can save what it holds in its destructor. They cannot wait and cannot start a coroutine any more, and `exit` stops only the destructor that calls it.
+The destructors of these objects run, so an object can save what it holds in its destructor. None of them can wait. In all but the first step they cannot start a coroutine any more either, and `exit` stops only the destructor that calls it.
 
 ```angelscript
 class Session
