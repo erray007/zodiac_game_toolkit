@@ -271,7 +271,7 @@ Second fix round for all six, not yet reviewed: 11b5d8c (code and docs), f8ce545
 - A window opened again is tested as open, focused, still there after the time, and able to take a request.
 - 46 of 46 on the Linux preset, `test_window` clean under AddressSanitizer, 22 runs under Wine passed, 12 of them under load.
 
-CI 51924213492 runs on f8ce545.
+CI 51924213492 on f8ce545 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 633 088 bytes, 512 more than before this round. The Windows gate passes on an EPYC 7763: 47 operations within their limits, geometric mean 0.9984 against main. A 5 ms wait with a window open, median of 200: 5.076 ms on Windows, 5.086 ms on Linux.
 
 ## Memory grows in a long run (to do behind Task 4)
 
@@ -283,5 +283,5 @@ CI 51924213492 runs on f8ce545.
 - The cause, by reading: Zodiac leaves garbage collection to AngelScript, which takes one small step of its search for such rings each time a new object is made. That falls behind for good. `GarbageCollect` is called only when the runtime ends.
 - Needed: the loop collects step by step itself, within a time limit per turn so that no turn is held up, with or without a window, in coroutines and in a loop that is never idle, and in releases as in `zodiac run`. A test must show that memory stays flat. The costs for games without such objects have to be measured. `loop.md` should say when destructors of such objects run.
 
-1. When CI 51924213492 is green, a third review of Task 4, of 9855808..f8ce545. The keyboard waits for that; the owner is in no hurry.
+1. A third review of Task 4, of 9855808..f8ce545, has started. The keyboard waits for that; the owner is in no hurry.
 2. Then the memory growth above, reviewed like a task of its own, before Task 5.
