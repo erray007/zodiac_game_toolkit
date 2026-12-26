@@ -185,4 +185,12 @@ The implementer's choices, for the owner to look at:
 
 CI 51868617130 on e661e8b is green on every job. Hello is 3 677 184 bytes, 1 536 more than after Task 2. The Windows gate passes on an EPYC 7763: 47 operations within their limits, geometric mean 1.0031 against main; the Linux benchmark passes on a Xeon 8573C. A 5 ms wait, median of 200: 5.072 ms on Windows, 5.067 ms on Linux.
 
-1. The first review of Task 3, of 24b7ca4..e661e8b, is running.
+First review, of 24b7ca4..e661e8b: **ready, Task 3 is done.** Task 2's four leftovers are fixed at their cause, no older test became weaker, and none of the choices above contradicts the design. More than 400 000 runs that stopped scripts at every point found no hidden crash, late call, leak or wrong exit code. Left, to be fixed with Task 4 and reviewed there:
+
+- Minor 1: `loop.md` ("What happens at the end of a game" and "The exit code of a game") and the comment at `scheduler.hpp:24` are wrong about the destructors of `main()`'s own local objects as it returns. An `exit` there still sets the code, and a coroutine can be started there, though it never gets a turn. `main()` counts as returned only once these objects are gone.
+- Minor 2: `exit()` can hide a crash when native code runs a script on a context of its own and passes the exception on (`scheduler.cpp:290`). The reviewer reached it only with a test function; no caller in Zodiac does this.
+- Nit: the test "a crash is kept when the native function around it destroys an object" does not try `exit(0);`. It works there.
+
+## Task 4: the window
+
+1. Task 4 is being implemented, with Task 3's leftovers first. Then a green CI and a review of it.
