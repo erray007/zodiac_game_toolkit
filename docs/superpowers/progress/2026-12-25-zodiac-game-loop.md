@@ -244,6 +244,10 @@ For the owner to look at:
 - Ctrl+Alt+F4 does not ask to close.
 - Known limits: saving that takes longer than 4 seconds is not protected, and neither is a shutdown that begins after the window is gone. A real Windows shutdown was not tried.
 
-CI 51899934123 on 5feeee7: Linux is green, the Windows debug job failed, so the kit jobs, the size check and the Windows benchmark gate did not run. One case of the new test for the end of the session failed, the one where the script closes the window before it has read the request; the other 53 tests passed. The test's own thread never found the window. The likely reason, by reading: `announced()` in the test takes any sent message for the end of the session, and on real Windows another one can come first, so the script closes the window before the shutdown has begun. Not proven yet.
+CI 51899934123 on 5feeee7: Linux is green, the Windows debug job failed, so the kit jobs, the size check and the Windows benchmark gate did not run. One case of the new test for the end of the session failed, the one where the script closes the window before it has read the request; the other 53 tests passed. The test's own thread never found the window. The likely reason, by reading: `announced()` in the test takes any sent message for the end of the session, and on real Windows another one can come first, so the script closes the window before the shutdown has begun. The implementer proved it under Wine: one harmless message sent beforehand gives exactly CI's two errors. Which program sent it on the CI machine is not known.
 
-1. The cause is being proven and fixed. Then a green CI and a review of 3a18467 up to that fix.
+19d65da fixes the test. The script now goes on only once the question of Windows is queued, with foreign messages around it, and the other Windows cases no longer rely on a quiet machine. 40 runs of `test_window` under Wine pass, 20 of them under load.
+
+Left open by the implementer: a shutdown that begins in the very moment `show_window` opens the window can still be missed, or be answered too early when the window is raised. The tests ask only after `show_window` has returned now.
+
+1. CI 51903929137 runs on 19d65da. When it is green, review 3a18467..19d65da, and decide about the gap above with it.
