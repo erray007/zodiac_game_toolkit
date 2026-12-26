@@ -292,7 +292,7 @@ Third fix round for all four, not yet reviewed: d9b597e (code and tests), b704e0
 
 For the owner to look at: the hidden window and its thread stay until the game ends, also after `close_window`; a request the script has not read is forgotten when it closes the window, also during a shutdown.
 
-CI 51968687873 runs on bd7df21.
+CI 51968687873 on bd7df21 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. `test_window` takes 49 s on Windows, 39 s before. Hello is 4 632 576 bytes. The Windows gate passes on an EPYC 9V74: 47 operations within their limits, geometric mean 0.9933 against main. A 5 ms wait with a window open, median of 200: 5.052 ms on Windows, 5.077 ms on Linux.
 
 ## Memory grows in a long run (to do behind Task 4)
 
@@ -316,6 +316,6 @@ What was found before it:
 
 2026-12-26, found after a question of the owner. `zodiac run` of a Linux release build, native, without a window; the script loops on `wait(5)` and a global object's destructor writes a file. When `main()` returns, the file is there. After SIGTERM, SIGINT (Ctrl+C) and SIGHUP the process ends at once and the file is missing, one try each. Nothing in the source handles these signals, and SDL is told not to. The time to save in `window.md` is for Windows with a window only. Neither the plan nor the design says anything about this. Not tried: Ctrl+C and closing the console on Windows, a game with a window on Linux.
 
-1. The third fix round of Task 4, a green CI, and a fourth review. The keyboard waits for that; the owner is in no hurry.
+1. The fourth review of Task 4, of b1bb25e..bd7df21, has started. The keyboard waits for that; the owner is in no hurry.
 2. Then the memory growth above, reviewed like a task of its own.
 3. Then `on_exit` and the stop from outside, also a task of its own, before Task 5.
