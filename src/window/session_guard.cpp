@@ -24,7 +24,7 @@ guard->asked();
 return TRUE;
 case WM_ENDSESSION:
 if(!wparam){
-guard->until_us_.store(0);
+guard->called_off();
 return 0;
 }
 // Told without a question.

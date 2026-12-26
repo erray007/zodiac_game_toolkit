@@ -149,6 +149,8 @@ Whether the player has asked to close the window since you last called this. Alt
 - Asking is all it is: the window stays open and the game goes on until your script ends it. You decide whether to save first, or to ask "do you really want to quit?".
 - Calling it answers the request, so it returns true once, however many times the player asked before the call.
 - When Windows shuts down, your game has about 4 seconds from the request to save and [exit](loop.md#exit). They last until [the whole game has ended](loop.md#what-happens-at-the-end-of-a-game), so the destructor of an object in a global variable can save too, and so can lines after `close_window`. After that Windows may end the game at any moment. A game that never opened a window gets no such time.
+- A game that has closed its window and has none open when Windows shuts down gets the 4 seconds, but no request, so it does not know. Such a game should save now and then.
+- A game that works for longer than the 4 seconds without a [wait](loop.md#wait) while Windows shuts down can get the request twice.
 - The shutdown can still be called off, by the player or another program. Your game is not told: it has had its request, and its window goes on working.
 - A game that never calls it cannot be closed with Alt+F4.
 

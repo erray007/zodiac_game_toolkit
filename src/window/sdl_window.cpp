@@ -233,7 +233,7 @@ HWND handle() const noexcept
 return static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window_),SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr));
 }
 // The end of the session is the guard's matter; this window answers at once, as SDL and Windows do on their own, and only tells the guard
-// when it was asked.
+// when it was asked and when the shutdown is called off, which this window may hear of long after the guard.
 //
 // Alt+F4 is Windows' own idea of it, not SDL's: SDL forgets an Alt that was down before the window had the focus, and takes AltGr, which
 // is Ctrl and Alt to Windows, for Alt alone. Windows sends WM_SYSKEYDOWN with the Alt bit (29) for Alt without Ctrl only; bit 30 marks the
@@ -241,6 +241,7 @@ return static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window_)
 static LRESULT CALLBACK window_procedure(HWND window,UINT message,WPARAM wparam,LPARAM lparam) noexcept
 {
 if(message==WM_QUERYENDSESSION)hooked_window->session_guard_.asked();
+if(message==WM_ENDSESSION&&!wparam)hooked_window->session_guard_.called_off();
 if(message==WM_SYSKEYDOWN&&wparam==VK_F4&&(lparam&alt_down)&&!(lparam&was_down))hooked_window->close_request_.store(true);
 return CallWindowProcW(hooked_window->procedure_,window,message,wparam,lparam);
 }
