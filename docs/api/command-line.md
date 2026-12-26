@@ -51,7 +51,7 @@ options for run and build: --config <file> (or --config=<file>) names the projec
 options for run and build: --no-window reports on the console only (without it, build always and run after an error also show the result in a window when a desktop is available)
 options for build: --output <dir> writes the release there
 options for build: --patch writes <output>/patches/patch_<n>.zpk with the packed assets changed since the last full release build (no script changes)
-exit codes: 0 success, 1 script error, 2 usage/project/module error, otherwise the value returned by int main() (0-255)
+exit codes: 0 success, 1 script error, 2 usage/project/module error, otherwise the value returned by int main() or given to exit() (0-255)
 ```
 
 [Back to contents](#contents)
@@ -61,7 +61,7 @@ exit codes: 0 success, 1 script error, 2 usage/project/module error, otherwise t
 - 0: success.
 - 1: a script error: the scripts did not compile, `main()` is missing, or an exception nobody caught ended the game.
 - 2: a usage, project, module, link or file error.
-- Otherwise, for `zodiac run`, the value `int main()` returned. A value outside 0 to 255 gives 1 and the warning `warning: main() returned <value>; exit codes must be 0-255, using 1`.
+- Otherwise, for `zodiac run`, the value `int main()` returned or the code the script gave [exit](loop.md#the-exit-code-of-a-game). A value outside 0 to 255 gives 1 and the warning `warning: main() returned <value>; exit codes must be 0-255, using 1`.
 
 [Back to contents](#contents)
 

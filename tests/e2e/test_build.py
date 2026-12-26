@@ -329,6 +329,25 @@ class BuildTest(unittest.TestCase):
         exe_code, exe_out, exe_err = run_exe(output / "runtime_error.exe")
         self.assertEqual((exe_code, exe_out, exe_err.splitlines()), (1, "", run_err.splitlines()))
 
+    def test_exit_gives_the_release_its_code(self):
+        # As in zodiac run: exit's code from a coroutine deep in a callback, and 1 with the warning for a code out of range.
+        deep = "bool less(const int&in a, const int&in b)\n{\nexit(7);\nreturn a < b;\n}\nvoid job()\n{\narray<int> v = {3, 1, 2};\nv.sort(less);\n}\nvoid main()\n{\ncoroutine(job);\nwait(60000);\n}\n"
+        for name, script, expected, lines in (("deep", deep, 7, []), ("range", "void main()\n{\nexit(300);\n}\n", 1, ["warning: main() returned 300; exit codes must be 0-255, using 1"])):
+            with self.subTest(script=name):
+                project = self.new_project(self.root / name, script=script)
+                exe = project / "release" / (name + ".exe")
+                self.assert_built(self.build(str(project)), exe)
+                code, out, err = run_exe(exe)
+                self.assertEqual((code, out, err.splitlines()), (expected, "", lines))
+
+    def test_build_refuses_exit_in_a_global_initializer(self):
+        # A build works the first values out too; an exit there ends neither the build nor the game, it is an error.
+        project = self.new_project(self.root / "game", script="int early()\n{\nexit(0);\nreturn 1;\n}\nint code = early();\nvoid main()\n{\n}\n")
+        code, _, err = self.build(str(project))
+        self.assertEqual(code, 1)
+        self.assertIn("main.zs:3: runtime error: exit() cannot be used before main() starts", err.splitlines())
+        self.assertFalse((project / "release" / "game.exe").exists())
+
     def test_build_paths_with_space_and_unicode(self):
         project = self.new_project(self.root / "Kanka şövalye oyunu", static=["example"], script='int main()\n{\nexample_print("şövalye ğüşiöç");\nreturn 3;\n}\n')
         output = self.root / "çıktı klasörü"

@@ -305,6 +305,29 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(err.splitlines(), ["warning: main() returned -1; exit codes must be 0-255, using 1"])
 
+    def test_exit_ends_the_game_with_its_code(self):
+        # From main() and from a coroutine while main() waits; a code out of range gives 1 with the warning main()'s value gives. The engine
+        # reported no error, so there is no summary either.
+        scripts = {
+            "main": ("void main()\n{\nexit(7);\n}\n", 7, []),
+            "coroutine": ("void job()\n{\nexit(7);\n}\nvoid main()\n{\ncoroutine(job);\nwait(60000);\n}\n", 7, []),
+            "default": ("int main()\n{\nexit();\nreturn 5;\n}\n", 0, []),
+            "range": ("void main()\n{\nexit(300);\n}\n", 1, ["warning: main() returned 300; exit codes must be 0-255, using 1"]),
+        }
+        for name, (script, expected, lines) in scripts.items():
+            with self.subTest(script=name):
+                project = self.root / name
+                self.make_project(project, [], script)
+                code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+                self.assertEqual((code, out, err.splitlines()), (expected, "", lines))
+
+    def test_exit_behind_a_crash_never_hides_it(self):
+        project = self.root / "game"
+        self.make_project(project, [], 'class thing\n{\n~thing()\n{\nexit(0);\n}\n}\nvoid main()\n{\nthing t;\nthrow("crash");\n}\n')
+        code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual((code, out.splitlines()), (1, ["Run failed: 1 error"]))
+        self.assertEqual(err.splitlines()[0], "main.zs:11: runtime error: crash")
+
     def test_compile_error_exit_1(self):
         project = self.root / "game"
         self.make_project(project, [], "void main()\n{\nint(zz);\n}\n")

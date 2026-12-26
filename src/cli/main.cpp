@@ -169,7 +169,7 @@ platform::write_stdout_line("options for run and build: --config <file> (or --co
 platform::write_stdout_line("options for run and build: --no-window reports on the console only (without it, build always and run after an error also show the result in a window when a desktop is available)");
 platform::write_stdout_line("options for build: --output <dir> writes the release there");
 platform::write_stdout_line("options for build: --patch writes <output>/patches/patch_<n>.zpk with the packed assets changed since the last full release build (no script changes)");
-platform::write_stdout_line("exit codes: 0 success, 1 script error, 2 usage/project/module error, otherwise the value returned by int main() (0-255)");
+platform::write_stdout_line("exit codes: 0 success, 1 script error, 2 usage/project/module error, otherwise the value returned by int main() or given to exit() (0-255)");
 return exit_ok;
 }
 
