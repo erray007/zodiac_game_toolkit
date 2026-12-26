@@ -218,4 +218,6 @@ For the owner, older than this task: in a Linux release build `test_string_bindi
 - CI builds Linux only in debug, where all tests pass, so it cannot see this. The Windows release build passes all 54 tests in CI. `zodiac build` makes games on Windows only, so no player gets such a build today.
 - The cause is not known; the suspicion is how AngelScript passes small integers to native functions built with clang.
 
-1. CI 51884200793 runs on 685ffa4. When it is green, review e1a44bf..685ffa4.
+CI 51884200793 on 685ffa4 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello, which now holds the window, is 4 631 040 bytes; Task 3's was 3 677 184. The Windows gate passes on an EPYC 7763: 47 operations within their limits, geometric mean 1.0013 against main; the Linux benchmark step passes on an EPYC 9V45. A 5 ms wait, median of 200, on Windows: 5.064 ms without a window, 5.066 ms with one open on the dummy driver. On Linux: 5.075 and 5.074 ms. An event from another thread ends the sleep after a median of 20 us on Windows and 10 us on Linux.
+
+1. The first review of Task 4, of e1a44bf..685ffa4, is running. Then fix what it finds.
