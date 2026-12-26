@@ -220,4 +220,13 @@ For the owner, older than this task: in a Linux release build `test_string_bindi
 
 CI 51884200793 on 685ffa4 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello, which now holds the window, is 4 631 040 bytes; Task 3's was 3 677 184. The Windows gate passes on an EPYC 7763: 47 operations within their limits, geometric mean 1.0013 against main; the Linux benchmark step passes on an EPYC 9V45. A 5 ms wait, median of 200, on Windows: 5.064 ms without a window, 5.066 ms with one open on the dummy driver. On Linux: 5.075 and 5.074 ms. An event from another thread ends the sleep after a median of 20 us on Windows and 10 us on Linux.
 
-1. The first review of Task 4, of e1a44bf..685ffa4, is running. Then fix what it finds.
+First review, of e1a44bf..685ffa4: not ready. Task 3's three leftovers are fixed at their cause, no older test became weaker, and no other choice of the implementer contradicts the design. To fix:
+
+- Important: when Windows shuts down, the time to save ends as soon as the window closes, which is before global objects are destroyed, modules shut down and the log is flushed. A game that saves in a global object's destructor can lose the save, against the "about 4 seconds" in `window.md`. Reproduced under Wine with a built game.
+- Minor 1: Alt+F4 is ignored when Alt was already down as the window got the focus, because the check uses SDL's own modifier state. The other way round, AltGr+F4 counts as a request.
+- Minor 2: tests still pass when these are broken on purpose: `is_window_active()` after the focus is lost, passing `focus_lost` on, a window message ending a sleep on Windows, the descriptor and its hang-up in the POSIX sleeper, the menu mnemonics hint, the Ctrl exclusion, and a `wake()` kept while the first window opens.
+- Nit 1: two rules of `IsBehindException` in `angelscript-pending-abort.patch` have no test; the code is right.
+- Nit 2: U+0080 to U+009F, U+2028 and U+2029 stay in a title, though the docs say control characters and line breaks become spaces.
+- Nit 3: `window.md` does not say what happens when a shutdown is cancelled: the script has had its close request, and the window takes no input for the rest of the 4 seconds.
+
+1. The first fix round of Task 4 is being made. Then a green CI and a second review.
