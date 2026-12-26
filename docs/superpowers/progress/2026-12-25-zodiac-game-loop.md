@@ -317,6 +317,24 @@ Fourth review, of b1bb25e..bd7df21: **ready, Task 4 is done.** The race is close
 - The cause, by reading: Zodiac leaves garbage collection to AngelScript, which takes one small step of its search for such rings each time a new object is made. That falls behind for good. `GarbageCollect` is called only when the runtime ends.
 - Needed: the loop collects step by step itself, within a time limit per turn so that no turn is held up, with or without a window, in coroutines and in a loop that is never idle, and in releases as in `zodiac run`. A test must show that memory stays flat. The costs for games without such objects have to be measured. `loop.md` should say when destructors of such objects run.
 
+Implemented, not yet reviewed: 2f1bd40 and 038e4d3 (Task 4's leftovers), 0a0b50f (two engine patches), fb4b5ed and d43a6d5 (the scheduler's collection and its tests), 9d5ce82 (docs). Reported by the implementer:
+
+- The cause is confirmed in the engine's source: about one step of the search per new object, while a search needs 5 to 9 steps per object. Long lists without a ring grew too.
+- `cmake/patches/angelscript-paced-collection.patch` lets the loop collect in small pieces and starts a search by growth. The scheduler collects in the time nothing is due, up to 100 us before the next deadline; a loop that never idles gives up to a fifth of its time, at most 1 ms at once. AngelScript's own automatic collection stays on, for scripts that never wait.
+- Memory on Linux, before after 8 s and now after 12 s: rings 630 MB and 8.3 MB (flat over 100 s), dictionaries that hold themselves 300 and 10.7, coroutines 259 and 8.6, a list without a ring 667 and 7.0. A loop of `yield` alone went to 2.5 GB in 4 s and stays at 9.5 MB now.
+- `wait` is as exact with garbage as without; no difference in idle CPU without such objects. A `yield` loop full of such objects makes about 6 600 turns a second instead of 8 400, and its longest turn is 0.9 to 1.4 ms instead of 7.5 to 10.
+- `cmake/patches/angelscript-unmade-members.patch` fixes an older crash: when a constructor was interrupted by a `throw` in a member's constructor or by `exit`, the class's destructor ran on members that were never made. It no longer runs then. Whether this also settles the first of the two AngelScript bugs under Task 2 is for the review to say.
+- 46 of 46 on the Linux preset, clean AddressSanitizer runs, `bench_types` without a difference beyond noise. 15 faults planted, one of them caught only by a test added for it. The new Windows tests were never run before CI and not seen failing.
+
+For the owner to know:
+
+- A ring usually goes within 1 to 2 seconds, in a game with many thousands of such objects in up to about a minute.
+- Every object whose class could be part of a ring waits for the search, as before, also one that is in no ring. `loop.md` says so under "When objects go", and advises against saving in such a destructor.
+- Two single steps cannot be divided: one script destructor, and one container's references, 5 to 7 ms for an array of 50 000 handles.
+- Closing the window and having none open when Windows shuts down brings no request; `window.md` says so.
+
+CI 51993806384 runs on 9d5ce82.
+
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
 2026-12-26, the owner's decision: a script may declare `void on_exit()`, the name NVGT uses, and Zodiac calls it when the game ends. As described to the owner:
