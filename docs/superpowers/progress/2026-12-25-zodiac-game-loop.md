@@ -282,6 +282,18 @@ Third review, of 9855808..f8ce545: not ready. Five of the six findings are fixed
 
 Decision for the third fix round: close the race with such a hidden window instead of describing it, and fix the rest with it.
 
+Third fix round for all four, not yet reviewed: d9b597e (code and tests), b704e00 (test), bd7df21 (docs). Reported by the implementer, all of the Windows part under Wine:
+
+- `src/window/session_guard.*` is new: the hidden window on its own thread, from the first `show_window` until the runtime has saved everything. It covers the clipboard, Windows' own message loops and the moment of opening too. When it cannot be made, the game has its window and the close request but no time to save.
+- The older ways around the race are gone: the hold in the game's window, the closed window that stayed on the screen, the locked clipboard. Their checks went with them, which the reviewer should look at.
+- `test_window` passed 10 of 10 quiet runs and 60 of 60 under load. An earlier series under load had one failure and one hang in 12 runs. The failure was a fault of the test, fixed in b704e00; the hang was never explained and did not come back.
+- With Wine's own session end, a game kept both its saves in 10 of 10 runs. 28 faults planted, all caught.
+- 46 of 46 on the Linux preset, `test_window` clean under AddressSanitizer there, which has no guard. Hello is 4 632 576 bytes with the window, 512 fewer, and 3 688 448 without, unchanged.
+
+For the owner to look at: the hidden window and its thread stay until the game ends, also after `close_window`; a request the script has not read is forgotten when it closes the window, also during a shutdown.
+
+CI 51968687873 runs on bd7df21.
+
 ## Memory grows in a long run (to do behind Task 4)
 
 2026-12-26, the owner reported that NVGT leaks memory in games without a window, such as servers on Linux, because garbage is not collected properly there. Measured in Zodiac, `zodiac run` of a Linux release build without a display: it has a leak of this kind too.
