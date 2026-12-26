@@ -13,8 +13,9 @@
 //   spaces, and bytes that are no UTF-8 become U+FFFD.
 // - window_close_requested is true once after the player asked to close the window, however often they asked since the last call. Nothing
 //   else happens. Closing the window forgets a request nobody has read.
-// - The clipboard works while the window is open. clipboard_get_text gives line breaks as "\n" and U+FFFD for bytes that are no UTF-8;
-//   clipboard_set_text refuses text that is no UTF-8 or holds a zero character, and then leaves the clipboard as it was.
+// - The clipboard works while the window is open, but not while Windows is shutting down (window_part.hpp).
+//   clipboard_get_text gives line breaks as "\n" and U+FFFD for bytes that are no UTF-8; clipboard_set_text refuses text that is no UTF-8
+//   or holds a zero character, and then leaves the clipboard as it was.
 //
 // end_game() closes the window: a game's window does not outlive its run, however it ends. When Windows is shutting down it keeps Windows
 // waiting nevertheless until the host is destroyed (window_part.hpp), so the host goes behind everything a game may still save in.

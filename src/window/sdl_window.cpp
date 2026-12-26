@@ -1,5 +1,5 @@
 // WindowPart on SDL 3 (contract in window_part.hpp). The first show() starts SDL's video part and close() ends all of SDL, so a game
-// without an open window has nothing of it running.
+// without an open window has nothing of it running. Only while Windows is shutting down does that wait until the time to save is over.
 //
 // What SDL may do on its own is decided in configure(): it only tells what happens to the window. It never ends the game, minimizes the
 // window, holds off the screen saver, catches signals, or changes the process's timer frequency or DPI awareness. Two things cannot be
@@ -109,7 +109,8 @@ void close() noexcept override
 {
 if(!is_open())return;
 #ifdef _WIN32
-// The end of the session may have been announced since the last poll.
+// The end of the session may have been announced since the last poll. Its request is forgotten like any other nobody has read, also when
+// the game opens a window again.
 if(!is_held())answer_sent_messages();
 if(is_held()){
 closed_=true;
@@ -125,9 +126,10 @@ finish();
 bool is_open() const noexcept override{return window_&&!closed_;}
 bool is_active() const noexcept override{return active_;}
 
+// The clipboard makes Windows wait for the program that owns it, and that wait takes in sent messages: WM_ENDSESSION would be answered.
 std::string clipboard_text() override
 {
-if(!is_open())return {};
+if(!is_open()||is_held())return {};
 char* const text=SDL_GetClipboardText();
 if(!text)return {};
 struct Freed{
@@ -139,7 +141,7 @@ return text;
 
 bool set_clipboard_text(const std::string& text) override
 {
-return is_open()&&SDL_SetClipboardText(text.c_str());
+return is_open()&&!is_held()&&SDL_SetClipboardText(text.c_str());
 }
 
 void poll(std::vector<InputEvent>& out) override
@@ -195,7 +197,9 @@ bool has_focus() const noexcept{return (SDL_GetWindowFlags(window_)&SDL_WINDOW_I
 bool is_held() const noexcept{return hold_until_us_!=0&&platform::monotonic_us()<hold_until_us_;}
 
 #ifdef _WIN32
-// Takes in the messages other programs have sent and wait for, and no others.
+// Takes in the messages other programs have sent and wait for, and no others. All of them: Windows offers no way to take in one, so a
+// WM_ENDSESSION that comes within this same call, right behind the answer to the question, is answered too and the time to save is lost.
+// Windows asks every program before it tells the first one, so that is very rare.
 static void answer_sent_messages() noexcept
 {
 MSG message;
@@ -205,8 +209,8 @@ PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE|PM_QS_SENDMESSAGE);
 void pump() noexcept
 {
 #ifdef _WIN32
-// The end of the session comes as a sent message. Taken in here, it stops the pump at once; SDL would go on to the next message, which
-// may be the one that has to wait.
+// The question about the session's end comes as a sent message. Taken in here, it keeps SDL from pumping; SDL itself would go on through
+// all the messages there are, with time for WM_ENDSESSION to come. That is left for a question which comes while SDL is at it.
 if(!is_held())answer_sent_messages();
 #endif
 if(!is_held())SDL_PumpEvents();
@@ -289,7 +293,8 @@ HWND handle() const noexcept
 return static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window_),SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr));
 }
 // Windows ends the program soon after the window has answered WM_ENDSESSION, which follows the answer to WM_QUERYENDSESSION. So the answer
-// to the first is yes, the script gets a close request, and for a few seconds no further message is taken in, WM_ENDSESSION included. A
+// to the first is yes, the script gets a close request, and for a few seconds no further message is taken in, WM_ENDSESSION included,
+// unless it comes before the call that took in the question is over (answer_sent_messages, pump). A
 // window closed meanwhile stays, unanswering, until the part goes: the runtime destroys it behind all that a game may still save in.
 // What Windows would say when the shutdown is cancelled is the same message, which can only be read by answering it.
 //

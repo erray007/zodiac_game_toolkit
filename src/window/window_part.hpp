@@ -1,7 +1,8 @@
 // zodiac::window::WindowPart: the game's one window, the events that come through it, and the clipboard, behind an interface that names no
 // library. The core (core/loop/game_host.hpp) drives it and gets it from a factory, so a game that excludes the window links neither
 // this library nor SDL. make_window_part, the factory of this library (zodiac_window), makes the part on SDL3 (sdl_window.cpp).
-// - Making the part does nothing yet: show() starts what it needs, and close() stops all of it again. show() works again after close().
+// - Making the part does nothing yet: show() starts what it needs, and close() stops all of it again (at a shutdown later, see below).
+//   show() works again after close().
 // - show() opens the window or changes the title of the open one. title is UTF-8 without a zero character. On failure nothing is open
 //   that was not open before, and the error is the reason, one line without a full stop.
 // - is_active(): the window has the keyboard focus, as of the last poll() or show().
@@ -14,7 +15,8 @@
 // - Where the system has announced that it is about to end the program (Windows shutting down), the part keeps it waiting for about 4
 //   seconds from the close_request that tells so, or until the part is destroyed if that comes first. close() does not end that time: a
 //   window closed meanwhile may stay on the screen, though is_open() is false, so the owner destroys the part only when everything is
-//   saved. poll() and sleep_until() are for a closed window too: they let such a window go once the time is over.
+//   saved. poll() and sleep_until() are for a closed window too: they let such a window go once the time is over. Until then the
+//   clipboard is as without a window. Very rarely the system does not wait (sdl_window.cpp, answer_sent_messages).
 // Threads: everything on the game's thread, the one that calls show() first, except wake().
 #pragma once
 #include <cstdint>
