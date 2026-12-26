@@ -28,8 +28,8 @@
 namespace zodiac::cli {
 struct LinkRequest{
 std::filesystem::path output;
-std::vector<std::filesystem::path> inputs;     // payload object, stub, static modules, core, angelscript, in this order
-std::vector<std::string> forced_symbols;       // zodiac_static_module_<name>
+std::vector<std::filesystem::path> inputs;     // payload object, stub, static modules, window, SDL, core, angelscript, in this order
+std::vector<std::string> forced_symbols;       // zodiac_static_module_<name>, zodiac_window_part
 };
 std::expected<void,std::string> link_release(const KitLayout& kit,const LinkRequest& request,Diagnostics& diagnostics);
 }

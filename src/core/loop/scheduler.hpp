@@ -108,6 +108,10 @@ void wait(std::int64_t milliseconds,const char* name) noexcept;
 void exit(int code) noexcept;
 // The code of the exit() that ended the last run_main; only meaningful after MainEnd::exited.
 int exit_code() const noexcept{return exit_code_;}
+// Whether main() has not started yet since the construction or the last reset(), and whether the game is over: main() has ended or a
+// script has exited. Neither while the game runs.
+bool before_main() const noexcept{return phase_==Phase::before;}
+bool is_over() const noexcept{return phase_==Phase::over;}
 // Null while a coroutine can be started, otherwise the text of the exception that says why not:
 // "coroutine() cannot be used before main() starts" or "coroutine() cannot be used after main() has ended".
 const char* start_refusal() const noexcept;

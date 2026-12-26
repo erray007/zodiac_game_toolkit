@@ -2,7 +2,7 @@
 # stub.cpp (release::start) is portable and tested on every platform. win_main.cpp (wWinMain, Windows only) is a separate archive member: the CRT's
 # GUI start-up code references wWinMain, which pulls it in together with its reference to zodiac_payload, so only a real release link needs the payload object.
 # On other platforms the library holds release::start only; release builds are Windows-only in this plan.
-set(ZODIAC_RELEASE_SOURCES stub.cpp stub.hpp)
+set(ZODIAC_RELEASE_SOURCES stub.cpp stub.hpp window_factory.hpp)
 if(WIN32)
 list(APPEND ZODIAC_RELEASE_SOURCES win_main.cpp)
 endif()

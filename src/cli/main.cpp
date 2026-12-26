@@ -15,6 +15,7 @@
 #include <platform/elevation.hpp>
 #include <platform/process.hpp>
 #include <platform/result_window.hpp>
+#include <window/window_part.hpp>
 #include <zodiac/plugin.h>
 #include <algorithm>
 #include <exception>
@@ -236,6 +237,7 @@ for(const std::string& warning:project->warnings)diagnostics.report(ZODIAC_LOG_W
 // Every path from the command line is resolved (the module directories) or already used (the log file is open, the project root is absolute)
 // before the project root becomes the working directory, which happens before any module registers or script code runs, exactly as in a release.
 ScriptRuntime runtime(diagnostics,ModuleSearchPaths{dirs});
+runtime.set_window_part(window::make_window_part);
 if(const int code=enter_root(project->root,diagnostics);code!=0)return code;
 // The game's files before anything compiles (global initializers run during the build): the project at /, the player's data at data:/,
 // in dev mode, which warns about names spelled in another case than on disk.

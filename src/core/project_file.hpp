@@ -5,6 +5,7 @@
 // unknown key "<key>"` for one outside every section, `zodiac.toml: warning: unknown section "[<section>]"`. Unknown [core] exclude
 // values are refused.
 #pragma once
+#include <algorithm>
 #include <expected>
 #include <filesystem>
 #include <optional>
@@ -98,6 +99,9 @@ std::vector<std::string> static_modules;
 std::vector<std::string> dynamic_modules;
 // Entries of [core] exclude: "window" or "keyboard", without duplicates.
 std::vector<std::string> core_exclude;
+// Whether the game has the part. Keys come through the window, so excluding that takes the keyboard away too.
+bool has_window() const noexcept{return std::ranges::find(core_exclude,"window")==core_exclude.end();}
+bool has_keyboard() const noexcept{return has_window()&&std::ranges::find(core_exclude,"keyboard")==core_exclude.end();}
 DiagnosticsConfig diagnostics;
 BuildConfig build;
 FilesConfig files;

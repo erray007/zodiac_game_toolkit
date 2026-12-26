@@ -1,7 +1,7 @@
 # zodiac_capture_release_link(<release_lib_dir>)
 #
 # Windows only, run at configure time. Asks the pinned llvm-mingw driver (CMAKE_CXX_COMPILER) how it links a static GUI release executable,
-# "-### -static -mwindows -municode <ZODIAC_RELEASE_GAME_LINK_FLAGS> <placeholder object> -o <output>", and stores the ld.lld arguments relocatably.
+# "-### -static -mwindows -municode <ZODIAC_RELEASE_GAME_LINK_FLAGS> <placeholder object> <window libraries> -o <output>", and stores the ld.lld arguments relocatably.
 # ZODIAC_RELEASE_GAME_LINK_FLAGS (cmake/ZodiacReleaseFlags.cmake, include it first) are the release link flags of every kit executable, so games are
 # linked like them: -O3 -flto -Wl,--gc-sections -s -Wl,--icf=safe, which the driver turns into --gc-sections, -s, --icf=safe and the LTO options
 # -plugin-opt=mcpu=x86-64 and -plugin-opt=O3 (kept as they are: they name no file).
@@ -59,9 +59,11 @@ set(work "${CMAKE_BINARY_DIR}/CMakeFiles/zodiac_release_link")
 set(placeholder "${work}/zodiac_release_inputs.obj")
 set(output "${work}/zodiac_release_output.exe")
 file(MAKE_DIRECTORY "${work}")
+# The system's import libraries that SDL needs beside the driver's own. Nothing of them enters a game that excludes the window.
+set(window_libraries -lwinmm -limm32 -lole32 -loleaut32 -lversion -luuid -lsetupapi)
 # -### checks that the inputs exist, so the placeholder is a real (empty) file; nothing is compiled or linked.
 file(WRITE "${placeholder}" "")
-execute_process(COMMAND "${CMAKE_CXX_COMPILER}" "-###" -static -mwindows -municode ${ZODIAC_RELEASE_GAME_LINK_FLAGS} "${placeholder}" -o "${output}"
+execute_process(COMMAND "${CMAKE_CXX_COMPILER}" "-###" -static -mwindows -municode ${ZODIAC_RELEASE_GAME_LINK_FLAGS} "${placeholder}" ${window_libraries} -o "${output}"
 RESULT_VARIABLE result OUTPUT_VARIABLE driver_output ERROR_VARIABLE driver_output ENCODING UTF-8)
 if(NOT result EQUAL 0)
 message(FATAL_ERROR "Cannot capture the release link line: ${CMAKE_CXX_COMPILER} -### failed (${result}):\n${driver_output}")

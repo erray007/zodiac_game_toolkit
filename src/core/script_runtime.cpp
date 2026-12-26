@@ -8,8 +8,6 @@
 #include <core/types/dictionary.hpp>
 #include <core/types/string_binding.hpp>
 #include <core/vfs/files.hpp>
-#include <platform/clock.hpp>
-#include <platform/sleeper.hpp>
 #include <angelscript.h>
 #include <scriptbuilder/scriptbuilder.h>
 #include <algorithm>
@@ -118,17 +116,6 @@ int Write(const void*,asUINT) override{return -1;}
 private:
 std::string_view rest_;
 };
-// The game loop without a window: the system's clock and sleep, and no events.
-class SystemLoopHost final:public loop::LoopHost{
-public:
-std::int64_t now_us() noexcept override{return platform::monotonic_us();}
-void begin_turn(std::int64_t) noexcept override{}
-void end_turn(bool) noexcept override{}
-void sleep_until(std::int64_t deadline_us) noexcept override{sleeper_.sleep_until(deadline_us);}
-void wake() noexcept override{sleeper_.wake();}
-private:
-platform::Sleeper sleeper_;
-};
 // Appends "namespace::Object::name" of a script function.
 void append_function_name(std::string& text,const asIScriptFunction& function)
 {
@@ -156,7 +143,7 @@ return -1;
 };
 
 ScriptRuntime::ScriptRuntime(Diagnostics& diagnostics,ModuleSearchPaths search_paths)
-:diagnostics_(diagnostics),search_paths_(std::move(search_paths)),engine_(create_engine()),host_(engine_),loop_host_(std::make_unique<SystemLoopHost>()),loop_(engine_,diagnostics,*loop_host_)
+:diagnostics_(diagnostics),search_paths_(std::move(search_paths)),engine_(create_engine()),host_(engine_),loop_host_(diagnostics),loop_(engine_,diagnostics,loop_host_)
 {
 engine_->SetMessageCallback(asFUNCTION(RuntimeCallbacks::message),this,asCALL_CDECL);
 // Zodiac's array first: string's split and join use array<string>; the dictionary after both, since keys() returns
@@ -332,6 +319,14 @@ debug_info_stripped_=false;
 script_files_.clear();
 loop_.reset();
 root_=project.root;
+// Before the modules, so a module's function of the same name is the one refused, as with the rest of the core.
+if(!window_decided_){
+window_decided_=true;
+if(window_part_&&project.has_window()){
+loop_host_.set_window_part(window_part_);
+loop::register_window(engine_,loop_host_,loop_);
+}
+}
 if(const int modules=load_modules(project,linked,check))return modules;
 main_section_=section_name(project.main_script);
 included_.clear();
@@ -482,6 +477,12 @@ if(!main_){
 diagnostics_.report(ZODIAC_LOG_ERROR,"error: no script has been built");
 return 1;
 }
+// Behind everything of the game's own, main()'s local objects included, and also when an exception leaves this function.
+struct WindowScope{
+loop::GameHost& host;
+~WindowScope(){host.end_game();}
+};
+const WindowScope window{loop_host_};
 // restart_as_admin may end the game while main() runs here, and at no other time.
 system_.main_context=loop_.main_context_slot();
 const loop::MainEnd end=loop_.run_main(main_);

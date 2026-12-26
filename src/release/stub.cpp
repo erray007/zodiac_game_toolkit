@@ -1,4 +1,5 @@
 #include <release/stub.hpp>
+#include <release/window_factory.hpp>
 #include <core/diagnostics.hpp>
 #include <core/module_registry.hpp>
 #include <core/path_utf8.hpp>
@@ -20,6 +21,9 @@
 #include <vector>
 
 namespace zodiac::release {
+// Set by another file's initializer, so it needs its own to come first.
+constinit window::WindowPartFactory window_factory=nullptr;
+
 namespace {
 namespace fs=std::filesystem;
 constexpr int exit_script_error=1;
@@ -153,6 +157,7 @@ std::vector<const zodiac_module_info*> linked;
 if(const int code=collect_modules(*payload,root,linked,diagnostics))return code;
 if(const int code=enter_root(root,diagnostics))return code;
 ScriptRuntime runtime(diagnostics,ModuleSearchPaths{{root}});
+runtime.set_window_part(window_factory);
 // The same mounts as zodiac run, for the executable's folder, then the build pack over it at "/" (pack/release_pack.hpp), before
 // global initializers run: release mode, host paths as [files] host_paths was at build time. This must stay after
 // wait_for_restart above: the process that restarted this one may still hold a writable pack's lock and its data:/ files.

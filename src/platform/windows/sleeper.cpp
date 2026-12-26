@@ -33,7 +33,7 @@ if(timer_)CloseHandle(timer_);
 if(event_)CloseHandle(event_);
 }
 
-void Sleeper::sleep_until(std::int64_t deadline_us) noexcept
+void Sleeper::sleep_until(std::int64_t deadline_us,SleepEvents events) noexcept
 {
 for(;;){
 const std::int64_t now_us=monotonic_us();
@@ -51,12 +51,14 @@ HANDLE handles[2];
 DWORD count=0;
 if(event_)handles[count++]=event_;
 if(timed)handles[count++]=timer_;
-if(count==0){
+if(count==0&&!events.messages){
 Sleep(timeout_ms);
 continue;
 }
-const DWORD ended=WaitForMultipleObjects(count,handles,FALSE,timeout_ms);
+// MWMO_INPUTAVAILABLE: a message the thread has looked at without taking it counts as well.
+const DWORD ended=events.messages?MsgWaitForMultipleObjectsEx(count,handles,timeout_ms,QS_ALLINPUT,MWMO_INPUTAVAILABLE):WaitForMultipleObjects(count,handles,FALSE,timeout_ms);
 if(event_&&ended==WAIT_OBJECT_0)return;
+if(events.messages&&ended==WAIT_OBJECT_0+count)return;
 // A wait the system refuses must not become a busy loop.
 if(ended==WAIT_FAILED)Sleep(1);
 }

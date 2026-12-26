@@ -23,6 +23,7 @@
 #pragma once
 #include <core/host.hpp>
 #include <core/library/library.hpp>
+#include <core/loop/game_host.hpp>
 #include <core/loop/scheduler.hpp>
 #include <core/module_registry.hpp>
 #include <core/vfs/vfs.hpp>
@@ -59,6 +60,10 @@ Host& host() noexcept{return host_;}
 vfs::Vfs& vfs() noexcept{return vfs_;}
 // The game loop run() runs main() in, on the real clock. A test may run another function in it; restart_as_admin then does nothing.
 loop::Scheduler& loop() noexcept{return loop_;}
+// Where the game's window comes from (core/loop/game_host.hpp). Call it before the first build or load_bytecode: that one registers the
+// window and clipboard functions, unless its project excludes the window ([core] exclude), which holds for the runtime's later projects
+// too. Without a factory there are none. run() closes the window at its end, whatever ended the game.
+void set_window_part(window::WindowPartFactory factory) noexcept{window_part_=factory;}
 // The release stub, after pack::mount_release mounted a writable release pack: the storage compact_release_pack compacts, and its
 // name in texts (core/vfs/files.hpp, set_release_pack).
 void set_release_pack(std::shared_ptr<pack::PackStorage> storage,std::string name);
@@ -107,13 +112,16 @@ ModuleRegistry registry_;
 vfs::Vfs vfs_;
 asIScriptEngine* engine_;
 Host host_;
-// The scheduler's clock and sleep. Both outlive the engine, whose last destructors may still call wait().
-std::unique_ptr<loop::LoopHost> loop_host_;
+// The scheduler's clock, sleep and window. Both outlive the engine, whose last destructors may still call wait().
+loop::GameHost loop_host_;
 // Owns main()'s context and, while run() runs, the coroutines.
 loop::Scheduler loop_;
 // is_admin and restart_as_admin (core/library/library.hpp): restart_as_admin acts on main()'s context only, and only during run().
 SystemLibrary system_;
 asIScriptFunction* main_=nullptr;
+window::WindowPartFactory window_part_=nullptr;
+// Whether the first build or load_bytecode has decided about the window functions.
+bool window_decided_=false;
 std::filesystem::path root_;
 std::string main_section_;
 std::unordered_set<std::string> included_;

@@ -10,17 +10,27 @@
 // - The system's timers stand still while the computer is suspended and monotonic_us() does not, so a sleep looks at the clock at
 //   least once a second: a deadline that passed during the suspension ends the sleep within a second of the resume.
 // - The constructor never fails: where the system refuses the timer or the event, sleeps are coarser or cannot be woken.
+// - SleepEvents names what else ends a sleep, for a loop that has a window: on Windows any message waiting for the calling thread, seen
+//   before or not, and elsewhere a file descriptor with something to read. The sleep takes nothing out of either, so the caller must
+//   before it sleeps again. A descriptor whose other end is gone counts as none, or every sleep would end at once.
 #pragma once
 #include <cstdint>
 
 namespace zodiac::platform {
+struct SleepEvents{
+#ifdef _WIN32
+bool messages=false;
+#else
+int descriptor=-1;
+#endif
+};
 class Sleeper{
 public:
 Sleeper() noexcept;
 ~Sleeper();
 Sleeper(const Sleeper&)=delete;
 Sleeper& operator=(const Sleeper&)=delete;
-void sleep_until(std::int64_t deadline_us) noexcept;
+void sleep_until(std::int64_t deadline_us,SleepEvents events={}) noexcept;
 void wake() noexcept;
 private:
 #ifdef _WIN32

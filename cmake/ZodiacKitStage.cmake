@@ -2,7 +2,8 @@
 #
 # Windows only. Creates the target zodiac_kit_stage, which lays the build tree out as a runnable kit around bin/zodiac.exe (see core/kit_layout.hpp),
 # and makes every zodiac build depend on it:
-# - lib/release/: libzodiac_release_stub.a, libzodiac_core_release.a, libangelscript.a, zodiac_manifest.obj (the application manifest
+# - lib/release/: libzodiac_release_stub.a, libzodiac_core_release.a, libangelscript.a, libzodiac_window.a and libSDL3.a (linked unless the
+#   game excludes the window), zodiac_manifest.obj (the application manifest
 #   resource every game links: the Segment Heap, asInvoker), zodiac_manifest_admin.obj (the same with requireAdministrator, linked instead with [release] run_as_admin), and crt/ with every toolchain file the captured link line names (ZODIAC_RELEASE_CRT_FILES,
 #   from zodiac_capture_release_link, which also writes link.txt and toolchain.txt there; call it first). With ZODIAC_RELEASE_ORDER set,
 #   also order.txt, the function order link.txt names.
@@ -27,8 +28,9 @@ set(install_bin "")
 set(install_lib "")
 set(install_crt "")
 set(install_static "")
-foreach(target zodiac_release_stub zodiac_core_release angelscript)
-set(staged "${release_lib}/lib${target}.a")
+foreach(target zodiac_release_stub zodiac_core_release angelscript zodiac_window SDL3-static)
+string(REGEX REPLACE "-static$" "" archive_name "${target}")
+set(staged "${release_lib}/lib${archive_name}.a")
 add_custom_command(OUTPUT "${staged}" COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${target}>" "${staged}" DEPENDS ${target} VERBATIM)
 list(APPEND outputs "${staged}")
 list(APPEND install_lib "${staged}")

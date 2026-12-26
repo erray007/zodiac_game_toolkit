@@ -55,6 +55,14 @@ URL_HASH SHA256=30d09554dad2adcbd250c58cc369a1a369ef1c60ca8524b4afe4ebee1ca53e7f
 DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 SOURCE_SUBDIR zodiac-no-cmake-here
 )
+# SDL 3.4.22 (zlib; its parts by others in THIRD_PARTY_LICENSES): the window, the keyboard and the clipboard behind src/window, and nothing
+# else. The SHA-256 is of the release archive, downloaded from both URLs with the same hash.
+FetchContent_Declare(sdl3
+URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz https://www.libsdl.org/release/SDL3-3.4.22.tar.gz
+URL_HASH SHA256=60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
+DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+SOURCE_SUBDIR zodiac-no-cmake-here
+)
 set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
 set(DOCTEST_WITH_MAIN_IN_STATIC_LIB ON CACHE BOOL "" FORCE)
 set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
@@ -69,6 +77,21 @@ set(ZODIAC_MONOCYPHER_DIR "${monocypher_SOURCE_DIR}/src")
 # downloads and extracts it.
 FetchContent_MakeAvailable(hacl_packages)
 set(ZODIAC_HACL_DIR "${hacl_packages_SOURCE_DIR}")
+# SDL's own CMakeLists builds it (target SDL3::SDL3-static), with only its video part switched on: the platform's window driver and the
+# dummy driver, which tests use without a display. SOURCE_SUBDIR above only downloads it, so that it can be added here EXCLUDE_FROM_ALL.
+# On Linux, X11 and Wayland are loaded when a window opens; their headers are needed to build (CONTRIBUTING.md lists the packages).
+FetchContent_MakeAvailable(sdl3)
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_ASSERTIONS disabled CACHE STRING "" FORCE)
+foreach(part AUDIO GPU RENDER CAMERA JOYSTICK HAPTIC HIDAPI POWER SENSOR DIALOG TRAY TEST_LIBRARY TESTS EXAMPLES INSTALL OPENGL OPENGLES VULKAN OPENVR KMSDRM OFFSCREEN DBUS IBUS LIBURING LIBUDEV PIPEWIRE XINPUT DIRECTX ASSEMBLY FRIBIDI LIBTHAI RPATH DLOPEN_NOTES X11_XTEST X11_XCURSOR X11_XINPUT X11_XFIXES X11_XRANDR X11_XDBE X11_XSCRNSAVER X11_XSHAPE X11_XSYNC)
+set(SDL_${part} OFF CACHE BOOL "" FORCE)
+endforeach()
+add_subdirectory("${sdl3_SOURCE_DIR}" "${sdl3_BINARY_DIR}" EXCLUDE_FROM_ALL)
+# SDL_THREAD_SAFETY_ANALYSIS, which SDL sets for clang's analyzer, also leaves out its jump table (SDL_dynapi.h). With the table, the
+# environment variable SDL3_DYNAMIC_API could load another library into a game, and every function of SDL would be linked.
+target_compile_definitions(SDL3-static PRIVATE SDL_THREAD_SAFETY_ANALYSIS)
+target_compile_options(SDL3-static PRIVATE -w)
 FetchContent_GetProperties(angelscript_sdk)
 if(NOT angelscript_sdk_POPULATED)
 FetchContent_MakeAvailable(angelscript_sdk)

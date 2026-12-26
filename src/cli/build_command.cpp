@@ -26,6 +26,7 @@
 #include <core/text.hpp>
 #include <core/vfs/startup.hpp>
 #include <platform/process.hpp>
+#include <window/window_part.hpp>
 #include <zodiac/plugin.h>
 #include <algorithm>
 #include <array>
@@ -665,7 +666,7 @@ tmp_path+=".tmp";
 const TemporaryFile tmp(std::move(tmp_path),diagnostics);
 LinkRequest request;
 request.output=tmp.path();
-request.inputs.reserve(libraries.size()+5);
+request.inputs.reserve(libraries.size()+7);
 request.inputs.push_back(object.path());
 // The application manifest every game carries (the Segment Heap on Windows 10 2004 and later, and the execution level; src/platform/
 // windows/application.manifest.in): asInvoker, or requireAdministrator with [release] run_as_admin. Exactly one of the two objects is
@@ -675,6 +676,12 @@ request.inputs.push_back(kit.release_lib/"libzodiac_release_stub.a");
 for(const StaticLibrary& library:libraries){
 request.inputs.push_back(library.archive);
 request.forced_symbols.push_back("zodiac_static_module_"+library.name);
+}
+// The window and SDL; a game that excludes the window has nothing of either (src/window/release_window.cpp).
+if(project.has_window()){
+request.inputs.push_back(kit.release_lib/"libzodiac_window.a");
+request.inputs.push_back(kit.release_lib/"libSDL3.a");
+request.forced_symbols.push_back("zodiac_window_part");
 }
 request.inputs.push_back(kit.release_lib/"libzodiac_core_release.a");
 request.inputs.push_back(kit.release_lib/"libangelscript.a");
@@ -825,6 +832,7 @@ if(contains(project->static_modules,name))continue;
 if(!module_dlls.check(name,diagnostics))return exit_build_error;
 }
 ScriptRuntime runtime(diagnostics,ModuleSearchPaths{options.module_dirs});
+runtime.set_window_part(window::make_window_part);
 // As in zodiac run: global initializers run during the compile, so they see the same working directory as in run and in the release.
 if(const int code=enter_root(project->root,diagnostics))return code;
 // Mounted as zodiac run mounts them, for the global initializers the compile runs, but without dev mode's spelling warnings.

@@ -85,6 +85,19 @@ CHECK(result->dynamic_modules==std::vector<std::string>{"extra"});
 CHECK(result->core_exclude==std::vector<std::string>{"window","keyboard"});
 }
 
+TEST_CASE("excluding the window takes the keyboard away too, and not the other way round")
+{
+zodiac::Project project;
+CHECK(project.has_window());
+CHECK(project.has_keyboard());
+project.core_exclude={"keyboard"};
+CHECK(project.has_window());
+CHECK_FALSE(project.has_keyboard());
+project.core_exclude={"window"};
+CHECK_FALSE(project.has_window());
+CHECK_FALSE(project.has_keyboard());
+}
+
 TEST_CASE("diagnostics section defaults when missing")
 {
 TempProject project;
