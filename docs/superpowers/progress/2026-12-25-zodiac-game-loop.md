@@ -193,4 +193,25 @@ First review, of 24b7ca4..e661e8b: **ready, Task 3 is done.** Task 2's four left
 
 ## Task 4: the window
 
-1. Task 4 is being implemented, with Task 3's leftovers first. Then a green CI and a review of it.
+Implemented, not yet reviewed: a2bf576, 5d8e06d and d5d8eb9 (Task 3's three leftovers), c782ace (the window, the clipboard, SDL 3.4.22 and their tests), d82c735 (docs, licences, kit, CI, the 8 MB limit, linker and e2e tests), 685ffa4 (SDL left X11 out without a word when the linker is called `ld.lld-18`; configuring now stops when X11 or Wayland is missing). Reported by the implementer:
+
+- 46 of 46 on the Linux preset. `test_window`, `test_loop` and `test_nested_exceptions` are clean under AddressSanitizer. The loop, nested exception, runtime and window tests pass under Wine.
+- A game with an empty `main()`, cross-built: 4 631 040 bytes with the window, 3 689 472 without. The game without it has no SDL symbol in its link map.
+- A 5 ms wait under Wine, median of 200: 5.376 ms without a window, 5.374 ms with one open.
+- `bench_types` on Linux against the state before: geometric mean 0.9972.
+- Tried by hand on Linux: X11, and Wayland under sway. Not tried: real Windows, NVDA, a real shutdown, `restart_as_admin` with a window open, GNOME and KDE.
+
+The implementer's choices, for the owner to look at:
+
+- The window is 400 x 200, cannot be resized, and nothing is drawn in it. A new title does not bring it to the front. Control characters in a title become spaces, invalid UTF-8 becomes U+FFFD.
+- Alt alone and Alt+Space open no window menu.
+- The clipboard works only while the window is open. Reading turns line ends into `\n`. Writing refuses a zero character or invalid UTF-8 and leaves the clipboard as it was; an empty text empties it.
+- When the window cannot open, `show_window` returns false and warns once, until the reason changes. Before `main()` it raises an exception.
+- Many close requests count as one, and `close_window` drops an unread one. A game that never asks for the request cannot be closed with Alt+F4.
+- The window closes after `main()`'s objects and the coroutines are gone.
+- When Windows shuts down, the game has about 4 seconds to save.
+- On Linux, X11 is tried first, then Wayland. Losing the X11 display ends the game. Building Zodiac on Linux now needs the X11 and Wayland headers.
+
+For the owner, reported by the implementer as older than this task, not confirmed by a second look: in a Linux release build `test_string_binding`, `test_array`, `test_dictionary`, `test_files`, `test_pack` and `test_pack_mount` fail, and CI does not run them there. For example, `string(int8(-3))` gives 253. The cause is not known; the suspicion is how AngelScript passes small integers to native functions built with clang.
+
+1. CI 51884200793 runs on 685ffa4. When it is green, review e1a44bf..685ffa4.
