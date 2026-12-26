@@ -212,6 +212,10 @@ The implementer's choices, for the owner to look at:
 - When Windows shuts down, the game has about 4 seconds to save.
 - On Linux, X11 is tried first, then Wayland. Losing the X11 display ends the game. Building Zodiac on Linux now needs the X11 and Wayland headers.
 
-For the owner, reported by the implementer as older than this task, not confirmed by a second look: in a Linux release build `test_string_binding`, `test_array`, `test_dictionary`, `test_files`, `test_pack` and `test_pack_mount` fail, and CI does not run them there. For example, `string(int8(-3))` gives 253. The cause is not known; the suspicion is how AngelScript passes small integers to native functions built with clang.
+For the owner, older than this task: in a Linux release build `test_string_binding`, `test_array`, `test_dictionary`, `test_files`, `test_pack` and `test_pack_mount` fail. For example, `string(int8(-3))` gives 253.
+
+- `test_string_binding` was run again on this state and on the one before Task 4: the same two cases fail in both. The other five are the implementer's report.
+- CI builds Linux only in debug, where all tests pass, so it cannot see this. The Windows release build passes all 54 tests in CI. `zodiac build` makes games on Windows only, so no player gets such a build today.
+- The cause is not known; the suspicion is how AngelScript passes small integers to native functions built with clang.
 
 1. CI 51884200793 runs on 685ffa4. When it is green, review e1a44bf..685ffa4.
