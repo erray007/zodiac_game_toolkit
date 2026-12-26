@@ -87,10 +87,30 @@ set(SDL_ASSERTIONS disabled CACHE STRING "" FORCE)
 foreach(part AUDIO GPU RENDER CAMERA JOYSTICK HAPTIC HIDAPI POWER SENSOR DIALOG TRAY TEST_LIBRARY TESTS EXAMPLES INSTALL OPENGL OPENGLES VULKAN OPENVR KMSDRM OFFSCREEN DBUS IBUS LIBURING LIBUDEV PIPEWIRE XINPUT DIRECTX ASSEMBLY FRIBIDI LIBTHAI RPATH DLOPEN_NOTES X11_XTEST X11_XCURSOR X11_XINPUT X11_XFIXES X11_XRANDR X11_XDBE X11_XSCRNSAVER X11_XSHAPE X11_XSYNC)
 set(SDL_${part} OFF CACHE BOOL "" FORCE)
 endforeach()
+# CMake does not know a linker called ld.lld-18, learns no library folders from it and then misses Debian's /usr/lib/x86_64-linux-gnu, where
+# SDL looks for libX11 through CMake; the compiler knows the folder.
+set(zodiac_library_path "${CMAKE_LIBRARY_PATH}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-file-name=libX11.so OUTPUT_VARIABLE zodiac_x11_library OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(IS_ABSOLUTE "${zodiac_x11_library}")
+cmake_path(GET zodiac_x11_library PARENT_PATH zodiac_x11_folder)
+list(APPEND CMAKE_LIBRARY_PATH "${zodiac_x11_folder}")
+endif()
+endif()
 # Without its report of every option, some 150 lines at each configure.
 set(CMAKE_MESSAGE_LOG_LEVEL NOTICE)
 add_subdirectory("${sdl3_SOURCE_DIR}" "${sdl3_BINARY_DIR}" EXCLUDE_FROM_ALL)
 unset(CMAKE_MESSAGE_LOG_LEVEL)
+set(CMAKE_LIBRARY_PATH "${zodiac_library_path}")
+# SDL only leaves a window system out when its headers are missing, and no game could open a window there.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+foreach(driver X11 WAYLAND)
+get_directory_property(zodiac_has_driver DIRECTORY "${sdl3_SOURCE_DIR}" DEFINITION SDL_VIDEO_DRIVER_${driver})
+if(NOT zodiac_has_driver)
+message(FATAL_ERROR "SDL cannot be built with its ${driver} part. Install the packages that CONTRIBUTING.md lists for the game's window, for example: sudo apt install pkg-config libx11-dev libxext-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev")
+endif()
+endforeach()
+endif()
 # SDL_THREAD_SAFETY_ANALYSIS, which SDL sets for clang's analyzer, also leaves out its jump table (SDL_dynapi.h). With the table, the
 # environment variable SDL3_DYNAMIC_API could load another library into a game, and every function of SDL would be linked.
 target_compile_definitions(SDL3-static PRIVATE SDL_THREAD_SAFETY_ANALYSIS)

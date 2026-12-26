@@ -15,8 +15,8 @@
 // - Every fenced block whose info string is "angelscript" is a complete example script: it is compiled as a module of its own
 //   against the same engine (its messages name the page and the page's line) and must compile without an error or a warning;
 //   then its main() runs in the runtime's game loop, on the real clock, with an empty folder of its own mounted read-write at "/" and
-//   another at "data:/", and must finish without an exception. Windows open on SDL's dummy driver. restart_as_admin does nothing there: it acts only while
-//   ScriptRuntime::run runs main().
+//   another at "data:/", and must finish without an exception. Windows open on SDL's dummy driver.
+//   restart_as_admin does nothing there: it acts only while ScriptRuntime::run runs main().
 #include "scoped_env.hpp"
 #include <core/diagnostics.hpp>
 #include <core/loop/scheduler.hpp>
