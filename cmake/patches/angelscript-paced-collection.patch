@@ -1,0 +1,438 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-pending-abort.patch.
+
+The garbage collection could not keep up with a script that goes on making objects of a type that can be part of a ring, so the memory of a
+game grew for as long as it ran. The engine takes one step of its search for each new object and one for each at the end of an execution, but
+a search needs five to nine steps for each object it looks at. Meanwhile more objects are made than the search began with, the next one takes
+longer still, and so on. Objects in a long chain without a ring piled up too: only the first of them is seen to be free in each pass.
+
+- GarbageCollect has flags for an application that collects in small pieces and watches the clock between them: asGC_NEW_OBJECTS,
+  asGC_OLD_OBJECTS and asGC_START_SEARCH (angelscript.h). core/loop/scheduler.cpp is that application.
+- A search begins by the number of objects added since the last one, half as many again as were left and at least 1024, so many that live
+  long are not looked at over and over.
+- Where the application does not get to it, as in a script that never waits, AddScriptObjectToGC takes 32 steps for each new object once twice
+  as many have been added.
+- A search destroys what it found before the next one begins, including objects that only the collection still holds, so a chain goes in one
+  search.
+- An object goes before those that only it holds. Before, the order was that of their addresses.
+- The end of an execution takes at most 256 steps, not one for each object the script made.
+
+diff --git a/angelscript/include/angelscript.h b/angelscript/include/angelscript.h
+--- a/angelscript/include/angelscript.h
++++ b/angelscript/include/angelscript.h
+@@ -324,7 +324,16 @@ enum asEGCFlags
+ 	asGC_FULL_CYCLE      = 1,
+ 	asGC_ONE_STEP        = 2,
+ 	asGC_DESTROY_GARBAGE = 4,
+-	asGC_DETECT_GARBAGE  = 8
++	asGC_DETECT_GARBAGE  = 8,
++// Zodiac (altered source): work in small pieces, for a game loop that watches the clock between the calls. GarbageCollect then takes the
++// amount of work in numIterations, about one for each object or reference looked at, and returns 1 while there is more to do and 2 when
++// there is not. It also returns behind each object it destroyed, whose destructor may have taken long.
++// A look at the objects that were made not long ago: those nothing refers to any more go. Behind a 2 the next call begins a new look.
++	asGC_NEW_OBJECTS     = 16,
++// A search among the others for those that only refer to each other. It begins on its own only once many have been added since the last
++// one; with asGC_START_SEARCH it begins when there are any.
++	asGC_OLD_OBJECTS     = 32,
++	asGC_START_SEARCH    = 64
+ };
+
+ // Token classes
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -1651,7 +1651,11 @@ int asCContext::Execute()
+ 		if( gcPosObjects > gcPreObjects )
+ 		{
+ 			// Execute as many steps as there were new objects created
+-			m_engine->GarbageCollect(asGC_ONE_STEP | asGC_DESTROY_GARBAGE | asGC_DETECT_GARBAGE, gcPosObjects - gcPreObjects);
++// Zodiac (altered source): but no more than a few. A script that made 100000 objects got a pause of 20 milliseconds here; the application
++// goes on in small pieces (asGC_NEW_OBJECTS), and so does AddScriptObjectToGC when the next objects are made.
++			const asUINT most = 256;
++			const asUINT created = gcPosObjects - gcPreObjects;
++			m_engine->GarbageCollect(asGC_ONE_STEP | asGC_DESTROY_GARBAGE | asGC_DETECT_GARBAGE, created < most ? created : most);
+ 		}
+ 		else if( gcPosObjects > 0 )
+ 		{
+diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
+--- a/angelscript/source/as_gc.h
++++ b/angelscript/source/as_gc.h
+@@ -96,10 +96,39 @@ protected:
+ 		verifyUnmarked_init,
+ 		verifyUnmarked_loop,
+ 		breakCircles_init,
+-		breakCircles_loop,
+-		breakCircles_haveGarbage
++// Zodiac (altered source): the garbage's references to each other are counted before it is destroyed.
++		breakCircles_count,
++		breakCircles_loop
+ 	};
+
++// Zodiac (altered source): the work in small pieces (asGC_NEW_OBJECTS and asGC_OLD_OBJECTS), which AddScriptObjectToGC takes a part in
++// once the old objects have become too many.
++	enum egcSearchState
++	{
++		search_idle = 0,
++		search_detect,
++		search_destroy
++	};
++	int            LookAtNewObjects(asUINT work);
++	int            SearchOldObjects(asUINT work, bool start, bool stopBehindDestroyed);
++	bool           AreOldObjectsMany(asUINT times) const;
++	void           EndSearch();
++	egcSearchState searchState;
++// The old objects that were left when the last search ended.
++	asUINT         oldObjectsLeft;
++// Objects still to look at in this pass, and the passes that found garbage.
++	asUINT         newPassLeft;
++	asUINT         newPasses;
++	asUINT         oldPassLeft;
++	asUINT         oldPasses;
++// The references looked at, which are the work of a step besides the step itself.
++	asUINT         numEnumerated;
++// The detections that came to their end. Then this, the old objects and those of them that were destroyed, when the search began.
++	asUINT         numDetections;
++	asUINT         detectionsAtStart;
++	asUINT         oldObjectsAtStart;
++	asUINT         destroyedAtStart;
++
+ 	int            DestroyNewGarbage();
+ 	int            DestroyOldGarbage();
+ 	int            IdentifyGarbageWithCyclicRefs();
+diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
+--- a/angelscript/source/as_gc.cpp
++++ b/angelscript/source/as_gc.cpp
+@@ -57,6 +57,18 @@ asCGarbageCollector::asCGarbageCollector()
+ 	numAdded        = 0;
+ 	isProcessing    = false;
+
++	searchState    = search_idle;
++	oldObjectsLeft = 0;
++	newPassLeft    = 0;
++	newPasses      = 0;
++	oldPassLeft    = 0;
++	oldPasses      = 0;
++	numEnumerated  = 0;
++	numDetections     = 0;
++	detectionsAtStart = 0;
++	oldObjectsAtStart = 0;
++	destroyedAtStart  = 0;
++
+ 	seqAtSweepStart[0] = 0;
+ 	seqAtSweepStart[1] = 0;
+ 	seqAtSweepStart[2] = 0;
+@@ -100,9 +112,6 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
+ 			{
+ 				isProcessing = true;
+
+-				// TODO: The number of iterations should be dynamic, and increase
+-				//       if the number of objects in the garbage collector grows high
+-
+ 				// Run one step of DetectGarbage
+ 				if( gcOldObjects.GetLength() )
+ 				{
+@@ -110,6 +119,13 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
+ 					DestroyOldGarbage();
+ 				}
+
++// Zodiac (altered source): one step for each new object falls behind for good, as a search takes several steps for each object it looks at
++// and as many are made meanwhile. The application searches when it has time (asGC_OLD_OBJECTS). When that is not enough, or the script never
++// lets it, the search goes on here, at a speed that ends it before the number of old objects has doubled: about 10 steps for each of them,
++// and one for each reference between them.
++				if( AreOldObjectsMany(2) )
++					SearchOldObjects(32, false, false);
++
+ 				// Run a few steps of DestroyGarbage
+ 				int iter = (int)gcNewObjects.GetLength();
+ 				if( iter > 10 ) iter = 10;
+@@ -180,6 +196,19 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+
+ 		isProcessing = true;
+
++// Zodiac (altered source): the work in small pieces.
++		if( flags & (asGC_NEW_OBJECTS | asGC_OLD_OBJECTS) )
++		{
++			int more = 0;
++			if( flags & asGC_NEW_OBJECTS )
++				more = LookAtNewObjects(iterations);
++			else
++				more = SearchOldObjects(iterations, (flags & asGC_START_SEARCH) != 0, true);
++			isProcessing = false;
++			LEAVECRITICALSECTION(gcCollecting);
++			return more;
++		}
++
+ 		bool doDetect  = (flags & asGC_DETECT_GARBAGE)  || !(flags & asGC_DESTROY_GARBAGE);
+ 		bool doDestroy = (flags & asGC_DESTROY_GARBAGE) || !(flags & asGC_DETECT_GARBAGE);
+
+@@ -223,6 +252,14 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+ 					break;
+ 			}
+
++// Zodiac (altered source): a search that was under way is over with this one.
++			if( doDetect )
++			{
++				searchState     = search_idle;
++				destroyOldState = destroyGarbage_init;
++				oldObjectsLeft  = (asUINT)gcOldObjects.GetLength();
++			}
++
+ 			isProcessing = false;
+ 			LEAVECRITICALSECTION(gcCollecting);
+ 			return 0;
+@@ -252,6 +289,120 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+ 	return 1;
+ }
+
++// Zodiac (altered source): the work in small pieces.
++
++// Whether the old objects have become more than half as many again, times over, since the last search ended. So the searches cost about
++// the same for each new object, however many live long.
++bool asCGarbageCollector::AreOldObjectsMany(asUINT times) const
++{
++	asUINT step = oldObjectsLeft/2;
++	if( step < 1024 ) step = 1024;
++	const asUINT length = (asUINT)gcOldObjects.GetLength();
++	return length >= oldObjectsLeft && (length - oldObjectsLeft)/times >= step;
++}
++
++// Those that became old during the search were not part of it, so they count as added since.
++void asCGarbageCollector::EndSearch()
++{
++	const asUINT destroyed = numDestroyed - numNewDestroyed - destroyedAtStart;
++	const asUINT length    = (asUINT)gcOldObjects.GetLength();
++	oldObjectsLeft  = oldObjectsAtStart > destroyed ? oldObjectsAtStart - destroyed : 0;
++	if( oldObjectsLeft > length ) oldObjectsLeft = length;
++	searchState     = search_idle;
++	destroyOldState = destroyGarbage_init;
++}
++
++// One pass over the new objects, and up to 3 more while one finds garbage, as an object may have been the last to hold another. Objects a
++// destructor makes meanwhile wait for the next look, so this ends whatever the destructors do.
++int asCGarbageCollector::LookAtNewObjects(asUINT work)
++{
++	asASSERT(isProcessing);
++
++	if( newPassLeft == 0 )
++	{
++		newPassLeft     = (asUINT)gcNewObjects.GetLength();
++		newPasses       = 0;
++		destroyNewState = destroyGarbage_init;
++		if( newPassLeft == 0 ) return 2;
++	}
++
++	while( work-- > 0 )
++	{
++		const asUINT destroyed = numDestroyed;
++		DestroyNewGarbage();
++		if( --newPassLeft == 0 )
++		{
++			if( destroyNewState != destroyGarbage_haveMore || ++newPasses == 4 )
++				return 2;
++			newPassLeft     = (asUINT)gcNewObjects.GetLength();
++			destroyNewState = destroyGarbage_init;
++			if( newPassLeft == 0 ) return 2;
++		}
++		if( numDestroyed != destroyed )
++			break;
++	}
++	return 1;
++}
++
++// A search is one detection followed by passes over the old objects that destroy what it found: one, and up to 3 more while there is more
++// to destroy, as an object may hold another one by value. What is left then is found by the next search.
++int asCGarbageCollector::SearchOldObjects(asUINT work, bool start, bool stopBehindDestroyed)
++{
++	asASSERT(isProcessing);
++
++	if( searchState == search_idle )
++	{
++		if( gcOldObjects.GetLength() == 0 || !(start || AreOldObjectsMany(1)) )
++			return 2;
++		searchState       = search_detect;
++		detectionsAtStart = numDetections;
++		oldObjectsAtStart = (asUINT)gcOldObjects.GetLength();
++		destroyedAtStart  = numDestroyed - numNewDestroyed;
++	}
++
++	const asUINT enumerated = numEnumerated;
++	const asUINT destroyed  = numDestroyed + numDetected;
++	for( asUINT steps = 1; ; steps++ )
++	{
++		if( searchState == search_detect )
++		{
++			IdentifyGarbageWithCyclicRefs();
++
++			// It may also have come to its end in one of the steps asCContext::Execute takes
++			if( numDetections != detectionsAtStart )
++			{
++				searchState     = search_destroy;
++				oldPassLeft     = (asUINT)gcOldObjects.GetLength();
++				oldPasses       = 0;
++				destroyOldState = destroyGarbage_init;
++			}
++		}
++		else
++		{
++			if( oldPassLeft > 0 )
++			{
++				oldPassLeft--;
++				DestroyOldGarbage();
++			}
++			if( oldPassLeft == 0 )
++			{
++				oldPassLeft = (asUINT)gcOldObjects.GetLength();
++				if( destroyOldState != destroyGarbage_haveMore || ++oldPasses == 4 || oldPassLeft == 0 )
++				{
++					EndSearch();
++					return 2;
++				}
++				destroyOldState = destroyGarbage_init;
++			}
++		}
++
++		if( steps + (numEnumerated - enumerated) >= work )
++			return 1;
++		if( stopBehindDestroyed && numDestroyed + numDetected != destroyed )
++			return 1;
++	}
++}
++
+ // TODO: Additional statistics to gather
+ //
+ //       - How many objects are added on average between each destroyed object
+@@ -684,7 +835,9 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+ 				if( gcObj.type->beh.gcGetRefCount )
+ 					refCount = engine->CallObjectMethodRetInt(gcObj.obj, gcObj.type->beh.gcGetRefCount);
+
+-				if( refCount > 1 )
++// Zodiac (altered source): also one that only the GC holds. DestroyOldGarbage finds those one after the other when they hold each other in
++// a long chain, in the worst case one in each pass over all objects, which is as good as never.
++				if( refCount > 0 )
+ 				{
+ 					asSIntTypePair it = {refCount-1, gcObj.type};
+
+@@ -859,7 +1012,8 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+ 		case breakCircles_init:
+ 		{
+ 			gcMap.MoveFirst(&gcMapCursor);
+-			detectState = breakCircles_loop;
++			liveObjects.SetLength(0);
++			detectState = breakCircles_count;
+
+ 			// If the application has requested a callback for detected circular references,
+ 			// then make that callback now for all the objects in the list. This step is not
+@@ -882,18 +1036,53 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+ 		}
+ 		break;
+
++// Zodiac (altered source): an object goes before those only it holds, also here, so its destructor finds them whole; the original took the
++// objects in the order of their addresses. liveObjects holds those that no garbage left in the map refers to any more. When it is empty, what
++// is left are circles, and one of their objects has to be the first. An object leaves the map once it has let go of its references.
++		case breakCircles_count:
++		{
++			if( gcMapCursor )
++			{
++				void *gcObj = gcMap.GetKey(gcMapCursor);
++				asSIntTypePair &it = gcMap.GetValue(gcMapCursor);
++
++				// All references are the garbage's own but two, the GC's and the map's
++				it.i = engine->CallObjectMethodRetInt(gcObj, it.type->beh.gcGetRefCount) - 2;
++				if( it.i == 0 )
++					liveObjects.PushLast(gcObj);
++
++				gcMap.MoveNext(&gcMapCursor, gcMapCursor);
++
++				// Allow the application to work a little
++				return 1;
++			}
++			else
++			{
++				gcMap.MoveFirst(&gcMapCursor);
++				detectState = breakCircles_loop;
++			}
++		}
++		break;
++
+ 		case breakCircles_loop:
+-		case breakCircles_haveGarbage:
+ 		{
+ 			// All objects in the map are now known to be dead objects
+ 			// kept alive through circular references. To be able to free
+ 			// these objects we need to force the breaking of the circle
+ 			// by having the objects release their references.
+-			if( gcMapCursor )
++			asSMapNode<void*, asSIntTypePair> *cursor = gcMapCursor;
++			if( liveObjects.GetLength() )
++				gcMap.MoveTo(&cursor, liveObjects.PopLast());
++			if( cursor )
+ 			{
+ 				numDetected++;
+-				void *gcObj = gcMap.GetKey(gcMapCursor);
+-				asCObjectType *type = gcMap.GetValue(gcMapCursor).type;
++				void *gcObj = gcMap.GetKey(cursor);
++				asCObjectType *type = gcMap.GetValue(cursor).type;
++
++// Taken before the destructor, which may let go of some.
++				gcMap.GetValue(cursor).i = -1;
++				engine->CallObjectMethod(gcObj, engine, type->beh.gcEnumReferences);
++
+ 				if( type->flags & asOBJ_SCRIPT_OBJECT )
+ 				{
+ 					// For script objects we must call the class destructor before
+@@ -904,28 +1093,22 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+ 				}
+ 				engine->CallObjectMethod(gcObj, engine, type->beh.gcReleaseAllReferences);
+
+-				gcMap.MoveNext(&gcMapCursor, gcMapCursor);
+-
+-				detectState = breakCircles_haveGarbage;
++				if( cursor == gcMapCursor )
++					gcMap.MoveNext(&gcMapCursor, gcMapCursor);
++				ReturnNode(gcMap.Remove(cursor));
++				engine->CallObjectMethod(gcObj, type->beh.release);
+
+ 				// Allow the application to work a little
+ 				return 1;
+ 			}
+ 			else
+ 			{
+-				// If no garbage was detected we can finish now
+-				if( detectState != breakCircles_haveGarbage )
+-				{
+-					// Restart the GC
+-					detectState = clearCounters_init;
+-					return 0;
+-				}
+-				else
+-				{
+-					// Restart the GC
+-					detectState = clearCounters_init;
+-					return 1;
+-				}
++				// Restart the GC
++// Zodiac (altered source): what was destroyed stays among the old objects until DestroyOldGarbage frees it, so that comes before the next
++// search.
++				numDetections++;
++				detectState = clearCounters_init;
++				return 0;
+ 			}
+ 		}
+ 		} // switch
+@@ -971,6 +1154,16 @@ void asCGarbageCollector::GCEnumCallback(void *reference)
+ 	// This function will only be called within the critical section gcCollecting
+ 	asASSERT(isProcessing);
+
++// Zodiac (altered source)
++	numEnumerated++;
++	if( detectState == breakCircles_loop )
++	{
++		asSMapNode<void*, asSIntTypePair> *cursor = 0;
++		if( gcMap.MoveTo(&cursor, reference) && --gcMap.GetValue(cursor).i == 0 )
++			liveObjects.PushLast(reference);
++		return;
++	}
++
+ 	if( detectState == countReferences_loop )
+ 	{
+ 		// Find the reference in the map

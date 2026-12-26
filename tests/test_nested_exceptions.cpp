@@ -10,7 +10,8 @@
 // Zodiac's types. Also: an abort and a suspend in a callback run on a pooled context (the caller's context belongs to another
 // engine) reach the caller, and the context pool reuses its contexts. And of cmake/patches/angelscript-pending-abort.patch: an abort
 // outlasts the nested calls that follow it, giving up a suspended nested call leaves its caller alone, an exception wins over a
-// request to suspend made by the same native function, and an array assignment ends at the first exception (test_loop has the rest).
+// request to suspend made by the same native function, and an array assignment ends at the first exception (test_loop has the rest). And of
+// cmake/patches/angelscript-unmade-members.patch: a destructor does not run on an object whose members were not all made.
 #include "script_fixture.hpp"
 #include <core/types/array.hpp>
 #include <core/types/dictionary.hpp>
@@ -119,6 +120,25 @@ ScriptFixture fixture;
 constexpr std::string_view grumpy="class Grumpy{string s;Grumpy(){s=text(\"grumpy\");}~Grumpy(){string mine=text(s);Tracked t;throw_if_failing();}}\n";
 CHECK(run_rounds(fixture,"fail=true;"+rounds("{Grumpy g;}Grumpy@ h=Grumpy();@h=null;"),grumpy)
 ==[]{std::string all;for(int round=0;round<20;++round)all+="not thrown;";return all+"|live=0";}());
+}
+
+TEST_CASE("a class's destructor does not run on an object whose members were not all made")
+{
+// Tests cmake/patches/angelscript-unmade-members.patch: the destructor would use the members a constructor's exception left out. One
+// whose members were all made still runs, and a member that is a null handle is no such member.
+const char* classes=
+"string noted;\n"
+"class thrower{thrower(){if(fail)throw(thrown);}}\n"
+"class base{string kept=text(\"base\");~base(){noted+=\"base \"+kept.length()+\" \";}}\n"
+"class late:base{thrower first;string second=text(\"late\");~late(){noted+=\"late \"+second+\" \";}}\n"
+"class ring{ring@ me;thrower first;string second=text(\"ring\");~ring(){noted+=\"ring \"+second+\" \";}}\n"
+"final class plain{}\n"
+"class whole{plain@ none;string text=\"whole\";whole(){throw(thrown);}~whole(){noted+=text+\" \";}}\n";
+ScriptFixture fixture;
+CHECK(run_rounds(fixture,"string caught;fail=true;try{late a;}catch{caught+=\"1\";}try{array<late> many(3);}catch{caught+=\"2\";}fail=false;try{whole a;}catch{caught+=\"3\";}\n"
+"fail=true;try{ring a;}catch{caught+=\"4\";}return caught;",classes)=="1234|live=0");
+CHECK(run_rounds(fixture,"noted=\"\";fail=true;try{late a;}catch{}noted+=\"| \";try{whole a;}catch{}noted+=\"| \";fail=false;{late b;}return noted;",classes)==
+"| whole | late late, padded so that the string lives on the heap and not inline base 64 |live=0");
 }
 
 TEST_CASE("an exception in dictionary sort's comparison is caught by the caller and cleaned up once")

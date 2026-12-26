@@ -1,0 +1,43 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-paced-collection.patch.
+
+When an exception or a request to abort interrupts a constructor before all members of the class are made, the engine still runs the class's
+destructor when the object goes. A destructor that uses such a member, for example a string, then crashed the program, as the member is a null
+pointer. With this patch the destructor of a class does not run as long as one of the class's own or inherited object members was never made.
+A constructor that is interrupted later, when they are all there, changes nothing: the destructor runs, as before.
+
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -660,6 +660,21 @@ int asCScriptObject::Release() const
+ 	return r;
+ }
+
++// Zodiac (altered source): whether an object that is a member of the class ot, or of one it derives from, was never made. A handle may be null.
++static bool HasUnmadeMember(asCScriptObject *obj, asCObjectType *ot)
++{
++	for( asUINT n = 0; n < ot->properties.GetLength(); n++ )
++	{
++		asCObjectProperty *prop = ot->properties[n];
++		if( !prop->type.IsObject() || prop->type.IsObjectHandle() )
++			continue;
++		if( (prop->type.IsReference() || (prop->type.GetTypeInfo()->flags & asOBJ_REF)) &&
++			*(void**)(((char*)obj) + prop->byteOffset) == 0 )
++			return true;
++	}
++	return false;
++}
++
+ void asCScriptObject::CallDestructor()
+ {
+ 	// Only allow the destructor to be called once
+@@ -679,6 +694,9 @@ void asCScriptObject::CallDestructor()
+ 	while( ot )
+ 	{
+ 		int funcIndex = ot->beh.destruct;
++// Zodiac (altered source): a constructor that was interrupted leaves members that were never made. Their class's destructor would use them.
++		if( funcIndex && HasUnmadeMember(this, ot) )
++			funcIndex = 0;
+ 		if( funcIndex )
+ 		{
+ 			if( ctx == 0 )
