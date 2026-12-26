@@ -250,4 +250,6 @@ CI 51899934123 on 5feeee7: Linux is green, the Windows debug job failed, so the 
 
 Left open by the implementer: a shutdown that begins in the very moment `show_window` opens the window can still be missed, or be answered too early when the window is raised. The tests ask only after `show_window` has returned now.
 
-1. CI 51903929137 runs on 19d65da. When it is green, review 3a18467..19d65da, and decide about the gap above with it.
+2026-12-26, the owner's decision: leave that gap as it is. A game that has only just opened its window has nothing to lose, and the case is too rare to spend work on.
+
+1. CI 51903929137 runs on 19d65da. When it is green, review 3a18467..19d65da. The gap above is accepted and not a finding.
