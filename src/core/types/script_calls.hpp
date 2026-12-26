@@ -13,7 +13,9 @@
 //   - a function that cannot be prepared raises "the script function cannot be called"; no context at all "out of memory".
 //   A crash is raised again right behind the nested call. Native code that makes nested calls of its own must do the same: until the
 //   exception is raised, the engine takes a request to abort from a destructor for one that came before it, and the script then ends
-//   as aborted, its crash unreported. Only a request that already came behind the crash, out of its clean-up, keeps its place.
+//   as aborted, its crash unreported. Only a request that already came behind the crash, out of its clean-up, keeps its place. The
+//   same holds for native code that runs a script on a context of its own: it may give the context back, which cleans the crashed
+//   stack up, before it raises the exception again, and an exit() or a cancel out of that clean-up does not hide the crash.
 //   An exception in a nested call is caught by the caller only, and its frame is cleaned up once: Zodiac's AngelScript patch
 //   (cmake/patches/angelscript-nested-exception.patch) makes FindExceptionTryCatch stop at the nested call's marker; before
 //   it, a try block in the caller made AngelScript clean the nested call's frame up twice (heap corruption). So

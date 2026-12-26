@@ -288,6 +288,8 @@ exit_code_=code;
 asIScriptContext* const active=asGetActiveContext();
 active->Abort();
 // The coroutine's own context is told as well, for native code in between that ran a context of its own and does not pass an abort on.
+// When a crash on such a context is what runs this destructor, the engine puts the request behind that crash, which native code may still
+// pass on.
 if(current_context_&&current_context_!=active)current_context_->Abort();
 }
 

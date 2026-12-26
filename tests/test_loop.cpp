@@ -88,6 +88,22 @@ asGetActiveContext()->Suspend();
 zodiac::raise_script_exception("failed");
 return zodiac::String("a text long enough to live on the heap, so that a second release shows");
 }
+// Runs function on a context of the engine's pool, as native code of a plugin or of a later type may. An exception that ended it is raised
+// again on the caller once the context is returned, which cleans its stack up, or before that, or never.
+enum class Pass{after,before,never};
+template<Pass pass>
+void run_apart(asIScriptFunction* function)
+{
+asIScriptEngine* const engine=function->GetEngine();
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(function)>=0);
+const bool crashed=context->Execute()==asEXECUTION_EXCEPTION;
+const std::string text=crashed?context->GetExceptionString():"";
+if(crashed&&pass==Pass::before)zodiac::raise_script_exception(text.c_str());
+engine->ReturnContext(context);
+function->Release();
+if(crashed&&pass==Pass::after)zodiac::raise_script_exception(text.c_str());
+}
 // A script engine with the loop's functions on a fake host. advance(ms) in a script moves the fake clock, as work would; note(text)
 // adds text to noted, and said(text) does so and returns true; collect() runs a full garbage collection; abort_context() and
 // suspend_context() stop the running script as a plugin could, and with _and_fail they raise an exception as well; abort_main() aborts
@@ -1694,6 +1710,48 @@ INFO(joined(ran.lines));
 CHECK(ran.run==0);
 REQUIRE_FALSE(ran.lines.empty());
 CHECK(ran.lines[0].ends_with(": runtime error: crash"));
+}
+}
+
+TEST_CASE("a crash on a context native code made for itself is kept when it is passed on, whatever its clean-up asks for")
+{
+for(const std::string request:{"exit(0);","g_self.cancel();","abort_context();"}){
+// The destructor behind the crash makes the request itself, or in a call on a context of its own again.
+for(const std::string ender:{"class ender{~ender(){note(\"in\");request();}}\n","class inner{~inner(){note(\"in\");request();}}class ender{~ender(){run_drop(late);}}\nvoid late(){inner i;}\n"}){
+struct Case{
+std::string body;
+bool crashes;
+};
+for(const Case& one:{
+Case{"run_pass(crash);",true},
+Case{"run_early(crash);",true},
+Case{"run_pass(function(){run_pass(crash);note(\"after\");});",true},
+Case{"run_pass(function(){array<int> v={2,1};v.sort(function(a,b){run_pass(crash);return a<b;});note(\"after\");});",true},
+Case{"array<int> v={2,1};v.sort(function(a,b){run_pass(crash);return a<b;});",true},
+// Nobody passes the crash on, or it is caught on the way: then only the request is left.
+Case{"run_drop(crash);",false},
+Case{"try{run_pass(crash);}catch{note(\"after\");}",false}}){
+for(const bool in_main:{true,false}){
+if(in_main&&request.starts_with("g_self"))continue;
+// It stops only the context it is called on, and run_drop tells nobody.
+if(request.starts_with("abort")&&ender.contains("run_drop"))continue;
+CAPTURE(request);
+CAPTURE(ender);
+CAPTURE(one.body);
+CAPTURE(in_main);
+LoopFixture loop;
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void run_pass(coroutine_function@ function)",asFUNCTION(run_apart<Pass::after>),asCALL_CDECL)>=0);
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void run_early(coroutine_function@ function)",asFUNCTION(run_apart<Pass::before>),asCALL_CDECL)>=0);
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void run_drop(coroutine_function@ function)",asFUNCTION(run_apart<Pass::never>),asCALL_CDECL)>=0);
+const bool exits=request.starts_with("exit");
+const MainEnd end=loop.run(("coroutine@ g_self;\n"+ender+"void request(){"+request+"}\nvoid crash(){ender e;throw(\"crash\");}\n"
+"void job(){"+one.body+"note(\"after\");}\n"+(in_main?"void main(){job();note(\"after\");}":"void main(){@g_self=coroutine(job);wait(5);}")).c_str());
+CHECK(loop.noted==(one.crashes?"in !crash! ":"in "));
+if(in_main)CHECK(end==(one.crashes?MainEnd::exception:exits?MainEnd::exited:MainEnd::aborted));
+else CHECK(end==(exits?MainEnd::exited:MainEnd::finished));
+}
+}
+}
 }
 }
 

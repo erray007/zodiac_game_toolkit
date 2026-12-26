@@ -13,6 +13,9 @@ When a request to abort and an exception meet:
 - An exception out of a destructor is ignored, as ever; the request that came with it is not.
 - A destructor a native function runs between a call that crashed and passing the exception on does not change the order of a request
   that came behind that crash.
+- A native function may run a script on a context of its own and raise an exception that ended it again on its caller, once it has given
+  that context back. A request the clean up in between makes of the caller, directly, comes behind that exception too. IsBehindException
+  finds it on the thread's list of active contexts.
 RequestAbort keeps the order next to the request, and so does the marker of a nested call.
 
 Lost requests:
@@ -138,7 +141,7 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  int asCContext::Abort()
 +{
 +// Zodiac (altered source): the work is done by RequestAbort.
-+	return RequestAbort(m_status == asEXECUTION_EXCEPTION);
++	return RequestAbort(IsBehindException());
 +}
 +
 +// Zodiac (altered source): Abort(), with whether the request comes behind an exception that is on its way: a destructor made it while
@@ -434,10 +437,39 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  				{
  					m_regs.programPointer    = l_bc;
  					m_regs.stackPointer      = l_sp;
+@@ -5097,6 +5280,28 @@ bool asCContext::WillExceptionBeCaught()
+ 	return m_exceptionWillBeCaught;
+ }
+
++// Zodiac (altered source): whether a request to abort this execution, made now, comes behind an exception: its own, or, while it waits
++// for a native function, one that ended a script on a context that function runs, and that it may raise here again. Of the contexts
++// above this one, the lowest that has stopped decides: what happened on those above it has reached it or ended there.
++// internal
++bool asCContext::IsBehindException()
++{
++	if( m_status == asEXECUTION_EXCEPTION )
++		return true;
++
++	bool behind = false;
++	asCThreadLocalData *tld = asCThreadManager::GetLocalData();
++	for( asUINT n = tld ? tld->activeContexts.GetLength() : 0; n-- > 0; )
++	{
++		const asCContext *above = static_cast<asCContext*>(tld->activeContexts[n]);
++		if( above == this )
++			return behind;
++		if( above->m_status != asEXECUTION_ACTIVE )
++			behind = above->m_status == asEXECUTION_EXCEPTION && above->m_exceptionFunction && !above->m_exceptionWillBeCaught;
++	}
++	return false;
++}
++
+ void asCContext::CleanReturnObject()
+ {
+ 	if( m_initialFunction && m_initialFunction->DoesReturnOnStack() && m_status == asEXECUTION_FINISHED )
 diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
 --- a/angelscript/source/as_context.h
 +++ b/angelscript/source/as_context.h
-@@ -174,6 +174,16 @@ public:
+@@ -174,6 +174,17 @@ public:
  	void CallScriptFunction(asCScriptFunction *func);
  	void CallInterfaceMethod(asCScriptFunction *func);
  	void PrepareScriptFunction();
@@ -445,6 +477,7 @@ diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
 +	__attribute__((noinline)) bool CanAbortAt(const asDWORD *bc) const;
 +	__attribute__((noinline)) bool StopForAbort(asDWORD *bc, asDWORD *sp, asDWORD *fp);
 +	int  RequestAbort(bool behindException);
++	bool IsBehindException();
 +	void PassOnAbort();
 +	bool IsAbortRequested() const { return m_doAbort; }
 +	bool IsAbortBehindException() const { return m_doAbort && m_abortBehindException; }
@@ -454,7 +487,7 @@ diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
 
  	void SetProgramPointer();
 
-@@ -196,6 +206,7 @@ public:
+@@ -196,6 +207,7 @@ public:
  	asEContextState m_status;
  	bool            m_doSuspend;
  	bool            m_doAbort;
