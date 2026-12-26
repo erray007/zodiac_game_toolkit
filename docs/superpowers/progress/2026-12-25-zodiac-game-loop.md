@@ -254,4 +254,13 @@ Left open by the implementer: a shutdown that begins in the very moment `show_wi
 
 CI 51903929137 on 19d65da is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 632 576 bytes, 1 536 more than before the fix round. The Windows gate passes on an EPYC 7763: 47 operations within their limits, geometric mean 1.0011 against main. A 5 ms wait with a window open, median of 200: 5.069 ms on Windows, 5.066 ms on Linux.
 
-1. The second review of Task 4, of 3a18467..19d65da, is running. The gap above is accepted and not a finding.
+Second review, of 3a18467..19d65da: not ready. All six findings are fixed at their cause, and undoing each fix makes a test fail. To fix:
+
+- Important: when Windows tells the end of the session right after the answer to its question, one call can take in both, and the time to save is lost. Reproduced under Wine, in 2 of 60 runs under load and up to 10 of 60 with another message waiting; how often it happens on real Windows is not known. No test notices when the fix for this in `pump()` is removed, and 19d65da took the direct order out of the tests.
+- Minor 1: using the clipboard during the time to save can end it, when another program's window answers for the clipboard. Older than the fix round, but `window.md` promises the time now.
+- Minor 2: no test notices when a window that is opened again during the time to save stays closed for the game; the code is right. Three smaller rules around it have no test either.
+- Nit 1: a close request that `close_window` itself takes in is never told to a game that opens a window again. It fits the documented rule; decide on purpose.
+- Nit 2: the first lines of `sdl_window.cpp` and `window_part.hpp` still say that `close()` ends all of SDL.
+- Nit 3: one Windows test needs the whole run to end within 3.9 seconds, which a stalled machine could miss.
+
+1. The second fix round of Task 4 is being made. Then a green CI and a third review.
