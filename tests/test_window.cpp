@@ -754,8 +754,11 @@ bool there=false;
 };
 void run()
 {
-if(kind_!=Kind::unasked)for(const HWND window:windows_){
-Answer answer;
+// All stay until the end: that a window is gone may be told as its answer when the next one is asked already.
+std::vector<Answer> answers(windows_.size());
+if(kind_!=Kind::unasked)for(std::size_t i=0;i<windows_.size();++i){
+const HWND window=windows_[i];
+Answer& answer=answers[i];
 SendMessageCallbackW(window,WM_QUERYENDSESSION,0,0,[](HWND,UINT,ULONG_PTR to,LRESULT value){*reinterpret_cast<Answer*>(to)={value,true};},reinterpret_cast<ULONG_PTR>(&answer));
 if(window==window_)waits_for_game_.store(true);
 // The answer comes while this thread looks for messages; a window that is gone may give none.
