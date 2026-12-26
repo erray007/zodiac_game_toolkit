@@ -48,8 +48,7 @@ return platform::monotonic_us();
 
 void GameHost::begin_turn(std::int64_t) noexcept
 {
-// A closed window's part has its turns too (window_part.hpp).
-if(!part_)return;
+if(!is_open())return;
 events_.clear();
 try{
 part_->poll(events_);
@@ -63,7 +62,7 @@ for(const window::InputEvent& event:events_)if(event.kind==window::InputEvent::K
 void GameHost::sleep_until(std::int64_t deadline_us) noexcept
 {
 if(woken_.exchange(false))return;
-if(part_)part_->sleep_until(deadline_us);
+if(is_open())part_->sleep_until(deadline_us);
 else sleeper_.sleep_until(deadline_us);
 }
 
