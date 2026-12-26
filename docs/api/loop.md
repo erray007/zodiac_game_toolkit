@@ -15,6 +15,7 @@ Waiting without freezing the game, with `wait` and `yield`, side jobs that run n
   - [coroutine.error](#coroutineerror)
   - [coroutine.cancel](#coroutinecancel)
   - [When a coroutine crashes](#when-a-coroutine-crashes)
+- [When objects go](#when-objects-go)
 - [Ending the game](#ending-the-game)
   - [exit](#exit)
   - [The exit code of a game](#the-exit-code-of-a-game)
@@ -278,7 +279,7 @@ string reason = c.error; // "the map is damaged"
 void coroutine::cancel()
 ```
 
-Stops the coroutine where it waits. It never runs again, and its local variables and objects go as when a function ends, before `cancel` returns.
+Stops the coroutine where it waits. It never runs again, and its local variables and objects go as when a function ends, before `cancel` returns. Objects that Zodiac has to look for go a little later; see [When objects go](#when-objects-go).
 
 - Cancelling a coroutine that has already ended does nothing. One that has not had its first turn yet never runs at all.
 - A coroutine may cancel itself, through a handle to itself. It stops at that call: apart from the destructors of its objects, nothing else of it runs, and `try` cannot catch it. When a destructor makes the call, the coroutine stops once the cleaning up it belongs to is done, before a `catch` block would begin.
@@ -321,6 +322,52 @@ main.zs:5: runtime error: index out of range
 [zodiac run](command-line.md#zodiac-run) counts it as an error of the run and shows it again when the game has ended. It does not change the [exit code](#the-exit-code-of-a-game).
 
 An exception nobody catches in `main()` ends the game; see [About exceptions](exceptions.md#about-exceptions).
+
+[Back to contents](#contents)
+
+## When objects go
+
+An object goes when nothing in your game refers to it any more, and its destructor runs then. You never have to free anything, and a game that runs for days does not use more and more memory because of objects it no longer uses.
+
+Most objects go at once: at the end of the function whose variable held the object, or when you put something else into its last handle. This is so for every class that only has members such as numbers, strings and arrays of them.
+
+Other objects can hold each other in a ring. If a player has a handle to its enemy and the enemy has one to the player, each keeps the other, even when the rest of your game has forgotten both. Zodiac looks for such rings while your game waits, and lets them go:
+
+- Every object that could be part of a ring goes this way, also when it is not in one. Its class has a member that can lead back to it: a handle to its own class or to another class that is not `final`, an array of such handles, or a `dictionary`. A `dictionary` in a variable goes this way too, with what only it holds.
+- An object of this kind that is in no ring and was made not long ago usually goes in the next moment in which your game waits. A ring, or an object that has been there for a while, usually goes within a second or two. In a game with many thousands of such objects it can take longer, up to about a minute.
+- Zodiac uses the time in which your game has nothing to do, so your waits end on time. In a loop that never has such time, it takes up to a fifth of the time for this, and only while there is something to look for.
+- During one long wait in which no part of your script runs, Zodiac does not begin to look for rings. It goes on once something runs again. A script that never waits is taken care of as well, while it makes new objects.
+- An object goes before the ones that only it holds. In a ring, any object may go first, so in its destructor the others may already have run theirs.
+- Their destructors run between two turns, or when your script makes a new object of this kind. They may start and cancel coroutines and call [exit](#exit), but they cannot wait. While a destructor runs, the rest of the game stands still, so keep it short.
+
+When something has to happen at a certain moment, such as saving, do it in a function that you call yourself instead of in the destructor of such an object. You can also end a ring yourself when you no longer need it, by setting one of its handles to `null`. Then nothing has to look for it, and its objects usually go sooner:
+
+```angelscript
+class Player
+{
+Player@ enemy;
+int points = 0;
+}
+void fight()
+{
+Player hero;
+Player villain;
+@hero.enemy = villain;
+@villain.enemy = hero;
+// The two hold each other. This ends it, and nothing has to look for a ring.
+@hero.enemy = null;
+}
+void main()
+{
+for(int i = 0; i < 100; i++)
+{
+fight();
+wait(5);
+}
+}
+```
+
+An exception in a constructor can leave an object without some of its members. The destructor of its class does not run then, as it could not use them.
 
 [Back to contents](#contents)
 
@@ -418,7 +465,7 @@ return 0;
 
 However a game ends, it cleans up in this order:
 
-- When `main()` returns, its local objects go first, as in any function. The game has not ended yet while their destructors run: `exit` in one of them still decides the [exit code](#the-exit-code-of-a-game), and a coroutine started there causes no error, but it never gets a turn.
+- When `main()` returns, its local objects go first, as in any function. Those that Zodiac has to [look for](#when-objects-go) go later, at the latest in the last step but one. The game has not ended yet while their destructors run: `exit` in one of them still decides the [exit code](#the-exit-code-of-a-game), and a coroutine started there causes no error, but it never gets a turn.
 - Every coroutine still running is cancelled, in the order they were started, and its objects go.
 - When `main()` was stopped by [exit](#exit) or by an exception, its local objects go now.
 - [The window](window.md) closes.
