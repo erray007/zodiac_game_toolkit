@@ -956,16 +956,17 @@ constexpr std::string_view prelude=
 "coroutine@ g_self;\n"
 "class owner{~owner(){note(\"owner\");request();}}\n"
 "void crash(){owner k;throw(\"crash\");}\n";
-for(const std::string request:{"g_self.cancel();","abort_context();"}){
+for(const std::string request:{"g_self.cancel();","abort_context();","exit(0);"}){
 for(const std::string bystander:{"class bystander{~bystander(){note(\"bystander\");}}\n","class bystander{~bystander(){owner k;}}\n","class base{~base(){owner k;}}class bystander:base{~bystander(){owner k;throw(\"ignored\");}}\n"}){
 CAPTURE(request);
 CAPTURE(bystander);
 const std::string source=std::string(prelude)+bystander+"void request(){"+request+"}\n";
 LoopFixture loop;
 CHECK(loop.run((source+"void job(){call_and_destroy(crash);note(\"never\");}\n"
-"void main(){@g_self=coroutine(job);wait(5);note(g_self.running?\"alive\":g_self.error);}").c_str())==MainEnd::finished);
+"void main(){@g_self=coroutine(job);wait(5);note(g_self.running?\"alive\":g_self.error);}").c_str())==(request.starts_with("exit")?MainEnd::exited:MainEnd::finished));
 CHECK(loop.noted.starts_with("owner "));
-CHECK(loop.noted.ends_with(" !crash! crash "));
+// After an exit main() has no more turn to read the error in.
+CHECK(loop.noted.ends_with(request.starts_with("exit")?" !crash! ":" !crash! crash "));
 if(request.starts_with("g_self"))continue;
 LoopFixture ending;
 CHECK(ending.run((source+"void main(){call_and_destroy(crash);note(\"never\");}").c_str())==MainEnd::exception);
