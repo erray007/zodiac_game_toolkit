@@ -170,4 +170,17 @@ Third review, of 184dae4..9c6677e: **ready, Task 2 is done.** All five findings 
 
 To know from the review: `Abort` alone does not end the game when nothing runs below the context, so `exit()` needs its own flag in the scheduler. For the owner, once it is built: what `exit(0)` means when the clean-up behind an uncaught crash of `main()` calls it.
 
-1. Task 3 is being implemented, with Task 2's leftovers first. Then a green CI and a review of it.
+Implemented, not yet reviewed: 340e705 and eac2bc6 (Task 2's four leftovers), bfac121 (`exit`, its tests and docs), e661e8b (e2e tests, help text, `command-line.md`). The implementer reports 45 of 45 on the Linux preset, clean AddressSanitizer runs, 77 cases of `test_loop` under Wine, and `bench_types` at a geometric mean of 1.0029 against the state before. The two new tests in `test_build.py` run only on Windows, so CI is their first run; a real UAC restart was not tried.
+
+The implementer's choices, for the owner to look at:
+
+- The first thing that ends the game decides its code. A later `exit`, from a destructor during the clean-up, only stops that destructor.
+- A crash of `main()` is always reported and keeps exit code 1, even when its clean-up calls `exit(0)`.
+- A crashed coroutine does not end the game. When its clean-up calls `exit`, the crash is reported and the code of `exit` applies.
+- Once `main()` has returned, its value stands. An `exit` in the destructor of one of `main()`'s own local objects, as it returns, does count.
+- `exit` cleans up the coroutines first and `main()`'s objects last. A coroutine that exits ends like a cancelled one, with an empty `error`.
+- Starting a coroutine after `exit` raises `coroutine() cannot be used after main() has ended`.
+- `exit(300)` gives today's warning unchanged, which says "main() returned 300".
+- The 0 of `restart_as_admin` beats an `exit` made behind it.
+
+1. CI 51868617130 on e661e8b is running. When it is green, a review of 24b7ca4..e661e8b.
