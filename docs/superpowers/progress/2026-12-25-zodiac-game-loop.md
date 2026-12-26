@@ -294,7 +294,18 @@ For the owner to look at: the hidden window and its thread stay until the game e
 
 CI 51968687873 on bd7df21 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. `test_window` takes 49 s on Windows, 39 s before. Hello is 4 632 576 bytes. The Windows gate passes on an EPYC 9V74: 47 operations within their limits, geometric mean 0.9933 against main. A 5 ms wait with a window open, median of 200: 5.052 ms on Windows, 5.077 ms on Linux.
 
-## Memory grows in a long run (to do behind Task 4)
+Fourth review, of b1bb25e..bd7df21: **ready, Task 4 is done.** The race is closed at its cause, and no hang, deadlock or lifetime fault was found in the product, in about 2280 rounds of making and destroying the window under questions from another thread. All but CI was measured under Wine. The hang of the test was not seen again itself, but one like it was: Wine can leave a sent message with a window that is just being destroyed, and `join()` in the test then waits for ever. That this was the same hang is likely, not proven. Left, to be fixed with the memory growth and reviewed there:
+
+- Minor 1: `join()` in `tests/test_window.cpp` (1162, 1183, `~SessionEnd`, 899) can wait for ever. It should take in messages while it waits, and fail the test after a time limit.
+- Minor 2: the test "told directly behind the answer" (893-894) plays a fixed 100 ms and then expects the answer. It failed in 4 of 69 runs on a loaded machine, and can pass before the end was told at all.
+- Minor 3: when a shutdown is called off before the game's own window has answered (`sdl_window.cpp:243`), the guard stays armed, and a new shutdown within 4 seconds brings no request. The game's window should reset the guard too.
+- Minor 4: `window.md` does not say that a shutdown announced while no window is open brings no request. The game is held for its 4 seconds but never told.
+- Nit 1: one shutdown can bring two requests, when the game works for over 4 seconds before its own window answers; `session_guard.hpp:9` says otherwise.
+- Nit 2: no test notices when the guard starts only after the window has opened (`sdl_window.cpp:100`).
+- Nit 3: the test case with two runs (1114) needs the second window open within the 4 seconds.
+- Not confirmed by the reviewer: whether a test notices when `show()` no longer clears an old request (`sdl_window.cpp:98`).
+
+## Memory grows in a long run (being done, before Task 5)
 
 2026-12-26, the owner reported that NVGT leaks memory in games without a window, such as servers on Linux, because garbage is not collected properly there. Measured in Zodiac, `zodiac run` of a Linux release build without a display: it has a leak of this kind too.
 
@@ -316,6 +327,5 @@ What was found before it:
 
 2026-12-26, found after a question of the owner. `zodiac run` of a Linux release build, native, without a window; the script loops on `wait(5)` and a global object's destructor writes a file. When `main()` returns, the file is there. After SIGTERM, SIGINT (Ctrl+C) and SIGHUP the process ends at once and the file is missing, one try each. Nothing in the source handles these signals, and SDL is told not to. The time to save in `window.md` is for Windows with a window only. Neither the plan nor the design says anything about this. Not tried: Ctrl+C and closing the console on Windows, a game with a window on Linux.
 
-1. The fourth review of Task 4, of b1bb25e..bd7df21, has started. The keyboard waits for that; the owner is in no hurry.
-2. Then the memory growth above, reviewed like a task of its own.
-3. Then `on_exit` and the stop from outside, also a task of its own, before Task 5.
+1. The leftovers of Task 4's fourth review and the memory growth above, reviewed like a task of its own. The keyboard waits for that; the owner is in no hurry.
+2. Then `on_exit` and the stop from outside, also a task of its own, before Task 5.
