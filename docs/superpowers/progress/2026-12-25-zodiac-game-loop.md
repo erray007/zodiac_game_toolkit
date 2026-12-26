@@ -346,7 +346,16 @@ Review of dcc4c7e..9d5ce82: **not ready.** Everything was measured natively on L
 - The first AngelScript bug under Task 2 is settled in part: a base class with an object member, such as a string or an array, no longer has its destructor run when its constructor never did, and the crash is gone. A base with only numbers or handles still has it run, on zeros and null handles. The rest stays a question for the owner.
 - The leftovers of the fourth review look settled, by reading and the green CI. Confirmed with the reviewer's own figures: flat memory for trees, dictionaries, delegates, coroutines and a slow server loop, unchanged waits and idle CPU. 12 of 17 planted faults were caught.
 
-The fixes are being made, and reviewed again after that.
+Fixed, not yet reviewed: e251a37, d22dfd5, 64eba1c, 8c9a272. Reported by the implementer:
+
+- There is one search now, and every step belongs to it, whether the engine or the game loop takes it: first it looks, then it destroys. A search that is asked for no longer joins an old one that is under way.
+- Queues, linked lists and array windows with 2000, 5000 and 20 000 items alive, with `wait(1)`, `yield` and no wait: 7 to 21 MB in 72 runs of 90 s. With 200 000 alive 144 to 166 MB, one run each. A new test with 54 combinations fails on the old engine for every form of queue.
+- Arrays, strings and dictionaries report blocks above 4 KB to the collection. Rings of 1 MB each stay at 23 MB with `wait(5)`, 29 MB with `yield` and 43 MB without a wait. Memory that a plugin's own types hold is not counted.
+- All five surviving faults are caught now, and 12 more planted in the new code. Of all 18, 7 were repeated on the final engine.
+- Waits are as exact as before. A `yield` loop full of such objects makes 7 700 to 8 000 turns a second, before any fix 8 100 to 9 200; its longest turn is 0.7 ms instead of 8 to 10. With many living objects an idle game uses 0.17 s of CPU in 10 s instead of 0.06.
+- 46 of 46 on the Linux preset, clean AddressSanitizer runs of eight tests. `test_loop` takes about 10 s longer. `test_pack_mount` once ran into its limit of 30 s while probes loaded the machine; it passed four times after that.
+
+CI 52027892428 runs on 8c9a272. The second review comes after it.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
