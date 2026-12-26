@@ -2463,6 +2463,17 @@ CHECK(loop.noted=="exits ");
 }
 }
 
+TEST_CASE("an exit in a collected destructor holds up the end of the game by no other destructor")
+{
+// The rings are old when they are dropped, all at once, so the search between two turns finds them together.
+GarbageFixture loop;
+CHECK(loop.run("bool g_ended=false;int g_behind=0;array<ring@> g_all;\n"
+"class ring{ring@ self;ring(){@self=this;}~ring(){if(g_ended){++g_behind;return;}g_ended=true;exit(9);}}\n"
+"void main(){for(int i=0;i<200;++i){ring r;g_all.insert_last(r);}for(int i=0;i<50;++i)wait(5);g_all.clear();for(int i=0;i<1000;++i)wait(5);}\n")==MainEnd::exited);
+CHECK(loop.scheduler.exit_code()==9);
+CHECK(loop.number("g_behind")==0);
+}
+
 TEST_CASE("a destructor that makes the next object of its kind does not keep the game awake")
 {
 for(const char* made:{"ring r(\"next\")","ring r(\"next\");@r.self=null"}){
