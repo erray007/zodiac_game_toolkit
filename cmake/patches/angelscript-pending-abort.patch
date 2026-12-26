@@ -437,13 +437,15 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  				{
  					m_regs.programPointer    = l_bc;
  					m_regs.stackPointer      = l_sp;
-@@ -5097,6 +5280,28 @@ bool asCContext::WillExceptionBeCaught()
+@@ -5097,6 +5280,30 @@ bool asCContext::WillExceptionBeCaught()
  	return m_exceptionWillBeCaught;
  }
 
 +// Zodiac (altered source): whether a request to abort this execution, made now, comes behind an exception: its own, or, while it waits
 +// for a native function, one that ended a script on a context that function runs, and that it may raise here again. Of the contexts
-+// above this one, the lowest that has stopped decides: what happened on those above it has reached it or ended there.
++// above this one, the lowest that has stopped decides: what happened on those above it has reached it or ended there. An execution that
++// was aborted, not crashed, has the state of an exception too while CleanStack unwinds the calls around the innermost one; then
++// m_exceptionFunction is still 0, as Prepare left it.
 +// internal
 +bool asCContext::IsBehindException()
 +{

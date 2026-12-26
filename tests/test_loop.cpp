@@ -10,6 +10,12 @@
 #include <core/types/script_calls.hpp>
 #include <platform/clock.hpp>
 #include <platform/sleeper.hpp>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -103,6 +109,17 @@ if(crashed&&pass==Pass::before)zodiac::raise_script_exception(text.c_str());
 engine->ReturnContext(context);
 function->Release();
 if(crashed&&pass==Pass::after)zodiac::raise_script_exception(text.c_str());
+}
+// The same, but it raises an exception of its own when the call did not finish, whatever stopped it.
+void run_or_fail(asIScriptFunction* function)
+{
+asIScriptEngine* const engine=function->GetEngine();
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(function)>=0);
+const bool finished=context->Execute()==asEXECUTION_FINISHED;
+engine->ReturnContext(context);
+function->Release();
+if(!finished)zodiac::raise_script_exception("the call failed");
 }
 // A script engine with the loop's functions on a fake host. advance(ms) in a script moves the fake clock, as work would; note(text)
 // adds text to noted, and said(text) does so and returns true; collect() runs a full garbage collection; abort_context() and
@@ -1756,6 +1773,31 @@ else CHECK(end==(exits?MainEnd::exited:MainEnd::finished));
 }
 }
 
+TEST_CASE("an exception native code raises because an exit stopped its call does not come before that exit")
+{
+for(const std::string body:{
+// The crash the exit comes behind would have been caught.
+"try{crash();}catch{note(\"after\");}",
+// That crash ended on a context further up and reached nobody; the one below was going to be caught.
+"try{outer();}catch{note(\"after\");}",
+// No crash at all: the call is aborted, and the exit comes as the engine unwinds the function around the one that was stopped.
+"stopped();"}){
+for(const bool in_main:{true,false}){
+CAPTURE(body);
+CAPTURE(in_main);
+LoopFixture loop;
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void run_or_fail(coroutine_function@ function)",asFUNCTION(run_or_fail),asCALL_CDECL)>=0);
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void run_drop(coroutine_function@ function)",asFUNCTION(run_apart<Pass::never>),asCALL_CDECL)>=0);
+const MainEnd end=loop.run(("class ender{~ender(){note(\"in\");exit(0);}}\nvoid crash(){ender e;throw(\"crash\");}\n"
+"class dropper{~dropper(){run_drop(crash);}}\nvoid outer(){dropper d;throw(\"outer\");}\n"
+"void stop(){abort_context();}\nvoid stopped(){ender e;stop();}\n"
+"void job(){run_or_fail(function(){"+body+"});note(\"after\");}\n"+(in_main?"void main(){job();note(\"after\");}":"void main(){coroutine(job);wait(5);note(\"after\");}")).c_str());
+CHECK(end==MainEnd::exited);
+CHECK(loop.noted=="in ");
+}
+}
+}
+
 TEST_CASE("exit in a global initializer raises the before-main text")
 {
 const Ran ran=run_project("int early(){exit(3);return 1;}\nint g_code=early();\nvoid main(){}\n");
@@ -2021,4 +2063,88 @@ sleeper.sleep_until(begun-1);
 sleeper.sleep_until(INT64_MIN);
 CHECK(zodiac::platform::monotonic_us()-begun<1000000);
 }
+}
+
+TEST_CASE("what a sleep is told to watch ends it too")
+{
+zodiac::platform::Sleeper sleeper;
+constexpr std::int64_t minute_us=60000000;
+#ifdef _WIN32
+const zodiac::platform::SleepEvents events{true};
+const DWORD thread=GetCurrentThreadId();
+MSG message;
+// Gives this thread its message queue.
+PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE);
+const auto send=[&]{REQUIRE(PostThreadMessageW(thread,WM_APP,0,0));};
+// Looking at a message does not take it, so it still ends a sleep.
+const auto look=[&]{REQUIRE(PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE));};
+const auto take=[&]{REQUIRE(PeekMessageW(&message,nullptr,0,0,PM_REMOVE));};
+#else
+int ends[2];
+REQUIRE(::pipe(ends)==0);
+const zodiac::platform::SleepEvents events{ends[0]};
+char byte=0;
+const auto send=[&]{REQUIRE(::write(ends[1],"x",1)==1);};
+const auto look=[]{};
+const auto take=[&]{REQUIRE(::read(ends[0],&byte,1)==1);};
+#endif
+// From another thread, during the sleep.
+{
+const std::int64_t begun=zodiac::platform::monotonic_us();
+std::thread other([&]{
+std::this_thread::sleep_for(std::chrono::milliseconds(50));
+send();
+});
+sleeper.sleep_until(begun+minute_us,events);
+const std::int64_t slept=zodiac::platform::monotonic_us()-begun;
+other.join();
+CHECK(slept>=40000);
+CHECK(slept<minute_us/2);
+}
+// Still there, and seen.
+{
+look();
+const std::int64_t begun=zodiac::platform::monotonic_us();
+sleeper.sleep_until(begun+minute_us,events);
+CHECK(zodiac::platform::monotonic_us()-begun<minute_us/2);
+}
+// A sleep that watches nothing goes on, and so does one behind the event once it is taken.
+{
+const std::int64_t begun=zodiac::platform::monotonic_us();
+sleeper.sleep_until(begun+20000);
+CHECK(zodiac::platform::monotonic_us()-begun>=20000);
+}
+take();
+{
+const std::int64_t begun=zodiac::platform::monotonic_us();
+sleeper.sleep_until(begun+20000,events);
+CHECK(zodiac::platform::monotonic_us()-begun>=20000);
+}
+#ifndef _WIN32
+// The other end is gone, as when the display's connection is lost: the sleep lasts, without turning into a busy loop, and wake() works.
+::close(ends[1]);
+{
+const auto busy_us=[]{
+timespec time{};
+::clock_gettime(CLOCK_THREAD_CPUTIME_ID,&time);
+return static_cast<std::int64_t>(time.tv_sec)*1000000+time.tv_nsec/1000;
+};
+const std::int64_t busy_before_us=busy_us();
+const std::int64_t begun=zodiac::platform::monotonic_us();
+sleeper.sleep_until(begun+300000,events);
+CHECK(zodiac::platform::monotonic_us()-begun>=300000);
+CHECK(busy_us()-busy_before_us<100000);
+}
+{
+const std::int64_t begun=zodiac::platform::monotonic_us();
+std::thread other([&]{
+std::this_thread::sleep_for(std::chrono::milliseconds(50));
+sleeper.wake();
+});
+sleeper.sleep_until(begun+minute_us,events);
+CHECK(zodiac::platform::monotonic_us()-begun<minute_us/2);
+other.join();
+}
+::close(ends[0]);
+#endif
 }
