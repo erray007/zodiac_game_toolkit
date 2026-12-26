@@ -229,4 +229,19 @@ First review, of e1a44bf..685ffa4: not ready. Task 3's three leftovers are fixed
 - Nit 2: U+0080 to U+009F, U+2028 and U+2029 stay in a title, though the docs say control characters and line breaks become spaces.
 - Nit 3: `window.md` does not say what happens when a shutdown is cancelled: the script has had its close request, and the window takes no input for the rest of the 4 seconds.
 
-1. The first fix round of Task 4 is being made. Then a green CI and a second review.
+First fix round for all six, not yet reviewed: 97a46ec (code and docs), 2a4357f (engine patch comment, sleeper tests), 5feeee7 (window tests). Reported by the implementer:
+
+- When Windows shuts down, the closed window now stays, without answering, until the global objects, the modules and the engine are gone, or until 4 seconds after the request. The reviewer's game that saves in a global object's destructor keeps its save in 4 of 4 runs under Wine.
+- Found on the way and fixed: a shutdown that began while `show_window` was still opening the window was missed, and SDL could take in the question and the end of the session in one go.
+- Alt+F4 now follows Windows' own key message.
+- Every fault the review planted now makes a test fail, and so do the implementer's own.
+- 46 of 46 on the Linux preset; the window, loop, nested exception and runtime tests pass under AddressSanitizer and under Wine. The benchmarks were not run again.
+
+For the owner to look at:
+
+- A window the script closes while Windows shuts down can stay on the screen until the game ends or the 4 seconds are over.
+- After a cancelled shutdown the script has had its close request, and the window takes no input for the rest of the 4 seconds. `window.md` says so.
+- Ctrl+Alt+F4 does not ask to close.
+- Known limits: saving that takes longer than 4 seconds is not protected, and neither is a shutdown that begins after the window is gone. A real Windows shutdown was not tried.
+
+1. CI 51899934123 runs on 5feeee7. When it is green, review 3a18467..5feeee7.
