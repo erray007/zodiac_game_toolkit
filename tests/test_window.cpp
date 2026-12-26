@@ -720,9 +720,12 @@ CHECK((dpi_context?dpi_context():nullptr)==dpi);
 
 // The answer to the session's end is yes and comes from this thread's poll; the message after it waits, so that the script has time.
 std::atomic<LRESULT> answer{-1};
+std::atomic<bool> polled{false};
 std::atomic<bool> ended{false};
 std::thread session([&]{
 answer.store(SendMessageW(window,WM_QUERYENDSESSION,0,0));
+// Windows asks every program before it tells the first one, so the poll that took the question in is over by then.
+while(!polled.load())Sleep(1);
 SendMessageW(window,WM_ENDSESSION,TRUE,0);
 ended.store(true);
 });
@@ -733,6 +736,7 @@ part->sleep_until(zodiac::platform::monotonic_us()+100000);
 if(requests()!=0)asked_us=zodiac::platform::monotonic_us();
 }
 REQUIRE(asked_us!=0);
+polled.store(true);
 while(zodiac::platform::monotonic_us()-asked_us<2000000){
 part->sleep_until(zodiac::platform::monotonic_us()+100000);
 CHECK(requests()==0);
@@ -750,44 +754,60 @@ CHECK_FALSE(IsWindow(window));
 }
 
 namespace {
-// Windows' part in a shutdown, played by a thread of the test for the window with this title: it asks, then tells the end, and notes when
-// that was answered. An answer means Windows may end the program.
+// Windows' part in a shutdown, played by a thread of its own: it asks, then tells the end, and notes when that was answered. An answer means
+// Windows may end the program. The game's thread calls ask() and tell_end(), so what is on its way at which moment does not hang on time.
 class SessionEnd{
 public:
-// With at_once false it waits for begin().
-explicit SessionEnd(const wchar_t* title,bool at_once=true):begun_(at_once),thread_([this,title]{
-for(int i=0;i<2000&&!begun_.load();++i)Sleep(10);
-HWND window=nullptr;
-for(int i=0;i<2000&&!window;++i){
-Sleep(10);
-window=FindWindowW(nullptr,title);
-}
-if(!window)return;
-window_.store(window);
-asked_us_.store(zodiac::platform::monotonic_us());
-SendMessageW(window,WM_QUERYENDSESSION,0,0);
-// Windows asks every program before it tells the first one.
-Sleep(20);
-SendMessageW(window,WM_ENDSESSION,TRUE,0);
-answered_us_.store(zodiac::platform::monotonic_us());
-}){}
 ~SessionEnd(){join();}
-void begin(){begun_.store(true);}
-void join(){if(thread_.joinable())thread_.join();}
-HWND window() const{return window_.load();}
+// Asks the window with this title. Behind it the question waits for the game's thread, which takes no message in here; so do messages
+// that have nothing to do with it, as other programs may send at any time.
+void ask(const wchar_t* title)
+{
+window_=FindWindowW(nullptr,title);
+REQUIRE(window_!=nullptr);
+asked_us_=zodiac::platform::monotonic_us();
+thread_=std::thread([this]{
+bool queued=SendNotifyMessageW(window_,WM_NULL,0,0)&&PostMessageW(window_,WM_NULL,0,0);
+queued=queued&&SendNotifyMessageW(window_,WM_QUERYENDSESSION,0,0)&&SendNotifyMessageW(window_,WM_NULL,0,0);
+stage_.store(queued?Stage::asked:Stage::failed);
+while(!told_.load())Sleep(1);
+stage_.store(Stage::ending);
+SendMessageW(window_,WM_ENDSESSION,TRUE,0);
+answered_us_.store(zodiac::platform::monotonic_us());
+});
+while(stage_.load()==Stage::none)Sleep(1);
+REQUIRE(stage_.load()==Stage::asked);
+}
+// Tells the end. Windows does so when every program has answered the question, so this is for after the game's thread has taken it in.
+void tell_end()
+{
+told_.store(true);
+while(thread_.joinable()&&stage_.load()!=Stage::ending)Sleep(1);
+}
+void join()
+{
+told_.store(true);
+if(thread_.joinable())thread_.join();
+}
+HWND window() const{return window_;}
 bool answered() const{return answered_us_.load()!=0;}
-std::int64_t taken_us() const{return answered_us_.load()-asked_us_.load();}
+std::int64_t taken_us() const{return answered_us_.load()-asked_us_;}
 private:
-std::atomic<bool> begun_;
-std::atomic<HWND> window_{nullptr};
-std::atomic<std::int64_t> asked_us_{0};
+enum class Stage{none,asked,failed,ending};
+HWND window_=nullptr;
+std::int64_t asked_us_=0;
+std::atomic<Stage> stage_{Stage::none};
+std::atomic<bool> told_{false};
 std::atomic<std::int64_t> answered_us_{0};
 std::thread thread_;
 };
 SessionEnd* g_session=nullptr;
+void announce(){g_session->ask(L"Zodiac session");}
+void tell_end(){g_session->tell_end();}
 // Says whether Windows still waits, after time for it to notice that it need not any more.
 void still_waiting(const zodiac::String& where)
 {
+g_session->tell_end();
 Sleep(300);
 g_fake.calls.push_back(std::string(where.bytes())+(g_session->window()&&!g_session->answered()?" waits":" LOST"));
 }
@@ -798,7 +818,7 @@ TEST_CASE("on Windows, the end of the session waits until global objects, module
 const std::string script=
 "class save{string name;save(){}save(string n){name=n;}~save(){still_waiting(name);}}\n"
 "save g_save(\"global\");\n"
-"void asked(){for(int i=0;i<2000&&!window_close_requested();++i)wait(5);}\n";
+"void asked(){announce();for(int i=0;i<2000&&!window_close_requested();++i)wait(5);tell_end();}\n";
 Options options;
 options.part=zodiac::window::make_window_part;
 options.configure=[](asIScriptEngine* engine){
@@ -811,8 +831,6 @@ std::string main;
 int run;
 std::string calls;
 int runs=1;
-// Whether the end is announced as soon as the window is there, or by announced().
-bool at_once=true;
 };
 for(const Case& one:{
 Case{"void main(){save l(\"local\");show_window(\"Zodiac session\");asked();}",0,"local waits\nglobal waits\nengine waits\n"},
@@ -820,8 +838,8 @@ Case{"void main(){save l(\"local\");show_window(\"Zodiac session\");asked();exit
 Case{"void main(){save l(\"local\");show_window(\"Zodiac session\");asked();throw(\"crash\");}",1,"local waits\nglobal waits\nengine waits\n"},
 // The script closes the window itself, and saves then.
 Case{"void main(){show_window(\"Zodiac session\");asked();close_window();note(is_window_active()?\"active\":\"closed\");wait(100);still_waiting(\"main\");exit(4);}",4,"note closed\nmain waits\nglobal waits\nengine waits\n"},
-// It closes the window before it has read the request, which has just come.
-Case{"void main(){show_window(\"Zodiac session\");announced();close_window();still_waiting(\"main\");}",0,"main waits\nglobal waits\nengine waits\n",1,false},
+// It closes the window while the question is still on its way, behind another program's message: no poll has seen it.
+Case{"void main(){show_window(\"Zodiac session\");announce();close_window();still_waiting(\"main\");}",0,"main waits\nglobal waits\nengine waits\n"},
 // The next run in the same process gets the window that waited, under its own title.
 Case{"int g_run=next_run();\nvoid main(){if(g_run==1){show_window(\"Zodiac session\");asked();return;}note(show_window(\"Second\")?\"open\":\"failed\");note(title_is(\"Second\")?\"renamed\":\"not renamed\");wait(1);still_waiting(\"second\");}",0,
 "global waits\nnote open\nnote renamed\nsecond waits\nglobal waits\nengine waits\n",2}}){
@@ -833,15 +851,15 @@ with.runs=one.runs;
 with.configure=[&](asIScriptEngine* engine){
 options.configure(engine);
 REQUIRE(engine->RegisterGlobalFunction("int next_run()",asFUNCTION(+[]{return ++run_number;}),asCALL_CDECL)>=0);
-// Until the message is on its way to this thread, which does not take it in here.
-REQUIRE(engine->RegisterGlobalFunction("void announced()",asFUNCTION(+[]{g_session->begin();for(int i=0;i<2000&&!(HIWORD(GetQueueStatus(QS_SENDMESSAGE))&QS_SENDMESSAGE);++i)Sleep(10);}),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void announce()",asFUNCTION(announce),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void tell_end()",asFUNCTION(tell_end),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterGlobalFunction("bool title_is(const string&in title)",asFUNCTION(+[](const zodiac::String& title){
 char text[64]{};
 GetWindowTextA(g_session->window(),text,sizeof text);
 return title.bytes()==text;
 }),asCALL_CDECL)>=0);
 };
-SessionEnd session(L"Zodiac session",one.at_once);
+SessionEnd session;
 g_session=&session;
 const Played played=play(script+one.main,with);
 session.join();
@@ -859,14 +877,16 @@ TEST_CASE("on Windows, a window closed during the end of the session goes when t
 {
 const std::unique_ptr<WindowPart> part=zodiac::window::make_window_part();
 REQUIRE(part->show("Zodiac session").has_value());
-SessionEnd session(L"Zodiac session");
+SessionEnd session;
+session.ask(L"Zodiac session");
 std::vector<InputEvent> events;
 const std::int64_t start_us=zodiac::platform::monotonic_us();
-while(events.empty()||events.back().kind!=InputEvent::Kind::close_request){
+while(std::ranges::count(events,InputEvent::Kind::close_request,&InputEvent::kind)==0){
 REQUIRE(zodiac::platform::monotonic_us()-start_us<20000000);
 part->sleep_until(zodiac::platform::monotonic_us()+100000);
 part->poll(events);
 }
+session.tell_end();
 part->close();
 CHECK_FALSE(part->is_open());
 CHECK_FALSE(part->is_active());
