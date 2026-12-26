@@ -333,7 +333,7 @@ For the owner to know:
 - Two single steps cannot be divided: one script destructor, and one container's references, 5 to 7 ms for an array of 50 000 handles.
 - Closing the window and having none open when Windows shuts down brings no request; `window.md` says so.
 
-CI 51993806384 runs on 9d5ce82.
+CI 51993806384 on 9d5ce82 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release, the new Windows tests among them. Hello is 4 636 672 bytes, 4 096 more than after Task 4. The Windows gate: 47 operations within their limits, geometric mean 1.0008 against main, limit 1.03. A 5 ms wait, median of 200, in the debug builds: 5.068 ms on Windows, 5.079 ms on Linux. The review is next.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
