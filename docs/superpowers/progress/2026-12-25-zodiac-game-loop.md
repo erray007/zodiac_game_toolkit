@@ -292,5 +292,9 @@ Decision for the third fix round: close the race with such a hidden window inste
 - The cause, by reading: Zodiac leaves garbage collection to AngelScript, which takes one small step of its search for such rings each time a new object is made. That falls behind for good. `GarbageCollect` is called only when the runtime ends.
 - Needed: the loop collects step by step itself, within a time limit per turn so that no turn is held up, with or without a window, in coroutines and in a loop that is never idle, and in releases as in `zodiac run`. A test must show that memory stays flat. The costs for games without such objects have to be measured. `loop.md` should say when destructors of such objects run.
 
+## A game stopped from outside on Linux saves nothing (for the owner to decide)
+
+2026-12-26, found after a question of the owner. `zodiac run` of a Linux release build, native, without a window; the script loops on `wait(5)` and a global object's destructor writes a file. When `main()` returns, the file is there. After SIGTERM, SIGINT (Ctrl+C) and SIGHUP the process ends at once and the file is missing, one try each. Nothing in the source handles these signals, and SDL is told not to. The time to save in `window.md` is for Windows with a window only. Neither the plan nor the design says anything about this. Not tried: Ctrl+C and closing the console on Windows, a game with a window on Linux.
+
 1. The third fix round of Task 4, a green CI, and a fourth review. The keyboard waits for that; the owner is in no hurry.
 2. Then the memory growth above, reviewed like a task of its own, before Task 5.
