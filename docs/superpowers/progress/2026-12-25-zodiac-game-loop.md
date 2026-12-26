@@ -305,6 +305,8 @@ Fourth review, of b1bb25e..bd7df21: **ready, Task 4 is done.** The race is close
 - Nit 3: the test case with two runs (1114) needs the second window open within the 4 seconds.
 - Not confirmed by the reviewer: whether a test notices when `show()` no longer clears an old request (`sdl_window.cpp:98`).
 
+2026-12-26, the owner's decision: no testing under Wine any more; it is not real Windows and cost hours. CI's real Windows checks what is Windows' own, and the owner's PC at the end what CI cannot.
+
 ## Memory grows in a long run (being done, before Task 5)
 
 2026-12-26, the owner reported that NVGT leaks memory in games without a window, such as servers on Linux, because garbage is not collected properly there. Measured in Zodiac, `zodiac run` of a Linux release build without a display: it has a leak of this kind too.
