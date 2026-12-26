@@ -504,6 +504,26 @@ CHECK((awareness&&awareness==std::string_view("unchanged")));
 CHECK(SDL_WasInit(0)==(SDL_INIT_VIDEO|SDL_INIT_EVENTS));
 }
 
+TEST_CASE("objects that hold each other do not pile up while a window is open")
+{
+// The loop sleeps in SDL then. 200 turns leave 100 such objects each.
+const zodiac_test::ScopedEnv driver("SDL_VIDEO_DRIVER","dummy");
+Options options;
+options.part=zodiac::window::make_window_part;
+options.configure=[](asIScriptEngine* engine){
+REQUIRE(engine->RegisterGlobalFunction("int known_objects()",asFUNCTION(+[]{
+asUINT count=0;
+asGetActiveContext()->GetEngine()->GetGCStatistics(&count);
+return static_cast<int>(count);
+}),asCALL_CDECL)>=0);
+};
+const Played played=play("class player{player@ enemy;}\n"
+"void pairs(){for(int i=0;i<50;++i){player a;player b;@a.enemy=b;@b.enemy=a;}}\n"
+"int main(){if(!show_window(\"t\"))return 1;int most=0;for(int i=0;i<200;++i){pairs();if(known_objects()>most)most=known_objects();wait(1);}return most<8000?7:3;}\n",options);
+INFO(joined(played.lines));
+CHECK(played.run==7);
+}
+
 TEST_CASE("the clipboard gives back the Turkish text it was given; without a window it is empty and false; a zero character is refused")
 {
 const zodiac_test::ScopedEnv driver("SDL_VIDEO_DRIVER","dummy");

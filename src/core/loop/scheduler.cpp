@@ -11,6 +11,20 @@
 
 namespace zodiac::loop {
 namespace {
+// The garbage collection between the turns (scheduler.hpp). A piece of work is about 5 microseconds.
+constexpr asUINT piece=64;
+constexpr std::int64_t margin_us=100;
+constexpr std::int64_t idle_slice_us=2000;
+// Without idle time: a quarter of what the game took, so a fifth of all, and not worth beginning for less than the least.
+constexpr std::int64_t busy_part=4;
+constexpr std::int64_t busy_slice_us=1000;
+constexpr std::int64_t busy_least_us=50;
+// Between two searches: this many times as long as the last one took, without the pieces in which something went, but at least a second and
+// at most a minute.
+constexpr std::int64_t search_pause_us=1000000;
+constexpr std::int64_t search_pause_most_us=60000000;
+constexpr std::int64_t search_rest=200;
+
 // milliseconds after now_us, at most the last moment of the clock. milliseconds is positive.
 std::int64_t deadline_after(std::int64_t now_us,std::int64_t milliseconds) noexcept
 {
@@ -69,6 +83,7 @@ diagnostics_.report(ZODIAC_LOG_ERROR,"error: cannot prepare main() for execution
 return MainEnd::aborted;
 }
 entries_.assign(1,Entry{next_turn,nullptr});
+collection_={};
 phase_=Phase::running;
 exited_=false;
 int state=asEXECUTION_SUSPENDED;
@@ -93,8 +108,14 @@ run_coroutine(index);
 host_.end_turn(ran);
 if(state!=asEXECUTION_SUSPENDED||exited_)break;
 compact();
-std::int64_t wake_us=never;
-for(const Entry& entry:entries_)wake_us=std::min(wake_us,entry.wake_us);
+std::int64_t wake_us=earliest();
+if(has_garbage_work(now_us,ran)){
+const bool unfinished=collect(now_us,wake_us);
+if(exited_)break;
+// A destructor may have started a coroutine.
+wake_us=earliest();
+if(unfinished)continue;
+}
 if(wake_us>now_us)host_.sleep_until(wake_us);
 }
 main_state_=state;
@@ -234,6 +255,83 @@ entries_[kept++]=entry;
 }
 entries_.erase(entries_.begin()+static_cast<std::ptrdiff_t>(kept),entries_.end());
 ended_=0;
+}
+
+std::int64_t Scheduler::earliest() const noexcept
+{
+std::int64_t wake_us=never;
+for(const Entry& entry:entries_)wake_us=std::min(wake_us,entry.wake_us);
+return wake_us;
+}
+
+bool Scheduler::has_garbage_work(std::int64_t now_us,bool ran) noexcept
+{
+if(ran){
+asUINT objects=0;
+engine_->GetGCStatistics(&objects);
+if(objects==0){
+collection_.work=false;
+return false;
+}
+// The first turn with such objects, too, has nothing yet that is worth a search.
+if(collection_.next_search_us==0){
+collection_.next_search_us=now_us+search_pause_us;
+collection_.last_us=now_us;
+}
+collection_.work=true;
+collection_.look=true;
+if(!collection_.searching&&now_us>=collection_.next_search_us)collection_.start_search=true;
+}
+return collection_.work;
+}
+
+bool Scheduler::collect(std::int64_t now_us,std::int64_t wake_us) noexcept
+{
+// The latest moment to stop. next_turn stays what it is.
+const std::int64_t latest_us=wake_us>now_us?wake_us-margin_us:wake_us;
+std::int64_t clock_us=wake_us>now_us?host_.now_us():now_us;
+std::int64_t until_us=0;
+if(latest_us>clock_us){
+until_us=std::min(clock_us+idle_slice_us,latest_us);
+}else{
+// Too little time to begin something. The loop sleeps up to the deadline.
+if(wake_us>clock_us)return false;
+// There is none: a part of what has passed since the last work.
+const std::int64_t earned_us=std::min((clock_us-collection_.last_us)/busy_part,busy_slice_us);
+if(earned_us<busy_least_us)return false;
+clock_us=host_.now_us();
+until_us=clock_us+earned_us;
+}
+// Those whose destructor has run and those that are freed.
+const auto gone=[this]{
+asUINT freed=0;
+asUINT found=0;
+engine_->GetGCStatistics(nullptr,&freed,&found);
+return freed+found;
+};
+asUINT gone_before=gone();
+while(collection_.work){
+const bool look=collection_.look;
+const bool start=!look&&std::exchange(collection_.start_search,false);
+const bool more=engine_->GarbageCollect(look?asGC_NEW_OBJECTS:start?asGC_OLD_OBJECTS|asGC_START_SEARCH:asGC_OLD_OBJECTS,piece)==1;
+const std::int64_t before_us=std::exchange(clock_us,host_.now_us());
+const asUINT gone_now=gone();
+const bool useful=gone_now!=std::exchange(gone_before,gone_now);
+if(look){
+collection_.look=more;
+}else{
+if(!useful)collection_.search_us+=clock_us-before_us;
+if(!more){
+collection_.work=false;
+if(start||collection_.searching)collection_.next_search_us=clock_us+std::clamp(collection_.search_us*search_rest,search_pause_us,search_pause_most_us);
+collection_.search_us=0;
+}
+collection_.searching=more;
+}
+if(exited_||clock_us>=until_us)break;
+}
+collection_.last_us=clock_us;
+return collection_.work&&latest_us>clock_us;
 }
 
 const char* Scheduler::start_refusal() const noexcept

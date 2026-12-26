@@ -45,15 +45,21 @@ std::vector<std::string>& lines_;
 };
 
 // A clock that stands still but for sleep_until, which moves it to the deadline and records it. early_us makes the next sleeps end
-// that long before their deadline once each, as an event would.
+// that long before their deadline once each, as an event would. With tick_us, each look at the clock takes that long as well.
 class FakeHost final:public zodiac::loop::LoopHost{
 public:
 std::int64_t clock_us=start_us;
+std::int64_t tick_us=0;
+int clock_looks=0;
 std::vector<std::int64_t> sleeps;
 std::vector<bool> turns;
 std::vector<std::int64_t> turn_starts;
 std::vector<std::int64_t> early_us;
-std::int64_t now_us() noexcept override{return clock_us;}
+std::int64_t now_us() noexcept override
+{
+++clock_looks;
+return clock_us+=tick_us;
+}
 void begin_turn(std::int64_t now_us) noexcept override
 {
 CHECK(turns.size()==turn_starts.size());
@@ -249,7 +255,7 @@ int run=-1;
 std::vector<std::string> lines;
 };
 enum class From{source,bytecode,stripped};
-// set_up gets the runtime that runs the script, before it is built or loaded.
+// set_up gets each runtime before the script is built or loaded.
 Ran run_project(std::string_view script,int times=1,From from=From::source,const std::function<void(zodiac::ScriptRuntime&)>& set_up={})
 {
 const fs::path folder=zodiac_test::unique_temp_folder();
@@ -270,6 +276,7 @@ diagnostics.add_sink(std::make_unique<MemorySink>(ran.lines));
 std::string bytecode;
 if(from!=From::source){
 zodiac::ScriptRuntime builder(diagnostics,{});
+if(set_up)set_up(builder);
 REQUIRE(builder.build(project)==0);
 auto saved=builder.save_bytecode(from==From::stripped);
 REQUIRE(saved.has_value());
@@ -1054,10 +1061,17 @@ constexpr std::string_view source=
 "bool g_hit=false;int g_hits=0;int g_late=0;\n"
 "class watch{watch@ me;watch(){@me=this;}~watch(){if(!g_hit){g_hit=true;g_hits++;abort_context();}}}\n"
 "void job(){for(int i=0;i<30;i++){watch();yield();if(g_hit)g_late++;}}\n";
+// Which call the engine's own collection ends in depends on how much garbage there is: at main()'s yield for some of these.
+bool main_stopped=false;
+for(int garbage=0;garbage<30&&!main_stopped;++garbage){
+CAPTURE(garbage);
 LoopFixture loop;
-CHECK(loop.run((std::string(source)+"void main(){coroutine c(job);while(c.running)yield();note(c.error);}").c_str())==MainEnd::aborted);
+const MainEnd end=loop.run((std::string(source)+"void main(){for(int i=0;i<"+std::to_string(garbage)+";i++)watch();coroutine c(job);while(c.running){yield();if(g_hit&&c.error==\"\")g_late++;}note(c.error);}").c_str());
 CHECK(loop.number("g_hits")==1);
 CHECK(loop.number("g_late")==0);
+main_stopped=end==MainEnd::aborted;
+}
+CHECK(main_stopped);
 // The collection of a coroutine that starts late runs at its own yield more often than not.
 bool stopped=false;
 for(int garbage=1;garbage<30&&!stopped;++garbage){
@@ -2147,4 +2161,319 @@ other.join();
 }
 ::close(ends[0]);
 #endif
+}
+
+namespace {
+// Garbage: objects that hold each other, which only a search finds. A script calls measure() to note how many objects the engine's garbage
+// collection knows; most is the largest number.
+struct GarbageFixture:LoopFixture{
+asUINT most=0;
+GarbageFixture()
+{
+REQUIRE(script.engine->RegisterGlobalFunction("void measure()",asMETHOD(GarbageFixture,measure),asCALL_THISCALL_ASGLOBAL,this)>=0);
+}
+asUINT known() const
+{
+asUINT count=0;
+script.engine->GetGCStatistics(&count);
+return count;
+}
+void measure(){most=std::max(most,known());}
+};
+constexpr const char* garbage_classes=
+"class player{player@ enemy;}\n"
+"class node{node@ next;node(node@ after){@next=after;}}\n"
+"class shelf{dictionary books;}\n"
+"void pairs(int count){for(int i=0;i<count;++i){player a;player b;@a.enemy=b;@b.enemy=a;}}\n"
+"void selves(int count){for(int i=0;i<count;++i){dictionary d;d.set(\"me\",@d);}}\n"
+"void newest_first(int count){node@ head;for(int i=0;i<count;++i)@head=node(head);}\n"
+"void oldest_first(int count){node@ head=node(null);node@ last=head;for(int i=1;i<count;++i){@last.next=node(null);@last=last.next;}}\n"
+"void mixed_up(int count){array<node@> all;for(int i=0;i<count;++i)all.insert_last(node(null));for(int i=0;i+1<count;++i)@all[i*7%count].next=all[(i+1)*7%count];}\n"
+"void shelves(int count){for(int i=0;i<count;++i){shelf s;s.books.set(\"shelf\",@s);}}\n"
+"void job(){player a;player b;@a.enemy=b;@b.enemy=a;wait(2);}\n";
+}
+
+TEST_CASE("garbage that holds itself does not pile up, whatever the loop looks like")
+{
+struct Case{
+std::string what;
+std::string main;
+};
+// Each makes 30000 objects or more. The clock stands still while scripts work, so the loops that never sleep never have time either.
+const Case cases[]={
+{"pairs","for(int i=0;i<300;++i){pairs(50);measure();wait(1);}"},
+{"dictionaries that hold themselves","for(int i=0;i<300;++i){selves(100);measure();wait(1);}"},
+{"a dictionary as a member","for(int i=0;i<300;++i){shelves(50);measure();wait(1);}"},
+{"in coroutines","for(int i=0;i<600;++i){for(int k=0;k<25;++k)coroutine(job);measure();wait(1);}"},
+{"a loop that never sleeps","for(int i=0;i<300;++i){pairs(50);measure();yield();}"},
+{"a loop that never sleeps and takes its time","for(int i=0;i<300;++i){pairs(50);advance(1);measure();wait(0);}"},
+{"turns longer than their wait","for(int i=0;i<300;++i){pairs(50);wait(1);advance(3);measure();}"},
+{"no wait at all","for(int i=0;i<300;++i){pairs(50);measure();}"},
+{"a chain, the newest first","for(int i=0;i<60;++i){newest_first(500);measure();wait(1);}"},
+{"a chain, the oldest first","for(int i=0;i<60;++i){oldest_first(500);measure();wait(1);}"},
+{"a chain in no order","for(int i=0;i<60;++i){mixed_up(500);measure();wait(1);}"},
+{"chains and no wait at all","for(int i=0;i<60;++i){newest_first(500);oldest_first(500);mixed_up(500);measure();}"}};
+for(const Case& one:cases){
+CAPTURE(one.what);
+GarbageFixture loop;
+CHECK(loop.run((std::string(garbage_classes)+"void main(){"+one.main+"}").c_str())==MainEnd::finished);
+CHECK(loop.most>0);
+CHECK(loop.most<6000);
+}
+}
+
+TEST_CASE("garbage does not pile up when every sleep ends early")
+{
+GarbageFixture loop;
+loop.host.early_us.assign(3000,900);
+CHECK(loop.run((std::string(garbage_classes)+"void main(){for(int i=0;i<300;++i){pairs(50);measure();wait(1);}}").c_str())==MainEnd::finished);
+CHECK(loop.most<6000);
+}
+
+TEST_CASE("garbage does not pile up in a game on the real clock, from source and as a release")
+{
+for(const From from:{From::source,From::stripped}){
+for(const char* wait:{"wait(1)","yield()"}){
+CAPTURE(wait);
+const Ran ran=run_project(std::string(garbage_classes)+"int main(){int most=0;for(int i=0;i<200;++i){pairs(50);selves(50);if(known_objects()>most)most=known_objects();"+wait+";}return most<8000?7:3;}\n",1,from,
+[](zodiac::ScriptRuntime& runtime){
+REQUIRE(runtime.host().engine()->RegisterGlobalFunction("int known_objects()",asFUNCTION(+[]{
+asUINT count=0;
+asGetActiveContext()->GetEngine()->GetGCStatistics(&count);
+return static_cast<int>(count);
+}),asCALL_CDECL)>=0);
+});
+INFO(joined(ran.lines));
+CHECK(ran.run==7);
+}
+}
+}
+
+TEST_CASE("garbage that holds itself goes within about a second while the game makes turns, with or without an idle moment")
+{
+for(const char* turn:{"wait(5)","advance(5);wait(0)","wait(1);advance(5)"}){
+CAPTURE(turn);
+GarbageFixture loop;
+CHECK(loop.run((std::string("bool g_gone=false;\n"
+"class ring{ring@ self;ring(){@self=this;}~ring(){g_gone=true;}}\n"
+"void make(){ring r;}\n"
+"int g_turns=0;\n"
+"void main(){make();while(!g_gone&&g_turns<1000){++g_turns;")+turn+";}}\n").c_str())==MainEnd::finished);
+CHECK(loop.number("g_turns")<350);
+}
+}
+
+TEST_CASE("the collection keeps to the idle time: no wait ends late, the window is asked every 2 milliseconds, and there is an end to it")
+{
+GarbageFixture loop;
+// Each piece of work is followed by a look at the clock, so 20000 objects take several waits of 5 milliseconds.
+loop.host.tick_us=20;
+CHECK(loop.run((std::string(garbage_classes)+
+"array<player@> g_all;\n"
+"void main(){for(int i=0;i<10000;++i){player a;player b;@a.enemy=b;@b.enemy=a;g_all.insert_last(a);}\n"
+"for(int i=0;i<10;++i)wait(5);g_all.clear();for(int i=0;i<5000;++i)wait(5);}\n").c_str())==MainEnd::finished);
+CHECK(loop.known()<100);
+int between=0;
+for(std::size_t turn=1;turn<loop.host.turns.size();++turn){
+const std::int64_t began=loop.host.turn_starts[turn];
+if(loop.host.turns[turn]){
+// main() goes on at its deadline, to which the clock was moved by a sleep.
+CHECK(std::ranges::find(loop.host.sleeps,began-loop.host.tick_us)!=loop.host.sleeps.end());
+}else{
+++between;
+CHECK(began-loop.host.turn_starts[turn-1]<=2000+4*loop.host.tick_us);
+}
+}
+CHECK(between>10);
+// In the end nothing is left to do, and each wait is one sleep again.
+CHECK(std::ranges::count(std::vector<bool>(loop.host.turns.end()-100,loop.host.turns.end()),false)==0);
+}
+
+TEST_CASE("a loop that never sleeps gives the collection a small part of its time")
+{
+GarbageFixture loop;
+loop.host.tick_us=20;
+CHECK(loop.run((std::string(garbage_classes)+
+"array<player@> g_all;\n"
+"void main(){for(int i=0;i<2000;++i){player a;player b;@a.enemy=b;@b.enemy=a;g_all.insert_last(a);}\n"
+"for(int i=0;i<100;++i){advance(1);yield();}g_all.clear();for(int i=0;i<8000;++i){advance(1);yield();}}\n").c_str())==MainEnd::finished);
+CHECK(loop.known()<100);
+// 1 millisecond is the script's.
+for(std::size_t turn=2;turn<loop.host.turns.size();++turn)CHECK(loop.host.turn_starts[turn]-loop.host.turn_starts[turn-1]<=2000+4*loop.host.tick_us);
+CHECK(loop.host.sleeps.empty());
+}
+
+TEST_CASE("a game without such objects looks at the clock once a turn, and an idle one sleeps to its deadline at once")
+{
+GarbageFixture loop;
+CHECK(loop.run("class plain{string name=\"a\";array<int> data(10);}\nvoid main(){for(int i=0;i<50;++i){plain p;wait(5);}for(int i=0;i<50;++i)yield();}")==MainEnd::finished);
+CHECK(loop.host.turns.size()==101);
+// A wait looks at it as well.
+CHECK(loop.host.clock_looks==101+50);
+CHECK(loop.host.sleeps.size()==50);
+}
+
+namespace {
+// A native object of the engine's garbage collection that refers to nothing and counts how often it is looked at.
+struct Watched{
+int references=1;
+bool flag=false;
+static inline int looks=0;
+void add_ref()
+{
+++references;
+flag=false;
+}
+void release()
+{
+flag=false;
+if(--references==0)delete this;
+}
+int count() const{return references;}
+void set_flag(){flag=true;}
+bool get_flag() const{return flag;}
+void enumerate(asIScriptEngine*){++looks;}
+void let_go(asIScriptEngine*){}
+static Watched* make()
+{
+auto* const made=new Watched;
+asIScriptEngine* const engine=asGetActiveContext()->GetEngine();
+engine->NotifyGarbageCollectorOfNewObject(made,engine->GetTypeInfoByName("watched"));
+return made;
+}
+static void add_to(asIScriptEngine* engine)
+{
+looks=0;
+REQUIRE(engine->RegisterGlobalFunction("void forget_looks()",asFUNCTION(+[]{looks=0;}),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterObjectType("watched",0,asOBJ_REF|asOBJ_GC)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_FACTORY,"watched@ f()",asFUNCTION(make),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_ADDREF,"void f()",asMETHOD(Watched,add_ref),asCALL_THISCALL)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_RELEASE,"void f()",asMETHOD(Watched,release),asCALL_THISCALL)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_GETREFCOUNT,"int f()",asMETHOD(Watched,count),asCALL_THISCALL)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_SETGCFLAG,"void f()",asMETHOD(Watched,set_flag),asCALL_THISCALL)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_GETGCFLAG,"bool f()",asMETHOD(Watched,get_flag),asCALL_THISCALL)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_ENUMREFS,"void f(int&in)",asMETHOD(Watched,enumerate),asCALL_THISCALL)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_RELEASEREFS,"void f(int&in)",asMETHOD(Watched,let_go),asCALL_THISCALL)>=0);
+}
+};
+}
+
+TEST_CASE("objects that live long are not looked at in every turn")
+{
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+CHECK(loop.run((std::string(garbage_classes)+
+"array<watched@> g_map;\n"
+"void main(){for(int i=0;i<20000;++i)g_map.insert_last(watched());for(int i=0;i<300;++i)wait(5);forget_looks();\n"
+// 10 seconds, in which a few objects come and go.
+"for(int i=0;i<2000;++i){pairs(1);measure();wait(5);}}\n").c_str())==MainEnd::finished);
+// A search looks at each of them twice. There is one in a second, not one in each of the 2000 turns.
+CHECK(Watched::looks>0);
+CHECK(Watched::looks<=12*2*20000);
+CHECK(loop.most<20000+6000);
+}
+
+TEST_CASE("a long wait that events interrupt begins no search, since no script has run")
+{
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+// 300 whole sleeps, then one of 2 minutes that ends every second.
+for(int second=1;second<120;++second)loop.host.early_us.push_back(std::int64_t{second}*1000000);
+loop.host.early_us.insert(loop.host.early_us.end(),300,0);
+CHECK(loop.run("watched@ g_one;\nvoid main(){@g_one=watched();for(int i=0;i<300;++i)wait(5);forget_looks();wait(120000);}")==MainEnd::finished);
+CHECK(loop.host.turns.size()==301+120);
+CHECK(Watched::looks<=4);
+}
+
+TEST_CASE("an object goes before those only it holds, however long the chain, and a ring before what hangs on it")
+{
+const std::string classes=
+"array<int> g_order;\n"
+"class part{part@ next;int number;part(int n){number=n;}~part(){g_order.insert_last(number+(next is null?1000:0));}}\n"
+// The parts are made in an order that is not theirs in the chain.
+"void make(int count,int first){array<part@> all(count);for(int i=0;i<count;++i)@all[i*7%count]=part(i*7%count);\n"
+"for(int i=0;i+1<count;++i)@all[i].next=all[i+1];if(first>=0)@all[first].next=all[0];if(first>=0&&first+1<count)@all[0].next=all[1];}\n";
+GarbageFixture loop;
+CHECK(loop.run((classes+"int g_wrong=0;\nvoid main(){make(400,-1);while(g_order.length()<400)wait(5);\n"
+"for(int i=0;i<399;++i)if(g_order[i]!=i)++g_wrong;if(g_order[399]!=1399)++g_wrong;}\n").c_str())==MainEnd::finished);
+CHECK(loop.number("g_wrong")==0);
+}
+
+namespace {
+constexpr const char* ring_class=
+"class ring{ring@ self;string name;ring(string n){name=n;@self=this;}~ring(){gone(this);}}\n"
+"void make(string name){ring r(name);}\n"
+"void turns(int count){for(int i=0;i<count;++i)wait(5);}\n";
+}
+
+TEST_CASE("a destructor the collection runs may do what any destructor may")
+{
+GarbageFixture loop;
+CHECK(loop.run((std::string(ring_class)+
+"coroutine@ g_job;\n"
+"string g_wait,g_fine;\n"
+"void job(){note(\"job\");while(true)wait(1000);}\n"
+"void started(){note(\"started\");}\n"
+"void gone(ring& r){\n"
+"note(r.name);\n"
+"if(r.name==\"throws\")throw(\"lost\");\n"
+"if(r.name==\"waits\"){try{wait(5);}catch{g_wait=exception_info();}}\n"
+"if(r.name==\"cancels\")g_job.cancel();\n"
+"if(r.name==\"starts\")coroutine(started);\n"
+"if(r.name==\"makes\")make(\"made\");\n"
+"if(r.name==\"collects\")collect();\n"
+"}\n"
+"void main(){@g_job=coroutine(job);\n"
+"array<string> names={\"throws\",\"waits\",\"cancels\",\"starts\",\"makes\",\"collects\"};\n"
+"for(int i=0;i<names.length();++i){make(names[i]);turns(300);}turns(300);g_fine=g_job.running?\"running\":\"ended\";}\n").c_str())==MainEnd::finished);
+CHECK(loop.noted=="job throws waits cancels starts started makes made collects ");
+CHECK(loop.text("g_wait")=="wait() cannot be used inside a callback called by native code");
+CHECK(loop.text("g_fine")=="ended");
+CHECK(loop.lines.empty());
+}
+
+TEST_CASE("a coroutine a destructor starts in the idle time runs at once, not when the wait is over")
+{
+GarbageFixture loop;
+CHECK(loop.run((std::string(ring_class)+
+"int64 g_begun=0;\n"
+"void started(){note(\"started\");}\n"
+"void gone(ring& r){coroutine(started);}\n"
+// The last wait is long; the search of the turn before it runs the destructor.
+"void main(){make(\"a\");turns(4);wait(2000);wait(60000);note(\"main\");}\n").c_str())==MainEnd::finished);
+CHECK(loop.noted=="started main ");
+// Its turn came behind the destructor's without a sleep in between.
+REQUIRE(loop.host.turn_starts.size()>=3);
+const std::size_t last=loop.host.turn_starts.size()-1;
+CHECK(loop.host.turn_starts[last]-loop.host.turn_starts[last-1]==60000000);
+CHECK(loop.host.turn_starts[last-1]==loop.host.turn_starts[last-2]);
+}
+
+TEST_CASE("exit in a destructor the collection runs ends the game with its code")
+{
+for(const char* turn:{"wait(5)","advance(5);yield()","make(\"more\")"}){
+CAPTURE(turn);
+GarbageFixture loop;
+CHECK(loop.run((std::string(ring_class)+
+"void gone(ring& r){if(r.name==\"exits\"){note(\"exits\");exit(9);note(\"behind\");}}\n"
+"void job(){while(true)wait(1000);}\n"
+"void main(){coroutine(job);make(\"exits\");for(int i=0;i<100000;++i){"+turn+";}note(\"main\");}\n").c_str())==MainEnd::exited);
+CHECK(loop.scheduler.exit_code()==9);
+CHECK(loop.noted=="exits ");
+}
+}
+
+TEST_CASE("a destructor that makes the next object of its kind does not keep the game awake")
+{
+for(const char* made:{"ring r(\"next\")","ring r(\"next\");@r.self=null"}){
+CAPTURE(made);
+GarbageFixture loop;
+CHECK(loop.run((std::string("int g_gone=0;\nclass ring{ring@ self;string name;ring(string n){name=n;@self=this;}~ring(){++g_gone;if(g_gone<1000000)next();}}\n"
+"void next(){")+made+";}\n"
+"void main(){next();for(int i=0;i<600;++i)wait(5);}\n").c_str())==MainEnd::finished);
+CHECK(loop.number("g_gone")>0);
+CHECK(loop.number("g_gone")<20000);
+CHECK(loop.known()<100);
+loop.set_number("g_gone",1000000);
+}
 }

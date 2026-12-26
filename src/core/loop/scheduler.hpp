@@ -35,6 +35,23 @@
 //   comparator, a destructor), and on any context that is not the running coroutine's own (a destructor run while a stack is cleaned
 //   up, or after main() has ended).
 //
+// Garbage collection: the engine counts references, but an object whose type can be part of a ring goes only when its collection finds it.
+// The scheduler does that work between two turns, in pieces of a few microseconds (asGC_NEW_OBJECTS and asGC_OLD_OBJECTS,
+// cmake/patches/angelscript-paced-collection.patch), and looks at the clock behind each piece and behind each object that goes:
+// - It uses the time in which nothing is due, up to 100 microseconds before the next deadline, so no wait ends late, and 2 milliseconds at a
+//   time, so events are taken in between. A turn follows each time, in which nobody runs.
+// - Where the loop never has such time, it takes a fifth of the running time, at most a millisecond at once.
+// - The work: a look at the objects made not long ago, once behind every turn in which a script ran; and a search for rings among the
+//   others, when many have been added (the engine decides) or when 200 times as long has passed as the last search took to look
+//   (to clean up does not count), but not within a second of it, and after a minute at the latest. So where nothing new is made, searches
+//   of up to 0.3 seconds cost half a percent of the time. Without such objects there is no work and no look at the clock, and as long as
+//   no script runs nothing begins, so a waiting game sleeps.
+// - One piece is not divided: one object's destructor, and the references of one object, such as an array of a million handles.
+// - The engine's own collection stays on. It takes part each time a script makes an object, as far as needed when this falls behind, so
+//   memory also stays bounded in a script that never waits.
+// Destructors run there as in the clean-up of an ended coroutine: no coroutine is current, they may start, cancel and exit, and cannot
+// wait. The engine begins no collection within one.
+//
 // Results: run_main leaves main()'s context as it stopped, so its return value or its exception and call stack can be read from
 // main_context() until the caller unprepares it, or release(), reset() or the next run_main. Its objects go then, after those of the
 // coroutines. A main() that was waiting when a coroutine exited is aborted. A main() that cannot be prepared is reported here ("error:
@@ -155,6 +172,13 @@ void end(Coroutine& coroutine) noexcept;
 void end_all() noexcept;
 // Drops the entries of ended coroutines once they are the larger part, so a turn costs what the living ones do. Between turns only.
 void compact() noexcept;
+// When the next coroutine is due.
+std::int64_t earliest() const noexcept;
+// Notes what the turn that began at now_us leaves to collect. Whether there is anything.
+bool has_garbage_work(std::int64_t now_us,bool ran) noexcept;
+// Collects garbage for as long as there is time before wake_us. True when there is work left and time for it: the next turn then follows
+// without a sleep. Runs script destructors, so coroutines may have been started, and the game may be over.
+bool collect(std::int64_t now_us,std::int64_t wake_us) noexcept;
 asIScriptEngine* engine_;
 Diagnostics& diagnostics_;
 LoopHost& host_;
@@ -171,6 +195,21 @@ std::size_t ended_=0;
 // The entry whose context is executing, and that context.
 std::size_t current_=nobody;
 asIScriptContext* current_context_=nullptr;
+// The garbage collection between the turns: whether it has work, and which.
+struct Collection{
+bool work=false;
+// A look at the new objects has not come to its end.
+bool look=false;
+// The next piece begins a search, however few objects were added, or one is under way.
+bool start_search=false;
+bool searching=false;
+// When the next search may begin, and the time the one under way has taken to look.
+std::int64_t next_search_us=0;
+std::int64_t search_us=0;
+// When the last work ended.
+std::int64_t last_us=0;
+};
+Collection collection_;
 // While end() cleans up: the last one it has to do (Coroutine::next_to_clean_ links them).
 Coroutine* last_to_clean_=nullptr;
 Phase phase_=Phase::before;
