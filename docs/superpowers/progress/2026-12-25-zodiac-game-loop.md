@@ -273,6 +273,15 @@ Second fix round for all six, not yet reviewed: 11b5d8c (code and docs), f8ce545
 
 CI 51924213492 on f8ce545 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 633 088 bytes, 512 more than before this round. The Windows gate passes on an EPYC 7763: 47 operations within their limits, geometric mean 0.9984 against main. A 5 ms wait with a window open, median of 200: 5.076 ms on Windows, 5.086 ms on Linux.
 
+Third review, of 9855808..f8ce545: not ready. Five of the six findings are fixed at their cause; the race was left open for a wrong reason. All of this was measured under Wine, not on real Windows. To fix:
+
+- Important 1: `window.md` and the comments say the race is very rare, because Windows asks every program before it tells the first one. Microsoft's documentation says the two messages go to one application after the other, so the end right behind the game's own answer is the normal order. With both sent back to back, the time to save was lost in 2 of 240 tries on a quiet machine and 23 of 120 under load. With Wine's own session end it was kept in all 22 tries. The reviewer closed the race in a prototype: a hidden window on a thread of its own answers the end of the session only when the game has saved, or after 4 seconds. With the race lost on purpose, the save was kept in 4 of 4 runs with it and in none of 4 without.
+- Important 2: the new test "told directly behind the answer" asks while the window is still opening, which is the gap the owner accepted. It kept 48 of 130 rounds, can fail by chance, and CI does not show its count.
+- Minor: the time is still lost when the question arrives while a clipboard call waits for another program (10 of 10).
+- Nit: no test covers that `close()` drops a close request it takes in itself.
+
+Decision for the third fix round: close the race with such a hidden window instead of describing it, and fix the rest with it.
+
 ## Memory grows in a long run (to do behind Task 4)
 
 2026-12-26, the owner reported that NVGT leaks memory in games without a window, such as servers on Linux, because garbage is not collected properly there. Measured in Zodiac, `zodiac run` of a Linux release build without a display: it has a leak of this kind too.
@@ -283,5 +292,5 @@ CI 51924213492 on f8ce545 is green on every job: 46 tests on Linux, 54 on Window
 - The cause, by reading: Zodiac leaves garbage collection to AngelScript, which takes one small step of its search for such rings each time a new object is made. That falls behind for good. `GarbageCollect` is called only when the runtime ends.
 - Needed: the loop collects step by step itself, within a time limit per turn so that no turn is held up, with or without a window, in coroutines and in a loop that is never idle, and in releases as in `zodiac run`. A test must show that memory stays flat. The costs for games without such objects have to be measured. `loop.md` should say when destructors of such objects run.
 
-1. A third review of Task 4, of 9855808..f8ce545, has started. The keyboard waits for that; the owner is in no hurry.
+1. The third fix round of Task 4, a green CI, and a fourth review. The keyboard waits for that; the owner is in no hurry.
 2. Then the memory growth above, reviewed like a task of its own, before Task 5.
