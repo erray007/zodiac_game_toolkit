@@ -244,4 +244,6 @@ For the owner to look at:
 - Ctrl+Alt+F4 does not ask to close.
 - Known limits: saving that takes longer than 4 seconds is not protected, and neither is a shutdown that begins after the window is gone. A real Windows shutdown was not tried.
 
-1. CI 51899934123 runs on 5feeee7. When it is green, review 3a18467..5feeee7.
+CI 51899934123 on 5feeee7: Linux is green, the Windows debug job failed, so the kit jobs, the size check and the Windows benchmark gate did not run. One case of the new test for the end of the session failed, the one where the script closes the window before it has read the request; the other 53 tests passed. The test's own thread never found the window. The likely reason, by reading: `announced()` in the test takes any sent message for the end of the session, and on real Windows another one can come first, so the script closes the window before the shutdown has begun. Not proven yet.
+
+1. The cause is being proven and fixed. Then a green CI and a review of 3a18467 up to that fix.
