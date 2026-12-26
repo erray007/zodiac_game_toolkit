@@ -24,11 +24,20 @@ const int length=text.length();
 for(int i=0;i<length;++i)result.append(*text.code_at(i));
 return result;
 }
+// The control characters of Unicode (general category Cc) and its line and paragraph separators.
+bool is_control_or_break(char32_t code) noexcept
+{
+return code<0x20||(code>=0x7F&&code<0xA0)||code==0x2028||code==0x2029;
+}
 std::string title_of(const String& text)
 {
-std::string title(well_formed(text.bytes()).bytes());
-for(char& byte:title)if(static_cast<unsigned char>(byte)<0x20||byte==0x7F)byte=' ';
-return title;
+String title;
+const int length=text.length();
+for(int i=0;i<length;++i){
+const char32_t code=*text.code_at(i);
+title.append(is_control_or_break(code)?U' ':code);
+}
+return std::string(title.bytes());
 }
 }
 
@@ -39,7 +48,8 @@ return platform::monotonic_us();
 
 void GameHost::begin_turn(std::int64_t) noexcept
 {
-if(!is_open())return;
+// A closed window's part has its turns too (window_part.hpp).
+if(!part_)return;
 events_.clear();
 try{
 part_->poll(events_);
@@ -53,7 +63,7 @@ for(const window::InputEvent& event:events_)if(event.kind==window::InputEvent::K
 void GameHost::sleep_until(std::int64_t deadline_us) noexcept
 {
 if(woken_.exchange(false))return;
-if(is_open())part_->sleep_until(deadline_us);
+if(part_)part_->sleep_until(deadline_us);
 else sleeper_.sleep_until(deadline_us);
 }
 

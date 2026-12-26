@@ -143,7 +143,7 @@ return -1;
 };
 
 ScriptRuntime::ScriptRuntime(Diagnostics& diagnostics,ModuleSearchPaths search_paths)
-:diagnostics_(diagnostics),search_paths_(std::move(search_paths)),engine_(create_engine()),host_(engine_),loop_host_(diagnostics),loop_(engine_,diagnostics,loop_host_)
+:diagnostics_(diagnostics),search_paths_(std::move(search_paths)),loop_host_(diagnostics),engine_(create_engine()),host_(engine_),loop_(engine_,diagnostics,loop_host_)
 {
 engine_->SetMessageCallback(asFUNCTION(RuntimeCallbacks::message),this,asCALL_CDECL);
 // Zodiac's array first: string's split and join use array<string>; the dictionary after both, since keys() returns

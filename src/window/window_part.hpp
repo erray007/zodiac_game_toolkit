@@ -11,6 +11,10 @@
 //   character. What clipboard_text returns comes from other programs and may hold anything else.
 // - sleep_until() returns at deadline_us on platform::monotonic_us's clock, as exactly as platform::Sleeper, or at once when an event
 //   arrives, is still untaken, or wake() is called. It may also end for something poll() then says nothing about.
+// - Where the system has announced that it is about to end the program (Windows shutting down), the part keeps it waiting for about 4
+//   seconds from the close_request that tells so, or until the part is destroyed if that comes first. close() does not end that time: a
+//   window closed meanwhile may stay on the screen, though is_open() is false, so the owner destroys the part only when everything is
+//   saved. poll() and sleep_until() are for a closed window too: they let such a window go once the time is over.
 // Threads: everything on the game's thread, the one that calls show() first, except wake().
 #pragma once
 #include <cstdint>

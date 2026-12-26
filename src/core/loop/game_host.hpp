@@ -1,5 +1,5 @@
 // zodiac::loop::GameHost: the LoopHost of a running game, on the system's clock. It sleeps with platform::Sleeper, and through the window
-// while one is open. register_window gives scripts the window and clipboard functions on it.
+// part once there is one. register_window gives scripts the window and clipboard functions on it.
 //
 // The window part comes from a factory (window/window_part.hpp), called by the first show_window and never before, so a game that opens
 // no window pays nothing for being able to. The part then stays until the host goes; the window itself opens and closes.
@@ -9,13 +9,15 @@
 //   "warning: show_window() cannot open the window: <reason>", but the same reason only once in a row, since a loop may try again and again.
 //   Before main() starts it raises "show_window() cannot be used before main() starts"; once the game is over it fails like that, with the
 //   reason "the game has ended".
-// - A title keeps to one line: control characters, the zero character included, become spaces, and bytes that are no UTF-8 become U+FFFD.
+// - A title keeps to one line: control characters (U+0000 to U+001F and U+007F to U+009F) and the separators U+2028 and U+2029 become
+//   spaces, and bytes that are no UTF-8 become U+FFFD.
 // - window_close_requested is true once after the player asked to close the window, however often they asked since the last call. Nothing
 //   else happens. Closing the window forgets a request nobody has read.
 // - The clipboard works while the window is open. clipboard_get_text gives line breaks as "\n" and U+FFFD for bytes that are no UTF-8;
 //   clipboard_set_text refuses text that is no UTF-8 or holds a zero character, and then leaves the clipboard as it was.
 //
-// end_game() closes the window: a game's window does not outlive its run, however it ends.
+// end_game() closes the window: a game's window does not outlive its run, however it ends. When Windows is shutting down it keeps Windows
+// waiting nevertheless until the host is destroyed (window_part.hpp), so the host goes behind everything a game may still save in.
 // Threads: the game's thread, except wake().
 #pragma once
 #include <core/loop/scheduler.hpp>

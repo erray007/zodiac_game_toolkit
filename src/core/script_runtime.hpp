@@ -106,14 +106,15 @@ void report_exception(asIScriptContext& context);
 Diagnostics& diagnostics_;
 ModuleSearchPaths search_paths_;
 // Teardown contract: the destructor releases main()'s context, discards the script module and runs a full garbage collection (so no script
-// object outlives its module), calls registry_.shutdown_all(), shuts the engine down, then host_ and registry_ (last, unloading module code) are destroyed in reverse declaration order.
+// object outlives its module), calls registry_.shutdown_all(), shuts the engine down, then host_, vfs_, registry_ (unloading module code) and loop_host_ are destroyed in reverse declaration order.
+// The scheduler's clock, sleep and window. The very last: while Windows shuts down it is what keeps Windows waiting (core/loop/game_host.hpp),
+// so global objects, modules and packs have saved and every line of the log is written (each is flushed as it comes) before it goes.
+loop::GameHost loop_host_;
 ModuleRegistry registry_;
 // Destroyed after the engine is shut down, so no script or module call can reach it afterwards.
 vfs::Vfs vfs_;
 asIScriptEngine* engine_;
 Host host_;
-// The scheduler's clock, sleep and window. Both outlive the engine, whose last destructors may still call wait().
-loop::GameHost loop_host_;
 // Owns main()'s context and, while run() runs, the coroutines.
 loop::Scheduler loop_;
 // is_admin and restart_as_admin (core/library/library.hpp): restart_as_admin acts on main()'s context only, and only during run().

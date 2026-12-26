@@ -57,7 +57,7 @@ constexpr std::pair<const char*,const char*> hints[]{
 // A value SDL does not know leaves the process as its manifest says.
 {"SDL_WINDOWS_DPI_AWARENESS","unchanged"},
 {"SDL_WINDOWS_DETECT_DEVICE_HOTPLUG","0"},
-// SDL asks to close again for every repeat of a held Alt+F4; poll() asks once.
+// SDL asks to close again for every repeat of a held Alt+F4; window_procedure asks once.
 {SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4,"0"},
 // Alt alone must not open the window menu: the game would stand still in it.
 {SDL_HINT_WINDOWS_ENABLE_MENU_MNEMONICS,"0"},
@@ -86,49 +86,48 @@ return std::unexpected(std::move(reason));
 
 class SdlWindow final:public WindowPart{
 public:
-~SdlWindow() override{close();}
+~SdlWindow() override{finish();}
 
 std::expected<void,std::string> show(std::string_view title) override
 {
+finish_when_over();
 const std::string text(title);
 if(window_){
 if(!SDL_SetWindowTitle(window_,text.c_str()))return sdl_failure();
+// One that was only waiting for the session's end is the game's window again. Nothing raises it: that could take in messages.
+if(std::exchange(closed_,false))active_=has_focus();
 return {};
 }
 started_=true;
 configure();
 std::expected<void,std::string> opened=open(text.c_str());
-if(!opened)close();
+if(!opened)finish();
 return opened;
 }
 
 void close() noexcept override
 {
-if(!std::exchange(started_,false))return;
+if(!is_open())return;
 #ifdef _WIN32
-if(procedure_)SetWindowLongPtrW(handle(),GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(procedure_));
-procedure_=nullptr;
-session_window=nullptr;
-hold_until_us_=0;
-#endif
-SDL_RemoveEventWatch(event_added,this);
-if(window_)SDL_DestroyWindow(window_);
-window_=nullptr;
-#ifndef _WIN32
-wayland_.release();
-#endif
-SDL_Quit();
-sleep_events_={};
+// The end of the session may have been announced since the last poll.
+if(!is_held())answer_sent_messages();
+if(is_held()){
+closed_=true;
 active_=false;
 close_request_=false;
+SDL_FlushEvents(SDL_EVENT_FIRST,SDL_EVENT_LAST);
+return;
+}
+#endif
+finish();
 }
 
-bool is_open() const noexcept override{return window_!=nullptr;}
+bool is_open() const noexcept override{return window_&&!closed_;}
 bool is_active() const noexcept override{return active_;}
 
 std::string clipboard_text() override
 {
-if(!window_)return {};
+if(!is_open())return {};
 char* const text=SDL_GetClipboardText();
 if(!text)return {};
 struct Freed{
@@ -140,17 +139,14 @@ return text;
 
 bool set_clipboard_text(const std::string& text) override
 {
-return window_&&SDL_SetClipboardText(text.c_str());
+return is_open()&&SDL_SetClipboardText(text.c_str());
 }
 
 void poll(std::vector<InputEvent>& out) override
 {
-if(!window_)return;
-#ifdef _WIN32
-if(!is_held())SDL_PumpEvents();
-#else
-SDL_PumpEvents();
-#endif
+finish_when_over();
+if(!is_open())return;
+pump();
 // SDL's clock counts nanoseconds from its start.
 const std::int64_t clock_us=platform::monotonic_us()-static_cast<std::int64_t>(SDL_GetTicksNS()/1000);
 SDL_Event event;
@@ -168,30 +164,24 @@ case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 case SDL_EVENT_QUIT:
 out.push_back({InputEvent::Kind::close_request,0,{},time_us});
 break;
-#ifdef _WIN32
-case SDL_EVENT_KEY_DOWN:
-if(event.key.scancode==SDL_SCANCODE_F4&&!event.key.repeat&&(event.key.mod&SDL_KMOD_ALT)&&!(event.key.mod&SDL_KMOD_CTRL))out.push_back({InputEvent::Kind::close_request,0,{},time_us});
-break;
-#endif
 default:
 break;
 }
 }
 if(std::exchange(close_request_,false))out.push_back({InputEvent::Kind::close_request,0,{},platform::monotonic_us()});
-active_=(SDL_GetWindowFlags(window_)&SDL_WINDOW_INPUT_FOCUS)!=0;
+active_=has_focus();
 }
 
 void sleep_until(std::int64_t deadline_us) noexcept override
 {
-#ifdef _WIN32
+finish_when_over();
 if(is_held()){
 sleeper_.sleep_until(std::min(deadline_us,hold_until_us_));
 return;
 }
-#endif
 // The library behind the window may have read an event already, which nothing would then wake the sleep for.
 if(window_){
-SDL_PumpEvents();
+pump();
 if(close_request_||SDL_HasEvents(SDL_EVENT_FIRST,SDL_EVENT_LAST))return;
 }
 sleeper_.sleep_until(deadline_us,sleep_events_);
@@ -200,6 +190,56 @@ sleeper_.sleep_until(deadline_us,sleep_events_);
 void wake() noexcept override{sleeper_.wake();}
 
 private:
+bool has_focus() const noexcept{return (SDL_GetWindowFlags(window_)&SDL_WINDOW_INPUT_FOCUS)!=0;}
+// Whether the end of the session waits for the game: no message is taken in then.
+bool is_held() const noexcept{return hold_until_us_!=0&&platform::monotonic_us()<hold_until_us_;}
+
+#ifdef _WIN32
+// Takes in the messages other programs have sent and wait for, and no others.
+static void answer_sent_messages() noexcept
+{
+MSG message;
+PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE|PM_QS_SENDMESSAGE);
+}
+#endif
+void pump() noexcept
+{
+#ifdef _WIN32
+// The end of the session comes as a sent message. Taken in here, it stops the pump at once; SDL would go on to the next message, which
+// may be the one that has to wait.
+if(!is_held())answer_sent_messages();
+#endif
+if(!is_held())SDL_PumpEvents();
+}
+
+// A closed window that waited for the session's end goes when the wait is over.
+void finish_when_over() noexcept
+{
+if(closed_&&!is_held())finish();
+}
+
+void finish() noexcept
+{
+if(!std::exchange(started_,false))return;
+#ifdef _WIN32
+if(procedure_)SetWindowLongPtrW(handle(),GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(procedure_));
+procedure_=nullptr;
+session_window=nullptr;
+#endif
+SDL_RemoveEventWatch(event_added,this);
+if(window_)SDL_DestroyWindow(window_);
+window_=nullptr;
+#ifndef _WIN32
+wayland_.release();
+#endif
+SDL_Quit();
+sleep_events_={};
+hold_until_us_=0;
+closed_=false;
+active_=false;
+close_request_=false;
+}
+
 std::expected<void,std::string> open(const char* title)
 {
 if(!SDL_InitSubSystem(SDL_INIT_VIDEO)){
@@ -210,15 +250,19 @@ return sdl_failure();
 }
 thread_=SDL_GetCurrentThreadID();
 SDL_AddEventWatch(event_added,this);
-window_=SDL_CreateWindow(title,window_width,window_height,0);
-if(!window_)return sdl_failure();
 #ifdef _WIN32
+// Shown only when window_procedure is there: showing takes in messages, and the end of the session may be among them.
+window_=SDL_CreateWindow(title,window_width,window_height,SDL_WINDOW_HIDDEN);
+if(!window_)return sdl_failure();
 if(handle()){
 sleep_events_.messages=true;
 session_window=this;
 procedure_=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(handle(),GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(window_procedure)));
 }
+if(!SDL_ShowWindow(window_))return sdl_failure();
 #else
+window_=SDL_CreateWindow(title,window_width,window_height,0);
+if(!window_)return sdl_failure();
 const SDL_PropertiesID properties=SDL_GetWindowProperties(window_);
 if(void* const display=SDL_GetPointerProperty(properties,SDL_PROP_WINDOW_X11_DISPLAY_POINTER,nullptr))sleep_events_.descriptor=ConnectionNumber(static_cast<Display*>(display));
 if(void* const display=SDL_GetPointerProperty(properties,SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,nullptr)){
@@ -227,7 +271,7 @@ sleep_events_.descriptor=wayland_.descriptor();
 }
 #endif
 SDL_RaiseWindow(window_);
-active_=(SDL_GetWindowFlags(window_)&SDL_WINDOW_INPUT_FOCUS)!=0;
+active_=has_focus();
 return {};
 }
 
@@ -245,7 +289,13 @@ HWND handle() const noexcept
 return static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window_),SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr));
 }
 // Windows ends the program soon after the window has answered WM_ENDSESSION, which follows the answer to WM_QUERYENDSESSION. So the answer
-// to the first is yes, the script gets a close request, and for a few seconds no further message is taken in, WM_ENDSESSION included.
+// to the first is yes, the script gets a close request, and for a few seconds no further message is taken in, WM_ENDSESSION included. A
+// window closed meanwhile stays, unanswering, until the part goes: the runtime destroys it behind all that a game may still save in.
+// What Windows would say when the shutdown is cancelled is the same message, which can only be read by answering it.
+//
+// Alt+F4 is Windows' own idea of it, not SDL's: SDL forgets an Alt that was down before the window had the focus, and takes AltGr, which
+// is Ctrl and Alt to Windows, for Alt alone. Windows sends WM_SYSKEYDOWN with the Alt bit (29) for Alt without Ctrl only; bit 30 marks the
+// repeats of a held key.
 static LRESULT CALLBACK window_procedure(HWND window,UINT message,WPARAM wparam,LPARAM lparam) noexcept
 {
 if(message==WM_QUERYENDSESSION){
@@ -253,21 +303,26 @@ session_window->close_request_=true;
 session_window->hold_until_us_=platform::monotonic_us()+session_end_us;
 return TRUE;
 }
+if(message==WM_SYSKEYDOWN&&wparam==VK_F4&&(lparam&alt_down)&&!(lparam&was_down))session_window->close_request_=true;
 return CallWindowProcW(session_window->procedure_,window,message,wparam,lparam);
 }
-bool is_held() const noexcept{return hold_until_us_!=0&&platform::monotonic_us()<hold_until_us_;}
+static constexpr LPARAM alt_down=LPARAM{1}<<29;
+static constexpr LPARAM was_down=LPARAM{1}<<30;
 // SDL has one window procedure for all its windows, and there is one window.
 static inline SdlWindow* session_window=nullptr;
 WNDPROC procedure_=nullptr;
-std::int64_t hold_until_us_=0;
 #else
 WaylandContent wayland_;
 #endif
 
 SDL_Window* window_=nullptr;
 SDL_ThreadID thread_=0;
-// Since the start of show() that close() has to undo.
+// Since the start of show() that finish() has to undo.
 bool started_=false;
+// close() was called while the end of the session waits: to the game there is no window any more, to Windows there is.
+bool closed_=false;
+// When the game's time to save is over; 0 without the end of a session, which only Windows announces.
+std::int64_t hold_until_us_=0;
 bool active_=false;
 // Asked for by something else than an SDL event.
 bool close_request_=false;
