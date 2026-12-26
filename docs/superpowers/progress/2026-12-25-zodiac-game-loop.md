@@ -252,4 +252,6 @@ Left open by the implementer: a shutdown that begins in the very moment `show_wi
 
 2026-12-26, the owner's decision: leave that gap as it is. A game that has only just opened its window has nothing to lose, and the case is too rare to spend work on.
 
-1. CI 51903929137 runs on 19d65da. When it is green, review 3a18467..19d65da. The gap above is accepted and not a finding.
+CI 51903929137 on 19d65da is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 632 576 bytes, 1 536 more than before the fix round. The Windows gate passes on an EPYC 7763: 47 operations within their limits, geometric mean 1.0011 against main. A 5 ms wait with a window open, median of 200: 5.069 ms on Windows, 5.066 ms on Linux.
+
+1. The second review of Task 4, of 3a18467..19d65da, is running. The gap above is accepted and not a finding.
