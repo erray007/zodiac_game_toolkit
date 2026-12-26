@@ -333,7 +333,20 @@ For the owner to know:
 - Two single steps cannot be divided: one script destructor, and one container's references, 5 to 7 ms for an array of 50 000 handles.
 - Closing the window and having none open when Windows shuts down brings no request; `window.md` says so.
 
-CI 51993806384 on 9d5ce82 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release, the new Windows tests among them. Hello is 4 636 672 bytes, 4 096 more than after Task 4. The Windows gate: 47 operations within their limits, geometric mean 1.0008 against main, limit 1.03. A 5 ms wait, median of 200, in the debug builds: 5.068 ms on Windows, 5.079 ms on Linux. The review is next.
+CI 51993806384 on 9d5ce82 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release, the new Windows tests among them. Hello is 4 636 672 bytes, 4 096 more than after Task 4. The Windows gate: 47 operations within their limits, geometric mean 1.0008 against main, limit 1.03. A 5 ms wait, median of 200, in the debug builds: 5.068 ms on Windows, 5.079 ms on Linux.
+
+Review of dcc4c7e..9d5ce82: **not ready.** Everything was measured natively on Linux; Windows is covered by CI only.
+
+- Important: memory still grows without a limit in a linked list or queue whose new items join at one end and whose old ones leave at the other. A queue of 5000 items that never waits runs into a limit of 2.5 GB in about 17 s, 4 of 4 runs; with `yield` it reached 257 to 1345 MB in 20 s, in one run 33 MB; a doubly linked list of 20 000 with `wait(1)` reached 1353 MB in 40 s, while other runs level off at 47 to 135 MB. Slower queues stay bounded. It was so before the fix too. The cause, traced: while a search is looking, the engine's automatic steps free the head of a dead chain, the next object then counts as alive with all behind it, and the search frees next to nothing. A trial fix that holds the automatic steps back during a search kept all seven shapes at 9 to 41 MB for 30 s.
+- Minor 1: a search starts by the number of objects, not their size. Rings of 1 MB each level off at 189 MB with `wait(5)`, 1.55 GB with `yield` and 2.5 GB without a wait.
+- Minor 2: `loop.md:370` says no destructor runs on an object whose constructor never finished. That is not fully true, see below.
+- Minor 3: five planted faults survived the tests: no margin before a deadline, half the time instead of a fifth for the collection, no rest between searches, no cap of 256 steps at the end of an execution, and `HasUnmadeMember` looking only at a class's own members.
+- Nit 1: `cmake/Dependencies.cmake:32` lacks a space between two pairs of arguments; CMake warns twice at each configure.
+- Nit 2: an object in no ring that puts itself into a global in its destructor can now lose its handles and its dictionary's contents. `loop.md` should say so.
+- The first AngelScript bug under Task 2 is settled in part: a base class with an object member, such as a string or an array, no longer has its destructor run when its constructor never did, and the crash is gone. A base with only numbers or handles still has it run, on zeros and null handles. The rest stays a question for the owner.
+- The leftovers of the fourth review look settled, by reading and the green CI. Confirmed with the reviewer's own figures: flat memory for trees, dictionaries, delegates, coroutines and a slow server loop, unchanged waits and idle CPU. 12 of 17 planted faults were caught.
+
+The fixes are being made, and reviewed again after that.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
