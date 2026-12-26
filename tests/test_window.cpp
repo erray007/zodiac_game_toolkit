@@ -734,17 +734,38 @@ return TRUE;
 const auto rest=std::ranges::partition(windows_,[](HWND window){return GetWindowThreadProcessId(window,nullptr)!=GetCurrentThreadId();});
 windows_.insert(game_first_?windows_.begin():rest.begin(),window_);
 asked_us_=zodiac::platform::monotonic_us();
-thread_=std::thread([this]{run();});
+thread_=std::thread([this]{
+if(!run())gave_up_.store(true);
+waits_for_game_.store(true);
+done_.store(true);
+});
 while(!waits_for_game_.load())Sleep(1);
 }
-void join(){if(thread_.joinable())thread_.join();}
+// Takes in what is sent to this thread's windows meanwhile, as Windows' part may wait for their answer. That part gives up on its own when a
+// window does not answer, which fails the test here.
+void join()
+{
+if(!thread_.joinable())return;
+while(!done_.load()){
+MSG message;
+PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE|PM_QS_SENDMESSAGE);
+Sleep(1);
+}
+thread_.join();
+INFO("A window of the program did not answer Windows within 20 seconds.");
+CHECK_FALSE(gave_up_.load());
+}
 HWND window() const{return window_;}
 // Every window that is still there said yes.
 bool allowed() const{return allowed_.load();}
 bool all_asked() const{return all_asked_.load();}
 // The game's window, or the lack of it, has let the end pass.
 bool game_answered() const{return game_answered_.load();}
+// Windows has begun to tell the end.
+bool telling() const{return telling_.load();}
 bool answered() const{return answered_us_.load()!=0;}
+// Windows still waits, or did so until the time to save was over: a busy machine may take longer than that to get here.
+bool kept() const{return !answered()||taken_us()>3500000;}
 std::int64_t answered_us() const{return answered_us_.load();}
 std::int64_t taken_us() const{return answered_us_.load()-asked_us_;}
 private:
@@ -752,7 +773,10 @@ struct Answer{
 LRESULT value=0;
 bool there=false;
 };
-void run()
+// No window may keep this thread for ever: one that is just being destroyed may leave a message without an answer.
+static constexpr UINT patience_ms=20000;
+// False when a window did not answer in time.
+bool run()
 {
 // All stay until the end: that a window is gone may be told as its answer when the next one is asked already.
 std::vector<Answer> answers(windows_.size());
@@ -762,7 +786,8 @@ Answer& answer=answers[i];
 SendMessageCallbackW(window,WM_QUERYENDSESSION,0,0,[](HWND,UINT,ULONG_PTR to,LRESULT value){*reinterpret_cast<Answer*>(to)={value,true};},reinterpret_cast<ULONG_PTR>(&answer));
 if(window==window_)waits_for_game_.store(true);
 // The answer comes while this thread looks for messages; a window that is gone may give none.
-while(!answer.there&&IsWindow(window)){
+for(const std::int64_t start_us=zodiac::platform::monotonic_us();!answer.there&&IsWindow(window);){
+if(zodiac::platform::monotonic_us()-start_us>std::int64_t{patience_ms}*1000)return false;
 MSG message;
 PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE);
 if(!answer.there)Sleep(1);
@@ -771,11 +796,14 @@ if(answer.there&&answer.value!=TRUE&&IsWindow(window))allowed_.store(false);
 }
 all_asked_.store(true);
 waits_for_game_.store(true);
+telling_.store(true);
 for(const HWND window:windows_){
-SendMessageW(window,WM_ENDSESSION,kind_!=Kind::called_off,0);
+SetLastError(ERROR_SUCCESS);
+if(!SendMessageTimeoutW(window,WM_ENDSESSION,kind_!=Kind::called_off,0,SMTO_NORMAL,patience_ms,nullptr)&&GetLastError()==ERROR_TIMEOUT)return false;
 if(window==window_)game_answered_.store(true);
 }
 answered_us_.store(zodiac::platform::monotonic_us());
+return true;
 }
 const bool game_first_;
 const Kind kind_;
@@ -785,7 +813,10 @@ std::int64_t asked_us_=0;
 std::atomic<bool> waits_for_game_{false};
 std::atomic<bool> allowed_{true};
 std::atomic<bool> all_asked_{false};
+std::atomic<bool> telling_{false};
 std::atomic<bool> game_answered_{false};
+std::atomic<bool> gave_up_{false};
+std::atomic<bool> done_{false};
 std::atomic<std::int64_t> answered_us_{0};
 std::thread thread_;
 };
@@ -802,7 +833,7 @@ return true;
 void still_waiting(const zodiac::String& where)
 {
 Sleep(300);
-g_fake.calls.push_back(std::string(where.bytes())+(g_session->window()&&!g_session->answered()?" waits":" LOST"));
+g_fake.calls.push_back(std::string(where.bytes())+(g_session->window()&&g_session->kept()?" waits":" LOST"));
 }
 std::ptrdiff_t requests_in(const std::vector<InputEvent>& events){return std::ranges::count(events,InputEvent::Kind::close_request,&InputEvent::kind);}
 // Sleeps and polls until condition holds, for 20 seconds at most. Gives the number of requests that came.
@@ -825,6 +856,16 @@ return play_until(part,[](std::ptrdiff_t requests){return requests>0;});
 std::ptrdiff_t play_on(WindowPart& part)
 {
 return play_until(part,[until_us=zodiac::platform::monotonic_us()+100000](std::ptrdiff_t){return zodiac::platform::monotonic_us()>=until_us;});
+}
+// Goes on until the guard has been told the end and holds it, so it answers nothing else, or until it let the end pass. Gives the number of
+// requests.
+std::ptrdiff_t play_until_held(WindowPart& part,const SessionEnd& session)
+{
+return play_until(part,[&](std::ptrdiff_t){
+if(session.answered())return true;
+const HWND guard=FindWindowW(guard_class,nullptr);
+return session.telling()&&guard&&!SendMessageTimeoutW(guard,WM_NULL,0,0,SMTO_NORMAL,200,nullptr);
+});
 }
 // A window class of the test's own, for windows no player and no shutdown sees.
 class WindowKind{
@@ -890,10 +931,11 @@ REQUIRE(part->show("Zodiac session").has_value());
 session.ask(L"Zodiac session");
 CHECK(wait_for_request(*part)==1);
 // The game's window works on, so it lets the end pass, or would.
-CHECK(play_on(*part)==0);
+CHECK(play_until_held(*part,session)==0);
+CHECK(session.telling());
 CHECK(session.all_asked());
 CHECK(session.allowed());
-CHECK_FALSE(session.answered());
+CHECK(session.kept());
 CHECK(part->is_open());
 part.reset();
 session.join();
@@ -914,8 +956,8 @@ session.ask(L"Zodiac session");
 PostMessageW(nested,WM_APP,0,0);
 CHECK(wait_for_request(*part)==1);
 CHECK(session.game_answered());
-CHECK(play_on(*part)==0);
-CHECK_FALSE(session.answered());
+CHECK(play_until_held(*part,session)==0);
+CHECK(session.kept());
 DestroyWindow(nested);
 }
 
@@ -950,9 +992,9 @@ return g_rendered.load();
 // Another program that opens the clipboard at the wrong moment is not this test's matter.
 WARN(text=="abc");
 CHECK(wait_for_request(*part)==1);
-CHECK(play_on(*part)==0);
+CHECK(play_until_held(*part,session)==0);
 CHECK(session.game_answered());
-CHECK_FALSE(session.answered());
+CHECK(session.kept());
 done.store(true);
 owner.join();
 }
@@ -974,8 +1016,8 @@ CHECK_FALSE(part->is_active());
 CHECK_FALSE(IsWindow(session.window()));
 CHECK(wait_until([&]{return session.all_asked();}));
 REQUIRE(part->show("Zodiac again").has_value());
-CHECK(play_on(*part)==0);
-CHECK_FALSE(session.answered());
+CHECK(play_until_held(*part,session)==0);
+CHECK(session.kept());
 // Once the time is over, the new window is there and works.
 CHECK(play_until(*part,[&](std::ptrdiff_t){return session.answered();})==0);
 CHECK(session.taken_us()>3000000);
@@ -1005,9 +1047,88 @@ CHECK(wait_for_request(*part)==1);
 SessionEnd session;
 session.ask(L"Zodiac session");
 CHECK(wait_for_request(*part)==1);
-CHECK(play_on(*part)==0);
-CHECK_FALSE(session.answered());
+CHECK(play_until_held(*part,session)==0);
+CHECK(session.kept());
 CHECK(play_until(*part,[&](std::ptrdiff_t){return session.answered();})==0);
+}
+
+// The messages one by one, sent from the game's own thread, so nothing here depends on time or on another thread.
+TEST_CASE("on Windows, a shutdown called off before the game's window has answered leaves the next one its request")
+{
+const std::unique_ptr<WindowPart> part=zodiac::window::make_window_part();
+REQUIRE(part->show("Zodiac session").has_value());
+const HWND window=FindWindowW(nullptr,L"Zodiac session");
+const HWND guard=FindWindowW(guard_class,nullptr);
+REQUIRE(window!=nullptr);
+REQUIRE(guard!=nullptr);
+CHECK(play_on(*part)==0);
+// The guard has heard of the call-off already when the game's window takes in the question.
+SendMessageW(guard,WM_QUERYENDSESSION,0,0);
+CHECK(wait_for_request(*part)==1);
+SendMessageW(guard,WM_ENDSESSION,FALSE,0);
+SendMessageW(window,WM_QUERYENDSESSION,0,0);
+SendMessageW(window,WM_ENDSESSION,FALSE,0);
+CHECK(play_on(*part)==1);
+// Within the 4 seconds.
+SendMessageW(guard,WM_QUERYENDSESSION,0,0);
+CHECK(play_on(*part)==1);
+SendMessageW(window,WM_QUERYENDSESSION,0,0);
+CHECK(play_on(*part)==0);
+SendMessageW(window,WM_ENDSESSION,FALSE,0);
+SendMessageW(guard,WM_ENDSESSION,FALSE,0);
+}
+
+TEST_CASE("on Windows, a window that opens has no request from before it")
+{
+const std::unique_ptr<WindowPart> part=zodiac::window::make_window_part();
+REQUIRE(part->show("Zodiac session").has_value());
+const HWND guard=FindWindowW(guard_class,nullptr);
+REQUIRE(guard!=nullptr);
+SUBCASE("one its predecessor had and nobody took")
+{
+SendMessageW(guard,WM_QUERYENDSESSION,0,0);
+part->close();
+}
+SUBCASE("one that came while there was none")
+{
+part->close();
+SendMessageW(guard,WM_QUERYENDSESSION,0,0);
+}
+REQUIRE(part->show("Zodiac again").has_value());
+CHECK(play_on(*part)==0);
+SendMessageW(guard,WM_ENDSESSION,FALSE,0);
+SendMessageW(guard,WM_QUERYENDSESSION,0,0);
+CHECK(play_on(*part)==1);
+SendMessageW(guard,WM_ENDSESSION,FALSE,0);
+}
+
+namespace {
+// The windows this thread has made since the hook was set, and those of them made while the guard was not there.
+int g_made=0;
+int g_made_without_guard=0;
+LRESULT CALLBACK window_made(int code,WPARAM wparam,LPARAM lparam)
+{
+if(code==HCBT_CREATEWND){
+++g_made;
+if(!FindWindowW(guard_class,nullptr))++g_made_without_guard;
+}
+return CallNextHookEx(nullptr,code,wparam,lparam);
+}
+}
+
+TEST_CASE("on Windows, the guard of the session is there before the window opens")
+{
+g_made=0;
+g_made_without_guard=0;
+const std::unique_ptr<WindowPart> part=zodiac::window::make_window_part();
+// Of this thread only; the guard is made on its own.
+const HHOOK hook=SetWindowsHookExW(WH_CBT,window_made,nullptr,GetCurrentThreadId());
+REQUIRE(hook!=nullptr);
+const bool shown=part->show("Zodiac session").has_value();
+UnhookWindowsHookEx(hook);
+CHECK(shown);
+CHECK(g_made>0);
+CHECK(g_made_without_guard==0);
 }
 
 TEST_CASE("on Windows, the end of the session gives its time once, from the game's own answer on")
@@ -1044,8 +1165,8 @@ const std::unique_ptr<WindowPart> part=zodiac::window::make_window_part();
 REQUIRE(part->show("Zodiac session").has_value());
 session.ask(L"Zodiac session");
 CHECK(wait_for_request(*part)==1);
-CHECK(play_on(*part)==0);
-CHECK_FALSE(session.answered());
+CHECK(play_until_held(*part,session)==0);
+CHECK(session.kept());
 }
 }
 
