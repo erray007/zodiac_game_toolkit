@@ -52,6 +52,8 @@ std::int64_t clock_us=start_us;
 std::int64_t tick_us=0;
 int clock_looks=0;
 std::vector<std::int64_t> sleeps;
+// The sleeps that began when their deadline had come.
+int late_sleeps=0;
 std::vector<bool> turns;
 std::vector<std::int64_t> turn_starts;
 std::vector<std::int64_t> early_us;
@@ -68,6 +70,7 @@ turn_starts.push_back(now_us);
 void end_turn(bool ran) noexcept override{turns.push_back(ran);}
 void sleep_until(std::int64_t deadline_us) noexcept override
 {
+if(clock_us>=deadline_us)++late_sleeps;
 sleeps.push_back(deadline_us);
 std::int64_t early=0;
 if(!early_us.empty()){
@@ -2165,9 +2168,10 @@ other.join();
 
 namespace {
 // Garbage: objects that hold each other, which only a search finds. A script calls measure() to note how many objects the engine's garbage
-// collection knows; most is the largest number.
+// collection knows, and the bytes in large blocks; most and most_bytes are the largest numbers.
 struct GarbageFixture:LoopFixture{
 asUINT most=0;
+std::int64_t most_bytes=0;
 GarbageFixture()
 {
 REQUIRE(script.engine->RegisterGlobalFunction("void measure()",asMETHOD(GarbageFixture,measure),asCALL_THISCALL_ASGLOBAL,this)>=0);
@@ -2178,7 +2182,11 @@ asUINT count=0;
 script.engine->GetGCStatistics(&count);
 return count;
 }
-void measure(){most=std::max(most,known());}
+void measure()
+{
+most=std::max(most,known());
+most_bytes=std::max<std::int64_t>(most_bytes,asAddLargeMemory(0));
+}
 };
 constexpr const char* garbage_classes=
 "class player{player@ enemy;}\n"
@@ -2220,6 +2228,90 @@ CHECK(loop.run((std::string(garbage_classes)+"void main(){"+one.main+"}").c_str(
 CHECK(loop.most>0);
 CHECK(loop.most<6000);
 }
+}
+
+TEST_CASE("a queue does not grow, whatever the search has got to when its first object goes")
+{
+// New jobs join at the end and old ones leave at the front, so every job that has left is held by the one before it, which is garbage as
+// well: chains that reach into what is alive. In the second the jobs know both neighbours; in the third any place of an array may hold the
+// last one, and the script never touches the front itself.
+struct Queue{
+std::string what;
+std::string classes;
+std::string step;
+};
+const Queue queues[]={
+{"one way","class job{job@ next;}\njob@ g_first=job();job@ g_last=g_first;\nvoid add(){@g_last.next=job();@g_last=g_last.next;}\n","@g_first=g_first.next;"},
+{"both ways","class job{job@ before;job@ next;}\njob@ g_first=job();job@ g_last=g_first;\nvoid add(){job j;@j.before=g_last;@g_last.next=j;@g_last=j;}\n","@g_first=g_first.next;@g_first.before=null;"},
+{"the last ones in an array","class job{job@ next;}\narray<job@> g_window(ALIVE);job@ g_last;int g_at=0;\nvoid add(){job j;if(g_last !is null)@g_last.next=j;@g_last=j;@g_window[g_at]=j;g_at=(g_at+1)%ALIVE;}\n",""}};
+for(const Queue& queue:queues){
+for(const int alive:{500,2000,5000}){
+for(const std::string turn:{"wait(1);","yield();",""}){
+for(const int moved:{7,alive/10}){
+CAPTURE(queue.what);
+CAPTURE(alive);
+CAPTURE(turn);
+CAPTURE(moved);
+std::string classes=queue.classes;
+for(std::size_t at;(at=classes.find("ALIVE"))!=std::string::npos;)classes.replace(at,5,std::to_string(alive));
+// Many times as many leave as are alive.
+const int made=10*alive+20000;
+GarbageFixture loop;
+CHECK(loop.run((classes+"void main(){for(int i=1;i<"+std::to_string(alive)+";++i)add();for(int made=0;made<"+std::to_string(made)+";made+="+std::to_string(moved)+
+"){for(int i=0;i<"+std::to_string(moved)+";++i){add();"+queue.step+"}measure();"+turn+"}}\n").c_str())==MainEnd::finished);
+// The engine itself takes part once this many have been added to those that are alive, and is through before there are twice as many.
+const int added=2*std::max(1024,alive/2);
+CHECK(loop.most>=static_cast<asUINT>(alive));
+CHECK(loop.most<static_cast<asUINT>(2*(alive+added)));
+}
+}
+}
+}
+}
+
+TEST_CASE("a few objects that hold much and themselves do not pile up either")
+{
+struct Case{
+std::string what;
+std::string holds;
+std::string fill;
+};
+// Each holds a quarter of a megabyte or more, so 100 of them are nothing by their number. A search has 3000 others to look at as well.
+const Case cases[]={
+{"an array","array<uint8> data;","data.resize(262144);"},
+{"a string","string data;","data=g_text+\"a\";"},
+{"a dictionary","dictionary data;","for(int i=0;i<2100;++i)data.set(\"\"+i,i);"}};
+for(const Case& one:cases){
+for(const char* turn:{"wait(1);","yield();",""}){
+CAPTURE(one.what);
+CAPTURE(turn);
+const std::int64_t before=asAddLargeMemory(0);
+GarbageFixture loop;
+CHECK(loop.run(("string g_text;\nclass small{small@ other;}\narray<small@> g_alive;\nclass big{big@ me;"+one.holds+"big(){@me=this;"+one.fill+"}}\n"
+"void main(){for(int i=0;i<3000;++i)g_alive.insert_last(small());g_text=\"a\";while(g_text.length()<262144)g_text+=g_text;for(int i=0;i<600;++i){{big b;}measure();"+turn+"}}\n").c_str())==MainEnd::finished);
+// At 32 megabytes the engine itself takes part, and is through before there are twice as many. The rings come to 150 or more.
+CHECK(loop.most_bytes-before>=16*1048576);
+CHECK(loop.most_bytes-before<2*32*1048576);
+}
+}
+}
+
+TEST_CASE("what the arrays, strings and dictionaries say of their large blocks comes to nothing when they are gone")
+{
+const std::int64_t before=asAddLargeMemory(0);
+{
+LoopFixture loop;
+CHECK(loop.run("string g_held;\n"
+"void main(){\n"
+"array<int> a;for(int i=0;i<5000;++i)a.insert_last(i);array<int> b=a;b.reserve(20000);b.resize(3);a.sort();a.reverse();b=a;a.remove_range(0,4999);b=a;a.clear();\n"
+"array<string> many(3000,\"text\");array<string> copied=many;many.remove_range(10,2000);many.resize(9000);many.clear();\n"
+"string s=\"x\";while(s.length()<100000)s+=s;string t=s;t+=\"end\";t=t.replace(\"xx\",\"yyy\");s=t.left(5000);t=\"\";g_held=s+s;\n"
+"dictionary d;for(int i=0;i<3000;++i)d.set(\"\"+i,i);dictionary e=d;d.clear();for(int i=0;i<2000;++i)e.remove(\"\"+i);e.set(\"text\",g_held);d=e;\n"
+"}\n")==MainEnd::finished);
+CHECK(asAddLargeMemory(0)-before>=10000);
+CHECK(loop.lines.empty());
+}
+CHECK(asAddLargeMemory(0)==before);
 }
 
 TEST_CASE("garbage does not pile up when every sleep ends early")
@@ -2285,6 +2377,8 @@ CHECK(began-loop.host.turn_starts[turn-1]<=2000+4*loop.host.tick_us);
 }
 }
 CHECK(between>10);
+// The work ended before the deadline each time, not at it.
+CHECK(loop.host.late_sleeps==0);
 // In the end nothing is left to do, and each wait is one sleep again.
 CHECK(std::ranges::count(std::vector<bool>(loop.host.turns.end()-100,loop.host.turns.end()),false)==0);
 }
@@ -2298,8 +2392,13 @@ CHECK(loop.run((std::string(garbage_classes)+
 "void main(){for(int i=0;i<2000;++i){player a;player b;@a.enemy=b;@b.enemy=a;g_all.insert_last(a);}\n"
 "for(int i=0;i<100;++i){advance(1);yield();}g_all.clear();for(int i=0;i<8000;++i){advance(1);yield();}}\n").c_str())==MainEnd::finished);
 CHECK(loop.known()<100);
-// 1 millisecond is the script's.
-for(std::size_t turn=2;turn<loop.host.turns.size();++turn)CHECK(loop.host.turn_starts[turn]-loop.host.turn_starts[turn-1]<=2000+4*loop.host.tick_us);
+// 1 millisecond is the script's, and a quarter of what has passed since the last work comes on top: a fifth of all. The looks at the clock
+// around the work take their time as well here.
+const std::int64_t looks_us=4*loop.host.tick_us;
+std::int64_t longest_us=0;
+for(std::size_t turn=2;turn<loop.host.turns.size();++turn)longest_us=std::max(longest_us,loop.host.turn_starts[turn]-loop.host.turn_starts[turn-1]);
+CHECK(longest_us>1000+looks_us);
+CHECK(longest_us<=1000+(1000+looks_us)/4+looks_us);
 CHECK(loop.host.sleeps.empty());
 }
 
@@ -2364,6 +2463,8 @@ GarbageFixture loop;
 Watched::add_to(loop.script.engine);
 CHECK(loop.run((std::string(garbage_classes)+
 "array<watched@> g_map;\n"
+// Nor does a large array that stays begin one search after the other.
+"array<uint8> g_picture(40000000);\n"
 "void main(){for(int i=0;i<20000;++i)g_map.insert_last(watched());for(int i=0;i<300;++i)wait(5);forget_looks();\n"
 // 10 seconds, in which a few objects come and go.
 "for(int i=0;i<2000;++i){pairs(1);measure();wait(5);}}\n").c_str())==MainEnd::finished);
@@ -2371,6 +2472,99 @@ CHECK(loop.run((std::string(garbage_classes)+
 CHECK(Watched::looks>0);
 CHECK(Watched::looks<=12*2*20000);
 CHECK(loop.most<20000+6000);
+}
+
+TEST_CASE("the longer a search takes, the longer the collection rests before the next one")
+{
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+// Each piece of work takes a tenth of a millisecond, so a search among these takes much longer than the two hundredth part of a second.
+loop.host.tick_us=100;
+const int objects=20000;
+CHECK(loop.run((std::string(garbage_classes)+
+"array<watched@> g_map;int64 g_began=0;\n"
+"void main(){for(int i=0;i<"+std::to_string(objects)+";++i)g_map.insert_last(watched());for(int i=0;i<4000;++i)wait(5);forget_looks();\n"
+"for(int i=0;i<12000;++i){pairs(1);wait(5);}}\n").c_str())==MainEnd::finished);
+// A piece is 64 steps, and a search takes one step at least for each of its two looks at an object; 200 times as long passes before the next.
+const std::int64_t search_us=std::int64_t{2}*objects/64*loop.host.tick_us;
+REQUIRE(search_us*200>2*1000000);
+const std::int64_t passed_us=std::int64_t{12000}*5000;
+const std::int64_t searches=1+passed_us/(search_us*200);
+CHECK(Watched::looks>0);
+CHECK(Watched::looks<=searches*2*objects);
+}
+
+TEST_CASE("a search somebody asks for finds what was dropped before, whatever the engine's own steps have got to")
+{
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+Watched::add_to(engine);
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test",
+"array<watched@> g_all;ring@ g_ring;int g_gone=0;\n"
+"class ring{ring@ self;ring(){@self=this;}~ring(){++g_gone;}}\n"
+"void fill(){for(int i=0;i<500;++i)g_all.insert_last(watched());}\n"
+"void make(){@g_ring=ring();}\n"
+"void drop(){@g_ring=null;}\n")>=0);
+REQUIRE(module->Build()>=0);
+const int* const gone=static_cast<const int*>(module->GetAddressOfGlobalVar(module->GetGlobalVarIndexByName("g_gone")));
+const auto call=[&](const char* declaration){
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl(declaration))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+};
+const auto search=[&]{
+while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+};
+call("void fill()");
+// A search takes about ten steps for each object, so these numbers of steps end anywhere in it.
+int late=0;
+for(int steps=0;steps<8000;steps+=50){
+call("void make()");
+// Looked at a few times, the ring counts as one of the old objects.
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+search();
+engine->GarbageCollect(asGC_ONE_STEP,static_cast<asUINT>(steps+1));
+const int before=*gone;
+call("void drop()");
+search();
+if(*gone!=before+1)++late;
+search();
+}
+CHECK(late==0);
+CHECK(*gone==160);
+}
+
+TEST_CASE("the end of a call does only so much for the collection, however many objects the call made")
+{
+zodiac_test::ScriptFixture fixture;
+Watched::add_to(fixture.engine);
+static int noted=0;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void note_looks()",asFUNCTION(+[]{noted=Watched::looks;}),asCALL_CDECL)>=0);
+asIScriptModule* const module=fixture.engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test",
+"array<watched@> g_all;\n"
+"void fill(){for(int i=0;i<20000;++i)g_all.insert_last(watched());}\n"
+"void make(){array<watched@> made;for(int i=0;i<3000;++i)made.insert_last(watched());note_looks();}\n")>=0);
+REQUIRE(module->Build()>=0);
+const auto call=[&](const char* declaration){
+asIScriptContext* const context=fixture.engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl(declaration))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+const int looks=Watched::looks;
+fixture.engine->ReturnContext(context);
+return looks;
+};
+call("void fill()");
+// Somewhere in these calls a search gets to the looks at the objects, one for each step.
+int most=0;
+for(int i=0;i<60;++i){
+const int looks=call("void make()");
+most=std::max(most,looks-noted);
+}
+CHECK(most>0);
+CHECK(most<=256);
 }
 
 TEST_CASE("a long wait that events interrupt begins no search, since no script has run")

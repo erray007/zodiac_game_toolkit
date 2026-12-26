@@ -4,16 +4,20 @@ Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.c
 The garbage collection could not keep up with a script that goes on making objects of a type that can be part of a ring, so the memory of a
 game grew for as long as it ran. The engine takes one step of its search for each new object and one for each at the end of an execution, but
 a search needs five to nine steps for each object it looks at. Meanwhile more objects are made than the search began with, the next one takes
-longer still, and so on. Objects in a long chain without a ring piled up too: only the first of them is seen to be free in each pass.
+longer still, and so on. Objects in a long chain without a ring piled up too: only the first of them is seen to be free in each pass. And in
+a queue, whose dead objects are a chain that reaches into the living ones, a search found next to nothing: while it looked, the engine freed
+the first object of the chain, which touched the next one, and what is touched during a search counts as alive with all behind it.
 
 - GarbageCollect has flags for an application that collects in small pieces and watches the clock between them: asGC_NEW_OBJECTS,
   asGC_OLD_OBJECTS and asGC_START_SEARCH (angelscript.h). core/loop/scheduler.cpp is that application.
-- A search begins by the number of objects added since the last one, half as many again as were left and at least 1024, so many that live
-  long are not looked at over and over.
-- Where the application does not get to it, as in a script that never waits, AddScriptObjectToGC takes 32 steps for each new object once twice
-  as many have been added.
-- A search destroys what it found before the next one begins, including objects that only the collection still holds, so a chain goes in one
-  search.
+- There is one search, which every step belongs to, whoever takes it (SearchStep): it looks at the old objects, then it destroys what it found,
+  including objects that only the collection still holds, so a chain goes in one search. Nothing destroys old objects while it looks, and it
+  does not look again before all is destroyed. The full cycle is as before.
+- A search begins when the old objects have become half as many again as the last one left, and at least 1024 more. So for each new object the
+  searches look at a few at the most, however many live long. In the same way it begins when the memory in large blocks has grown by half and
+  at least 16 MB, which the application's types tell with asAddLargeMemory: a few objects may hold much.
+- Where the application does not get to it, as in a script that never waits, AddScriptObjectToGC takes 32 steps for each new object, and one for
+  each 256 bytes added in large blocks, once twice as many objects or bytes have been added.
 - An object goes before those that only it holds. Before, the order was that of their addresses.
 - The end of an execution takes at most 256 steps, not one for each object the script made.
 
@@ -38,6 +42,17 @@ diff --git a/angelscript/include/angelscript.h b/angelscript/include/angelscript
  };
 
  // Token classes
+@@ -587,6 +596,10 @@ extern "C"
+ 	// Memory management
+ 	AS_API int   asSetGlobalMemoryFunctions(asALLOCFUNC_t allocFunc, asFREEFUNC_t freeFunc);
+ 	AS_API int   asResetGlobalMemoryFunctions();
++// Zodiac (altered source): tells the garbage collection how much memory the application's types hold in blocks of some size, bytes more, or
++// less when negative, and returns what it is then. The collection searches when that has grown much, as well as when many objects were
++// added. From any thread.
++	AS_API asINT64 asAddLargeMemory(asINT64 bytes);
+ 	AS_API void *asAllocMem(size_t size);
+ 	AS_API void  asFreeMem(void *mem);
+
 diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
 --- a/angelscript/source/as_context.cpp
 +++ b/angelscript/source/as_context.cpp
@@ -57,7 +72,7 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 --- a/angelscript/source/as_gc.h
 +++ b/angelscript/source/as_gc.h
-@@ -96,10 +96,39 @@ protected:
+@@ -96,10 +96,47 @@ protected:
  		verifyUnmarked_init,
  		verifyUnmarked_loop,
  		breakCircles_init,
@@ -78,11 +93,17 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 +	};
 +	int            LookAtNewObjects(asUINT work);
 +	int            SearchOldObjects(asUINT work, bool start, bool stopBehindDestroyed);
++	void           SearchStep();
 +	bool           AreOldObjectsMany(asUINT times) const;
++	void           BeginSearch();
 +	void           EndSearch();
 +	egcSearchState searchState;
-+// The old objects that were left when the last search ended.
++// Whether somebody wants the search done, and whether another one has to follow, as this one began long ago.
++	bool           searchWanted;
++	bool           searchAgain;
++// The old objects, and the bytes in large blocks, that were left when the last search ended.
 +	asUINT         oldObjectsLeft;
++	asINT64        largeLeft;
 +// Objects still to look at in this pass, and the passes that found garbage.
 +	asUINT         newPassLeft;
 +	asUINT         newPasses;
@@ -90,11 +111,13 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 +	asUINT         oldPasses;
 +// The references looked at, which are the work of a step besides the step itself.
 +	asUINT         numEnumerated;
-+// The detections that came to their end. Then this, the old objects and those of them that were destroyed, when the search began.
-+	asUINT         numDetections;
-+	asUINT         detectionsAtStart;
++// The old objects, those of them that were destroyed, and the bytes in large blocks, when the search began, and the bytes it freed.
 +	asUINT         oldObjectsAtStart;
 +	asUINT         destroyedAtStart;
++	asINT64        largeAtStart;
++	asINT64        largeFreed;
++// The bytes in large blocks when the last object was added.
++	asINT64        largeSeen;
 +
  	int            DestroyNewGarbage();
  	int            DestroyOldGarbage();
@@ -102,50 +125,87 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 --- a/angelscript/source/as_gc.cpp
 +++ b/angelscript/source/as_gc.cpp
-@@ -57,6 +57,18 @@ asCGarbageCollector::asCGarbageCollector()
+@@ -37,6 +37,7 @@
+
+
+ #include <stdlib.h>
++#include <atomic> // Zodiac (altered source)
+
+ #include "as_gc.h"
+ #include "as_scriptengine.h"
+@@ -45,6 +46,19 @@
+
+ BEGIN_AS_NAMESPACE
+
++// Zodiac (altered source): the bytes the application holds in large blocks (asAddLargeMemory).
++static std::atomic<asINT64> largeMemory(0);
++
++asINT64 asAddLargeMemory(asINT64 bytes)
++{
++	return largeMemory.fetch_add(bytes, std::memory_order_relaxed) + bytes;
++}
++
++static asINT64 LargeMemory()
++{
++	return largeMemory.load(std::memory_order_relaxed);
++}
++
+ asCGarbageCollector::asCGarbageCollector()
+ {
+ 	engine          = 0;
+@@ -57,6 +71,22 @@ asCGarbageCollector::asCGarbageCollector()
  	numAdded        = 0;
  	isProcessing    = false;
 
-+	searchState    = search_idle;
-+	oldObjectsLeft = 0;
-+	newPassLeft    = 0;
-+	newPasses      = 0;
-+	oldPassLeft    = 0;
-+	oldPasses      = 0;
-+	numEnumerated  = 0;
-+	numDetections     = 0;
-+	detectionsAtStart = 0;
++	searchState       = search_idle;
++	oldObjectsLeft    = 0;
++	newPassLeft       = 0;
++	newPasses         = 0;
++	oldPassLeft       = 0;
++	oldPasses         = 0;
++	numEnumerated     = 0;
++	searchWanted      = false;
++	searchAgain       = false;
 +	oldObjectsAtStart = 0;
 +	destroyedAtStart  = 0;
++	largeAtStart      = 0;
++	largeFreed        = 0;
++	largeLeft         = 0;
++	largeSeen         = 0;
 +
  	seqAtSweepStart[0] = 0;
  	seqAtSweepStart[1] = 0;
  	seqAtSweepStart[2] = 0;
-@@ -100,9 +112,6 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
+@@ -100,15 +130,22 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
  			{
  				isProcessing = true;
 
 -				// TODO: The number of iterations should be dynamic, and increase
 -				//       if the number of objects in the garbage collector grows high
 -
- 				// Run one step of DetectGarbage
+-				// Run one step of DetectGarbage
++// Zodiac (altered source): one step for each new object, as before, falls behind for good, as a search takes several steps for each object
++// it looks at and as many are made meanwhile. The application searches when it has time (asGC_OLD_OBJECTS). When that is not enough, or the
++// script never lets it, the search goes on here, at a speed that ends it before the number of old objects has doubled: about 10 steps for
++// each of them, and one for each reference between them. Large blocks add a step for each 256 bytes, about the time it takes to fill them.
  				if( gcOldObjects.GetLength() )
  				{
-@@ -110,6 +119,13 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
- 					DestroyOldGarbage();
- 				}
-
-+// Zodiac (altered source): one step for each new object falls behind for good, as a search takes several steps for each object it looks at
-+// and as many are made meanwhile. The application searches when it has time (asGC_OLD_OBJECTS). When that is not enough, or the script never
-+// lets it, the search goes on here, at a speed that ends it before the number of old objects has doubled: about 10 steps for each of them,
-+// and one for each reference between them.
+-					IdentifyGarbageWithCyclicRefs();
+-					DestroyOldGarbage();
++					SearchStep();
++				}
++				const asINT64 large = LargeMemory();
 +				if( AreOldObjectsMany(2) )
-+					SearchOldObjects(32, false, false);
-+
++				{
++					asINT64 work = 32;
++					if( large > largeSeen ) work += (large - largeSeen)/256;
++					SearchOldObjects(work < 1000000 ? (asUINT)work : 1000000, false, false);
+ 				}
++				largeSeen = large;
+
  				// Run a few steps of DestroyGarbage
  				int iter = (int)gcNewObjects.GetLength();
- 				if( iter > 10 ) iter = 10;
-@@ -180,6 +196,19 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+@@ -180,6 +217,19 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
 
  		isProcessing = true;
 
@@ -165,7 +225,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  		bool doDetect  = (flags & asGC_DETECT_GARBAGE)  || !(flags & asGC_DESTROY_GARBAGE);
  		bool doDestroy = (flags & asGC_DESTROY_GARBAGE) || !(flags & asGC_DETECT_GARBAGE);
 
-@@ -223,6 +252,14 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+@@ -223,6 +273,17 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
  					break;
  			}
 
@@ -173,38 +233,77 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +			if( doDetect )
 +			{
 +				searchState     = search_idle;
++				searchWanted    = false;
++				searchAgain     = false;
 +				destroyOldState = destroyGarbage_init;
 +				oldObjectsLeft  = (asUINT)gcOldObjects.GetLength();
++				largeLeft       = LargeMemory();
 +			}
 +
  			isProcessing = false;
  			LEAVECRITICALSECTION(gcCollecting);
  			return 0;
-@@ -252,6 +289,120 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+@@ -231,6 +292,14 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+ 		{
+ 			while( iterations-- > 0 )
+ 			{
++// Zodiac (altered source): what the engine does on its own is part of the one search, see SearchStep.
++				if( doDetect && doDestroy )
++				{
++					DestroyNewGarbage();
++					SearchStep();
++					continue;
++				}
++
+ 				// Destroy the garbage that we know of
+ 				if( doDestroy )
+ 				{
+@@ -252,6 +321,169 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
  	return 1;
  }
 
 +// Zodiac (altered source): the work in small pieces.
 +
-+// Whether the old objects have become more than half as many again, times over, since the last search ended. So the searches cost about
-+// the same for each new object, however many live long.
++// Whether the old objects, or the bytes in large blocks, have become more than half as many again, times over, since the last search
++// ended. So the searches cost about the same for each new object, however many live long.
 +bool asCGarbageCollector::AreOldObjectsMany(asUINT times) const
 +{
 +	asUINT step = oldObjectsLeft/2;
 +	if( step < 1024 ) step = 1024;
 +	const asUINT length = (asUINT)gcOldObjects.GetLength();
-+	return length >= oldObjectsLeft && (length - oldObjectsLeft)/times >= step;
++	if( length >= oldObjectsLeft && (length - oldObjectsLeft)/times >= step )
++		return true;
++
++	asINT64 largeStep = largeLeft/2;
++	if( largeStep < 16*1024*1024 ) largeStep = 16*1024*1024;
++	return (LargeMemory() - largeLeft)/times >= largeStep;
 +}
 +
-+// Those that became old during the search were not part of it, so they count as added since.
++void asCGarbageCollector::BeginSearch()
++{
++	searchState       = search_detect;
++	detectState       = clearCounters_init;
++	oldObjectsAtStart = (asUINT)gcOldObjects.GetLength();
++	destroyedAtStart  = numDestroyed - numNewDestroyed;
++	largeAtStart      = LargeMemory();
++	largeFreed        = 0;
++}
++
++// Those that became old during the search were not part of it, so they count as added since. The same goes for the bytes; those the script
++// had only for a while when the search began count as left, or they would begin one search after the other.
 +void asCGarbageCollector::EndSearch()
 +{
 +	const asUINT destroyed = numDestroyed - numNewDestroyed - destroyedAtStart;
 +	const asUINT length    = (asUINT)gcOldObjects.GetLength();
 +	oldObjectsLeft  = oldObjectsAtStart > destroyed ? oldObjectsAtStart - destroyed : 0;
 +	if( oldObjectsLeft > length ) oldObjectsLeft = length;
++	largeLeft       = largeAtStart > largeFreed ? largeAtStart - largeFreed : 0;
 +	searchState     = search_idle;
 +	destroyOldState = destroyGarbage_init;
++	if( searchAgain )
++		searchAgain = false;
++	else
++		searchWanted = false;
 +}
 +
 +// One pass over the new objects, and up to 3 more while one finds garbage, as an object may have been the last to hold another. Objects a
@@ -239,58 +338,86 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	return 1;
 +}
 +
-+// A search is one detection followed by passes over the old objects that destroy what it found: one, and up to 3 more while there is more
-+// to destroy, as an object may hold another one by value. What is left then is found by the next search.
-+int asCGarbageCollector::SearchOldObjects(asUINT work, bool start, bool stopBehindDestroyed)
++// One step of the search among the old objects. A search is one detection followed by passes that destroy what it found: one, and up to 3
++// more while there is more to destroy, as an object may hold another one by value. What is left then is found by the next search.
++//
++// Nothing else looks at the old objects or destroys them, and the two never run side by side. When the first object of a dead chain went
++// during a detection that had not got to it yet, the next one looked as if somebody outside still used it, and with it the whole chain; a
++// queue grew for ever. When a detection began before all it found was destroyed, its own references kept that alive. What a script does
++// meanwhile does no such harm: it cannot reach an object that was dead when the search began.
++void asCGarbageCollector::SearchStep()
 +{
 +	asASSERT(isProcessing);
 +
 +	if( searchState == search_idle )
 +	{
++		if( gcOldObjects.GetLength() == 0 )
++		{
++			searchWanted = searchAgain = false;
++			return;
++		}
++		BeginSearch();
++	}
++
++	const asINT64 large = LargeMemory();
++	bool ended = false;
++	if( searchState == search_detect )
++	{
++		if( IdentifyGarbageWithCyclicRefs() == 0 )
++		{
++			searchState     = search_destroy;
++			oldPassLeft     = (asUINT)gcOldObjects.GetLength();
++			oldPasses       = 0;
++			destroyOldState = destroyGarbage_init;
++		}
++	}
++	else
++	{
++		if( oldPassLeft > 0 )
++		{
++			oldPassLeft--;
++			DestroyOldGarbage();
++		}
++		if( oldPassLeft == 0 )
++		{
++			oldPassLeft = (asUINT)gcOldObjects.GetLength();
++			if( destroyOldState != destroyGarbage_haveMore || ++oldPasses == 4 || oldPassLeft == 0 )
++				ended = true;
++			else
++				destroyOldState = destroyGarbage_init;
++		}
++	}
++	const asINT64 now = LargeMemory();
++	if( now < large )
++		largeFreed += large - now;
++	if( ended )
++		EndSearch();
++}
++
++// The steps of a search that is wanted: because start says so, or because much has been added. The engine takes steps on its own as well,
++// which may take long to get anywhere; a detection of those is begun anew, as it does not know what died since.
++int asCGarbageCollector::SearchOldObjects(asUINT work, bool start, bool stopBehindDestroyed)
++{
++	asASSERT(isProcessing);
++
++	if( !searchWanted )
++	{
 +		if( gcOldObjects.GetLength() == 0 || !(start || AreOldObjectsMany(1)) )
 +			return 2;
-+		searchState       = search_detect;
-+		detectionsAtStart = numDetections;
-+		oldObjectsAtStart = (asUINT)gcOldObjects.GetLength();
-+		destroyedAtStart  = numDestroyed - numNewDestroyed;
++		searchWanted = true;
++		if( searchState == search_detect && detectState < breakCircles_init )
++			BeginSearch();
++		else
++			searchAgain = searchState != search_idle;
 +	}
 +
 +	const asUINT enumerated = numEnumerated;
 +	const asUINT destroyed  = numDestroyed + numDetected;
 +	for( asUINT steps = 1; ; steps++ )
 +	{
-+		if( searchState == search_detect )
-+		{
-+			IdentifyGarbageWithCyclicRefs();
-+
-+			// It may also have come to its end in one of the steps asCContext::Execute takes
-+			if( numDetections != detectionsAtStart )
-+			{
-+				searchState     = search_destroy;
-+				oldPassLeft     = (asUINT)gcOldObjects.GetLength();
-+				oldPasses       = 0;
-+				destroyOldState = destroyGarbage_init;
-+			}
-+		}
-+		else
-+		{
-+			if( oldPassLeft > 0 )
-+			{
-+				oldPassLeft--;
-+				DestroyOldGarbage();
-+			}
-+			if( oldPassLeft == 0 )
-+			{
-+				oldPassLeft = (asUINT)gcOldObjects.GetLength();
-+				if( destroyOldState != destroyGarbage_haveMore || ++oldPasses == 4 || oldPassLeft == 0 )
-+				{
-+					EndSearch();
-+					return 2;
-+				}
-+				destroyOldState = destroyGarbage_init;
-+			}
-+		}
-+
++		SearchStep();
++		if( !searchWanted )
++			return 2;
 +		if( steps + (numEnumerated - enumerated) >= work )
 +			return 1;
 +		if( stopBehindDestroyed && numDestroyed + numDetected != destroyed )
@@ -301,7 +428,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  // TODO: Additional statistics to gather
  //
  //       - How many objects are added on average between each destroyed object
-@@ -684,7 +835,9 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -684,7 +916,9 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  				if( gcObj.type->beh.gcGetRefCount )
  					refCount = engine->CallObjectMethodRetInt(gcObj.obj, gcObj.type->beh.gcGetRefCount);
 
@@ -312,7 +439,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  				{
  					asSIntTypePair it = {refCount-1, gcObj.type};
 
-@@ -859,7 +1012,8 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -859,7 +1093,8 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  		case breakCircles_init:
  		{
  			gcMap.MoveFirst(&gcMapCursor);
@@ -322,7 +449,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  			// If the application has requested a callback for detected circular references,
  			// then make that callback now for all the objects in the list. This step is not
-@@ -882,18 +1036,53 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -882,18 +1117,53 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  		}
  		break;
 
@@ -380,7 +507,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  				if( type->flags & asOBJ_SCRIPT_OBJECT )
  				{
  					// For script objects we must call the class destructor before
-@@ -904,28 +1093,22 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -904,28 +1174,21 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  				}
  				engine->CallObjectMethod(gcObj, engine, type->beh.gcReleaseAllReferences);
 
@@ -413,13 +540,12 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +				// Restart the GC
 +// Zodiac (altered source): what was destroyed stays among the old objects until DestroyOldGarbage frees it, so that comes before the next
 +// search.
-+				numDetections++;
 +				detectState = clearCounters_init;
 +				return 0;
  			}
  		}
  		} // switch
-@@ -971,6 +1154,16 @@ void asCGarbageCollector::GCEnumCallback(void *reference)
+@@ -971,6 +1234,16 @@ void asCGarbageCollector::GCEnumCallback(void *reference)
  	// This function will only be called within the critical section gcCollecting
  	asASSERT(isProcessing);
 

@@ -643,7 +643,10 @@ block=head;
 }
 }
 }
-if(!block)block=heap::new_block(bytes);
+if(!block){
+block=heap::new_block(bytes);
+heap::resized(0,bytes);
+}
 auto* header=::new(block) HeapHeader{nullptr};
 return reinterpret_cast<char*>(header+1);
 }
@@ -666,6 +669,7 @@ cache.heads[k]=::new(block) FreeBlock{cache.heads[k]};
 return;
 }
 }
+heap::resized(bytes,0);
 heap::delete_block(block);
 }
 

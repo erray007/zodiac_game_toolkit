@@ -594,18 +594,24 @@ else if(size==2*min_index_size)kind=DictionaryBlock::index;
 else return false;
 return true;
 }
+// Slot's size (asserted where Slot is complete, in the constructor).
+constexpr std::size_t index_slot_size=16;
 void release_index(void* index,std::uint32_t size) noexcept
 {
 if(!index)return;
 DictionaryBlock kind{};
-if(cached_index(size,kind))give_dictionary_block(kind,index);
-else heap::release(index);
+if(cached_index(size,kind)){
+give_dictionary_block(kind,index);
+return;
+}
+heap::resized(std::size_t{size}*index_slot_size,0);
+heap::release(index);
 }
 }
 
 Dictionary::Dictionary(DictionaryCache& cache) noexcept:cache_(&cache),free_(no_entry),first_(no_entry),last_(no_entry)
 {
-static_assert(sizeof(Entry)==64&&sizeof(Slot)==16&&alignof(Entry)==entry_alignment);
+static_assert(sizeof(Entry)==64&&sizeof(Slot)==index_slot_size&&alignof(Entry)==entry_alignment);
 }
 
 Dictionary::~Dictionary()
@@ -616,8 +622,12 @@ for(int segment=0;segment<segment_count&&segments_[segment];++segment){
 Entry* block=segments_[segment];
 const std::uint32_t size=first_segment_size<<segment;
 for(std::uint32_t at=0;at<size;++at)block[at].~Entry();
-if(segment==0)give_dictionary_block(DictionaryBlock::segment,block);
-else heap::release_aligned(block,alignof(Entry));
+if(segment==0){
+give_dictionary_block(DictionaryBlock::segment,block);
+continue;
+}
+heap::resized(sizeof(Entry)*size,0);
+heap::release_aligned(block,alignof(Entry));
 }
 }
 
@@ -667,8 +677,11 @@ const unsigned segment=static_cast<unsigned>(std::bit_width((capacity_/first_seg
 if(segment>=static_cast<unsigned>(segment_count))throw std::bad_alloc();
 const std::uint32_t size=first_segment_size<<segment;
 auto* block=static_cast<Entry*>(segment==0?take_dictionary_block(DictionaryBlock::segment):nullptr);
-if(!block)block=static_cast<Entry*>(heap::allocate_aligned(sizeof(Entry)*size,alignof(Entry)));
+if(!block){
+block=static_cast<Entry*>(heap::allocate_aligned(sizeof(Entry)*size,alignof(Entry)));
 if(!block)throw std::bad_alloc();
+heap::resized(0,sizeof(Entry)*size);
+}
 for(std::uint32_t at=0;at<size;++at)new(block+at) Entry{String(),DictionaryValue(),free_mark,no_entry};
 segments_[segment]=block;
 capacity_+=size;
@@ -684,8 +697,11 @@ std::memset(block,0,std::size_t{size}*sizeof(Slot));
 slots=static_cast<Slot*>(block);
 }
 }
-if(!slots)slots=static_cast<Slot*>(heap::allocate_zeroed(size,sizeof(Slot)));
+if(!slots){
+slots=static_cast<Slot*>(heap::allocate_zeroed(size,sizeof(Slot)));
 if(!slots)throw std::bad_alloc();
+heap::resized(0,std::size_t{size}*sizeof(Slot));
+}
 Slot* const old=index_;
 const std::uint32_t old_size=old?mask_+1:0;
 // The new mask is in place before the slots move, so home() places them in the new index.

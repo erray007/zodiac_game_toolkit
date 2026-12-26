@@ -523,6 +523,7 @@ for(std::uint32_t index=0;index<count_;++index){
 if(void* pointer=load_pointer(slot(index)))owner->ReleaseScriptObject(pointer,element_type);
 }
 }
+heap::resized(static_cast<std::size_t>(capacity_)*element_size_,0);
 heap::release(data_);
 ZODIAC_STEP_IF(timed,slots_free);
 type_->Release();
@@ -779,6 +780,7 @@ raise(memory_error);
 return false;
 }
 if(capacity==0){
+heap::resized(static_cast<std::size_t>(capacity_)*element_size_,0);
 heap::release(data_);
 data_=nullptr;
 capacity_=0;
@@ -790,6 +792,7 @@ if(!memory){
 raise(memory_error);
 return false;
 }
+heap::resized(static_cast<std::size_t>(capacity_)*element_size_,static_cast<std::size_t>(capacity)*element_size_);
 data_=static_cast<std::byte*>(memory);
 capacity_=capacity;
 return true;
@@ -806,6 +809,7 @@ return false;
 const std::uint32_t doubled=capacity_<max_elements/2?std::max<std::uint32_t>(capacity_*2,8):max_elements;
 const std::uint32_t wanted=std::max(needed,doubled);
 if(void* memory=heap::reallocate(data_,static_cast<std::size_t>(wanted)*element_size_)){
+heap::resized(static_cast<std::size_t>(capacity_)*element_size_,static_cast<std::size_t>(wanted)*element_size_);
 data_=static_cast<std::byte*>(memory);
 capacity_=wanted;
 return true;
@@ -929,6 +933,7 @@ bool ScriptArray::try_reserve(int capacity) noexcept
 if(capacity<=static_cast<int>(capacity_))return true;
 void* memory=heap::reallocate(data_,static_cast<std::size_t>(capacity)*element_size_);
 if(!memory)return false;
+heap::resized(static_cast<std::size_t>(capacity_)*element_size_,static_cast<std::size_t>(capacity)*element_size_);
 data_=static_cast<std::byte*>(memory);
 capacity_=static_cast<std::uint32_t>(capacity);
 return true;

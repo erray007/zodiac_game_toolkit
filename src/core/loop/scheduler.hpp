@@ -42,13 +42,15 @@
 //   time, so events are taken in between. A turn follows each time, in which nobody runs.
 // - Where the loop never has such time, it takes a fifth of the running time, at most a millisecond at once.
 // - The work: a look at the objects made not long ago, once behind every turn in which a script ran; and a search for rings among the
-//   others, when many have been added (the engine decides) or when 200 times as long has passed as the last search took to look
-//   (to clean up does not count), but not within a second of it, and after a minute at the latest. So where nothing new is made, searches
-//   of up to 0.3 seconds cost half a percent of the time. Without such objects there is no work and no look at the clock, and as long as
-//   no script runs nothing begins, so a waiting game sleeps.
+//   others, when many have been added or the large blocks of arrays, strings and dictionaries have grown much (the engine decides, see the
+//   patch and heap::resized), or when 200 times as long has passed as the last search took to look (to clean up does not count), but not
+//   within a second of it, and after a minute at the latest. So where nothing new is made, searches of up to 0.3 seconds cost half a percent
+//   of the time. Without such objects there is no work and no look at the clock, and as long as no script runs nothing begins, so a waiting
+//   game sleeps.
 // - One piece is not divided: one object's destructor, and the references of one object, such as an array of a million handles.
-// - The engine's own collection stays on. It takes part each time a script makes an object, as far as needed when this falls behind, so
-//   memory also stays bounded in a script that never waits.
+// - The engine's own collection stays on and works on the same search. It takes part each time a script makes an object, as far as needed when
+//   this falls behind, so memory also stays bounded in a script that never waits: by about two and a half times the objects that are alive or a
+//   few thousand, and by about twice the large blocks in use or some tens of megabytes, whichever is more.
 // Destructors run there as in the clean-up of an ended coroutine: no coroutine is current, they may start, cancel and exit, and cannot
 // wait. The engine begins no collection within one.
 //
