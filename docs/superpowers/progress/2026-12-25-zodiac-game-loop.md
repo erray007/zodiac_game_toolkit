@@ -183,4 +183,6 @@ The implementer's choices, for the owner to look at:
 - `exit(300)` gives today's warning unchanged, which says "main() returned 300".
 - The 0 of `restart_as_admin` beats an `exit` made behind it.
 
-1. CI 51868617130 on e661e8b is running. When it is green, a review of 24b7ca4..e661e8b.
+CI 51868617130 on e661e8b is green on every job. Hello is 3 677 184 bytes, 1 536 more than after Task 2. The Windows gate passes on an EPYC 7763: 47 operations within their limits, geometric mean 1.0031 against main; the Linux benchmark passes on a Xeon 8573C. A 5 ms wait, median of 200: 5.072 ms on Windows, 5.067 ms on Linux.
+
+1. The first review of Task 3, of 24b7ca4..e661e8b, is running.
