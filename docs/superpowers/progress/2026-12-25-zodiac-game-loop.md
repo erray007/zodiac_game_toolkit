@@ -263,4 +263,15 @@ Second review, of 3a18467..19d65da: not ready. All six findings are fixed at the
 - Nit 2: the first lines of `sdl_window.cpp` and `window_part.hpp` still say that `close()` ends all of SDL.
 - Nit 3: one Windows test needs the whole run to end within 3.9 seconds, which a stalled machine could miss.
 
-1. The second fix round of Task 4 is being made. Then a green CI and a third review.
+## Memory grows in a long run (to do behind Task 4)
+
+2026-12-26, the owner reported that NVGT leaks memory in games without a window, such as servers on Linux, because garbage is not collected properly there. Measured in Zodiac, `zodiac run` of a Linux release build without a display: it has a leak of this kind too.
+
+- Loops that keep making objects which point at each other, and `wait(1)` after each round, grew without a limit in sight: 50 pairs a round to 6.3 GB in 90 seconds, 20 dictionaries that hold themselves to 3.4 GB, 20 coroutines with such a pair each to 3.3 GB.
+- A loop with the same kind of objects that do not point at each other stayed at 6.2 MB.
+- The window makes no difference: a smaller loop grew alike with one open on the dummy driver and without one, to about 75 and 81 MB in 20 seconds.
+- The cause, by reading: Zodiac leaves garbage collection to AngelScript, which takes one small step of its search for such rings each time a new object is made. That falls behind for good. `GarbageCollect` is called only when the runtime ends.
+- Needed: the loop collects step by step itself, within a time limit per turn so that no turn is held up, with or without a window, in coroutines and in a loop that is never idle, and in releases as in `zodiac run`. A test must show that memory stays flat. The costs for games without such objects have to be measured. `loop.md` should say when destructors of such objects run.
+
+1. The second fix round of Task 4 is being made. Then a green CI and a third review. The keyboard waits for that; the owner is in no hurry.
+2. Then the memory growth above, reviewed like a task of its own, before Task 5.
