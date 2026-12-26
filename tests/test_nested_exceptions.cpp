@@ -139,6 +139,16 @@ CHECK(run_rounds(fixture,"string caught;fail=true;try{late a;}catch{caught+=\"1\
 "fail=true;try{ring a;}catch{caught+=\"4\";}return caught;",classes)=="1234|live=0");
 CHECK(run_rounds(fixture,"noted=\"\";fail=true;try{late a;}catch{}noted+=\"| \";try{whole a;}catch{}noted+=\"| \";fail=false;{late b;}return noted;",classes)==
 "| whole | late late, padded so that the string lives on the heap and not inline base 64 |live=0");
+// An object that has its own members, but not all it inherits: a member without a value in its declaration is made before the base class's
+// part, whose constructor fails here. The destructors note that they run before they use what is missing.
+const char* heirs=
+"string noted;\n"
+"class thrower{thrower(){if(fail)throw(thrown);}}\n"
+"class shaky{thrower first;string kept=text(\"kept\");}\n"
+"class heir:shaky{string own;~heir(){noted+=\"heir \";noted+=own+kept.length()+\" \";}}\n"
+"class grandchild:heir{~grandchild(){noted+=\"grandchild \";noted+=kept.length()+\" \";}}\n";
+CHECK(run_rounds(fixture,"noted=\"\";fail=true;try{heir a;}catch{}try{grandchild a;}catch{}noted+=\"| \";fail=false;{grandchild b;}return noted;",heirs)==
+"| grandchild 64 heir 64 |live=0");
 }
 
 TEST_CASE("an exception in dictionary sort's comparison is caught by the caller and cleaned up once")
