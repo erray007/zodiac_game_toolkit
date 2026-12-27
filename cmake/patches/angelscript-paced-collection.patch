@@ -26,8 +26,9 @@ the first object of the chain, which touched the next one, and what is touched d
 - An object goes before those that only it holds. Before, the order was that of their addresses.
 - An object that a destructor keeps stays whole, with all it holds (breakCircles_init). All destructors of the garbage run first, in groups of
   objects that can be reached from each other, the holders first. Then all is counted again, and only what nobody holds now is broken. What a
-  destructor kept does not count as left before the next search has found it alive, and then only as far as objects have been added since. So
-  objects that destructors hand on, one after the other, cannot put the searches off further and further (EndSearch).
+  destructor kept or made does not count as left before the next search has found it alive, and then only as far as objects have been added
+  since. So objects that destructors hand on, one after the other or many at a time, cannot put the searches off further and further
+  (EndSearch).
 - The search looks its objects up in a table instead of a tree, which makes it two to three times as fast.
 - The end of an execution takes at most 256 steps, not one for each object the script made.
 
@@ -82,19 +83,22 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 --- a/angelscript/source/as_gc.h
 +++ b/angelscript/source/as_gc.h
-@@ -72,8 +72,9 @@ public:
+@@ -71,9 +71,11 @@ public:
+ 	void *              circularRefDetectCallbackParam;
 
  protected:
- 	struct asSObjTypePair {void *obj; asCObjectType *type; asUINT seqNbr;};
+-	struct asSObjTypePair {void *obj; asCObjectType *type; asUINT seqNbr;};
 -	struct asSIntTypePair {int i; asCObjectType *type;};
 -	typedef asSMapNode<void*, asSIntTypePair> asSMapNode_t;
++// Zodiac (altered source): search is the number of the search during which a destructor made the object, or 0.
++	struct asSObjTypePair {void *obj; asCObjectType *type; asUINT seqNbr; asUINT search;};
 +// Zodiac (altered source): an object the search looks at. i counts the references that are not accounted for; mark and low are for the
 +// groups below, ran says that its destructor has run.
 +	struct asSLooked {void *obj; asCObjectType *type; int i; int mark; int low; int ran;};
 
  	enum egcDestroyState
  	{
-@@ -87,6 +88,7 @@ protected:
+@@ -87,6 +89,7 @@ protected:
  		clearCounters_init = 0,
  		clearCounters_loop,
  		buildMap_init,
@@ -102,7 +106,7 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
  		buildMap_loop,
  		countReferences_init,
  		countReferences_loop,
-@@ -97,9 +99,89 @@ protected:
+@@ -97,9 +100,101 @@ protected:
  		verifyUnmarked_loop,
  		breakCircles_init,
  		breakCircles_loop,
@@ -148,8 +152,10 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 +	asINT64        heldSpared;
 +	asUINT         kept;
 +	asINT64        heldKept;
-+// The old objects and the bytes held when the last search ended, and how many more there were when this one had found what is alive.
++// The old objects when the last search ended, how many became old since, the bytes held then, and how many more objects and bytes there were
++// when this search had found what is alive, but for the objects that destructors made.
 +	asUINT         oldObjectsAtEnd;
++	asUINT         becameOld;
 +	asINT64        heldAtEnd;
 +	asUINT         oldObjectsMore;
 +	asINT64        heldMore;
@@ -166,6 +172,16 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 +	asINT64        heldAtStart;
 +	asINT64        heldFreed;
 +	asINT64        heldFreedAtPay;
++// The number of the search, and whether a step of it is under way, so that an object made now is made by a destructor. The objects they made
++// during the last search that are left, those of them that became old behind it, and the bytes; and the first and the last of these for the
++// search before.
++	asUINT         searchNumber;
++	bool           inSearch;
++	asUINT         madeLeft;
++	asUINT         madeBecameOld;
++	asINT64        heldMade;
++	asUINT         madeBefore;
++	asINT64        heldMadeBefore;
 +// The references that OwnStep has looked at beyond its share.
 +	asUINT         referencesOwed;
 +// The steps taken since the search began, and the number of references looked at before it.
@@ -193,7 +209,7 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
  	int            DestroyNewGarbage();
  	int            DestroyOldGarbage();
  	int            IdentifyGarbageWithCyclicRefs();
-@@ -119,7 +201,15 @@ protected:
+@@ -119,7 +214,15 @@ protected:
 
  	// This map holds objects currently being searched for cyclic references, it also holds a
  	// counter that gives the number of references to the object that the GC can't reach
@@ -210,7 +226,7 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 
  	// State variables
  	egcDestroyState                    destroyNewState;
-@@ -133,13 +223,48 @@ protected:
+@@ -133,13 +236,48 @@ protected:
  	asUINT                             numDetected;
  	asUINT                             numAdded;
  	asUINT                             seqAtSweepStart[3];
@@ -323,7 +339,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  asCGarbageCollector::asCGarbageCollector()
  {
  	engine          = 0;
-@@ -57,6 +99,59 @@ asCGarbageCollector::asCGarbageCollector()
+@@ -57,6 +99,67 @@ asCGarbageCollector::asCGarbageCollector()
  	numAdded        = 0;
  	isProcessing    = false;
 
@@ -337,6 +353,14 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	searchWanted      = false;
 +	searchAgain       = false;
 +	oldObjectsAtStart = 0;
++	searchNumber      = 0;
++	inSearch          = false;
++	madeLeft          = 0;
++	becameOld         = 0;
++	madeBecameOld     = 0;
++	heldMade          = 0;
++	madeBefore        = 0;
++	heldMadeBefore    = 0;
 +	destroyedAtStart  = 0;
 +	heldAtStart       = 0;
 +	heldFreed         = 0;
@@ -383,7 +407,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  	seqAtSweepStart[0] = 0;
  	seqAtSweepStart[1] = 0;
  	seqAtSweepStart[2] = 0;
-@@ -67,12 +162,6 @@ asCGarbageCollector::asCGarbageCollector()
+@@ -67,12 +170,6 @@ asCGarbageCollector::asCGarbageCollector()
 
  asCGarbageCollector::~asCGarbageCollector()
  {
@@ -396,7 +420,16 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  }
 
  int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
-@@ -100,21 +189,23 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
+@@ -84,7 +181,7 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
+ 	}
+
+ 	engine->CallObjectMethod(obj, objType->beh.addref);
+-	asSObjTypePair ot = {obj, objType, 0};
++	asSObjTypePair ot = {obj, objType, 0, 0};
+
+ 	// Invoke the garbage collector to destroy a little garbage as new comes in
+ 	// This will maintain the number of objects in the GC at a maintainable level without
+@@ -100,21 +197,23 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
  			{
  				isProcessing = true;
 
@@ -430,7 +463,19 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  				isProcessing = false;
  			}
-@@ -180,8 +271,22 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+@@ -127,6 +226,11 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
+ 	// another thread might be calling this method at the same time
+ 	ENTERCRITICALSECTION(gcCritical);
+ 	ot.seqNbr = numAdded++;
++	if( inSearch )
++	{
++		ot.search = searchNumber;
++		madeLeft++;
++	}
+ 	gcNewObjects.PushLast(ot);
+ 	LEAVECRITICALSECTION(gcCritical);
+
+@@ -180,8 +284,22 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
 
  		isProcessing = true;
 
@@ -455,7 +500,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  		if( flags & asGC_FULL_CYCLE )
  		{
-@@ -223,6 +328,21 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+@@ -223,6 +341,27 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
  					break;
  			}
 
@@ -471,13 +516,19 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +			heldSpared      = 0;
 +			kept            = 0;
 +			heldKept        = 0;
++			madeLeft        = 0;
++			heldMade        = 0;
++			madeBefore      = 0;
++			heldMadeBefore  = 0;
++			becameOld       = 0;
++			madeBecameOld   = 0;
 +			oldObjectsAtEnd = oldObjectsLeft;
 +			heldAtEnd       = heldLeft;
 +
  			isProcessing = false;
  			LEAVECRITICALSECTION(gcCollecting);
  			return 0;
-@@ -231,16 +351,9 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+@@ -231,16 +370,9 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
  		{
  			while( iterations-- > 0 )
  			{
@@ -497,20 +548,21 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  			}
  		}
 
-@@ -252,6 +365,360 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+@@ -252,6 +384,380 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
  	return 1;
  }
 
 +// Zodiac (altered source): the work in small pieces.
 +
 +// Whether the old objects, or the bytes held, have become more than half as many again, times over, since the last search ended, not counting
-+// what a destructor kept not long ago. So the searches cost about the same for each new object, however many live long.
++// what a destructor kept or made not long ago. So the searches cost about the same for each new object, however many live long. What has become
++// old is counted, not how much longer the list is: while a search destroys what it found the list gets shorter, and as many others would come
++// in unseen.
 +bool asCGarbageCollector::AreOldObjectsMany(asUINT times) const
 +{
 +	asUINT step = (oldObjectsLeft - kept)/2;
 +	if( step < 1024 ) step = 1024;
-+	const asUINT length = (asUINT)gcOldObjects.GetLength();
-+	if( length >= oldObjectsLeft && (length - oldObjectsLeft)/times >= step )
++	if( (oldObjectsAtEnd - oldObjectsLeft + becameOld)/times >= step )
 +		return true;
 +	return AreBytesMany(times);
 +}
@@ -538,6 +590,11 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	destroyedAtStart  = numDestroyed - numNewDestroyed;
 +	heldAtStart       = HeldMemory();
 +	heldFreed         = 0;
++	madeBefore       += madeLeft;
++	heldMadeBefore   += heldMade;
++	madeLeft          = 0;
++	heldMade          = 0;
++	searchNumber++;
 +}
 +
 +// Those that became old during the search were not part of it, so they count as added since. The same goes for the bytes; those the script
@@ -552,11 +609,16 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	// What was dead and stays, because a destructor kept it, counts as added since, or it would put off the search that finds it dead again.
 +	// Nobody knows its bytes, so they are taken to be its share. A destructor may have made an object that holds it, which the next search has
 +	// to know, or it would take all behind that for alive.
-+	// Found alive by a later search it counts as far as others have been added since, see PayForObject.
-+	kept       = kept + spared > oldObjectsMore ? kept + spared - oldObjectsMore : 0;
-+	heldKept   = heldKept + heldSpared > heldMore ? heldKept + heldSpared - heldMore : 0;
-+	spared     = 0;
-+	heldSpared = 0;
++	// Found alive by a later search it counts as far as others have been added since, see PayForObject. The same goes for what the destructors
++	// made and is left of it: the arguments of a coroutine live as long as what they hold.
++	kept      += spared + madeBefore;
++	kept       = kept > oldObjectsMore ? kept - oldObjectsMore : 0;
++	heldKept  += heldSpared + heldMadeBefore;
++	heldKept   = heldKept > heldMore ? heldKept - heldMore : 0;
++	spared         = 0;
++	heldSpared     = 0;
++	madeBefore     = 0;
++	heldMadeBefore = 0;
 +	if( alive < oldObjectsLeft )
 +	{
 +		MoveAllObjectsToOldList();
@@ -568,6 +630,8 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	if( kept > oldObjectsLeft ) kept = oldObjectsLeft;
 +	if( heldKept > heldLeft )   heldKept = heldLeft;
 +	oldObjectsAtEnd = (asUINT)gcOldObjects.GetLength();
++	becameOld       = 0;
++	madeBecameOld   = 0;
 +	heldAtEnd       = HeldMemory();
 +	searchState     = search_idle;
 +	destroyOldState = destroyGarbage_init;
@@ -591,8 +655,10 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +//   it count at once when the next search finds it alive, but only as much of it as has been added since (EndSearch): in a line of objects
 +//   each destructor may start a coroutine that holds the next one for a moment. If the whole line counted then, half as much could be added
 +//   before it is found dead again, and as much again at the next link. So a link puts off a search by no more than half of what was added
-+//   while it was held. A destructor runs once, so one that keeps something can spare it once, and garbage lives one search longer each time
-+//   it is handed on, or a destructor makes an object that holds it: G searches longer for G of these, one behind the other.
++//   while it was held. What a destructor makes counts like what it keeps, as such a coroutine has arguments, which live as long. If they
++//   counted at once, each search that runs many destructors would allow a larger number for the next. A destructor runs once, so one that
++//   keeps something can spare it once, and garbage lives one search longer each time it is handed on, or a destructor makes an object that
++//   holds it: G searches longer for G of these, one behind the other.
 +// - Once twice as much has been added as a search begins at (AreOldObjectsMany), every new object pays, until the search has ended. It has to
 +//   end before the script has added A more, which depends only on what the last search left: L objects with R references. A is L/2 objects, at
 +//   least 1024 or R/16; or half as many bytes as there were, at least 16 MB or 512 L + 8 R. So each new object pays that part of the work
@@ -616,7 +682,8 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +// - Destructors make objects, whose destructors make more. All of them count as added, so they begin searches and are paid for as above, but
 +//   the script made one object where M came of it, itself included, one generation behind the other. A generation is garbage when the one
 +//   before has gone, so there may be M times as much garbage as without them, and M times G as much where each one holds the one before. With
-+//   20 for each M is 21, with 20 for each of those 421.
++//   20 for each M is 21, with 20 for each of those 421. The same goes for bytes: at least 1024 objects wait for a search, so what 1024
++//   destructors make may be there at once, however large it is.
 +// - No bound holds where that has no end, because a destructor always makes another one of its kind that is garbage, and for what a single
 +//   destructor makes before it returns, as the collection cannot run meanwhile. And nothing is paid while the script makes no such objects.
 +void asCGarbageCollector::PayForObject()
@@ -775,6 +842,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +
 +	searchSteps++;
 +	const asINT64 held = HeldMemory();
++	inSearch = true;
 +	bool ended = false;
 +	if( searchState == search_detect )
 +	{
@@ -802,8 +870,11 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +				destroyOldState = destroyGarbage_init;
 +		}
 +	}
++	inSearch = false;
 +	const asINT64 now = HeldMemory();
-+	if( now < held )
++	if( now > held )
++		heldMade += now - held;
++	else
 +		heldFreed += held - now;
 +	if( ended )
 +		EndSearch();
@@ -858,7 +929,45 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  // TODO: Additional statistics to gather
  //
  //       - How many objects are added on average between each destroyed object
-@@ -639,17 +1106,17 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -340,6 +846,10 @@ void asCGarbageCollector::MoveObjectToOldList(int idx)
+ 	// We need to protect this update with a critical section as
+ 	// another thread might be appending an object at the same time
+ 	ENTERCRITICALSECTION(gcCritical);
++	const asUINT search = gcNewObjects[idx].search;
++	if( search != 0 && (search != searchNumber || searchState == search_idle) )
++		madeBecameOld++;
++	becameOld++;
+ 	gcOldObjects.PushLast(gcNewObjects[idx]);
+ 	if( idx == (int)gcNewObjects.GetLength() - 1)
+ 		gcNewObjects.PopLast();
+@@ -418,6 +928,8 @@ int asCGarbageCollector::DestroyNewGarbage()
+ 					{
+ 						numDestroyed++;
+ 						numNewDestroyed++;
++						if( gcObj.search == searchNumber && madeLeft > 0 )
++							madeLeft--;
+ 						RemoveNewObjectAtIdx(destroyNewIdx);
+ 						destroyNewIdx--;
+ 					}
+@@ -558,6 +1070,8 @@ int asCGarbageCollector::DestroyOldGarbage()
+
+ 					// Just remove the object, as we will not bother to destroy it
+ 					numDestroyed++;
++					if( gcObj.search == searchNumber && madeLeft > 0 )
++						madeLeft--;
+ 					RemoveOldObjectAtIdx(destroyOldIdx);
+ 					destroyOldIdx--;
+ 				}
+@@ -581,6 +1095,8 @@ int asCGarbageCollector::DestroyOldGarbage()
+ 					if( !addRef )
+ 					{
+ 						numDestroyed++;
++						if( gcObj.search == searchNumber && madeLeft > 0 )
++							madeLeft--;
+ 						RemoveOldObjectAtIdx(destroyOldIdx);
+ 						destroyOldIdx--;
+ 					}
+@@ -639,17 +1155,17 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  		case clearCounters_loop:
  		{
  			// Decrease reference counter for all objects removed from the map
@@ -885,7 +994,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  				return 1;
  			}
 
-@@ -659,6 +1126,29 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -659,6 +1175,29 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
 
  		case buildMap_init:
  			detectIdx = 0;
@@ -915,7 +1024,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  			detectState = buildMap_loop;
  		break;
 
-@@ -684,11 +1174,11 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -684,11 +1223,11 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  				if( gcObj.type->beh.gcGetRefCount )
  					refCount = engine->CallObjectMethodRetInt(gcObj.obj, gcObj.type->beh.gcGetRefCount);
 
@@ -931,7 +1040,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  					// Increment the object's reference counter when putting it in the map
  					engine->CallObjectMethod(gcObj.obj, gcObj.type->beh.addref);
-@@ -710,8 +1200,11 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -710,8 +1249,11 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
 
  		case countReferences_init:
  		{
@@ -944,7 +1053,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  		}
  		break;
 
-@@ -728,28 +1221,35 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -728,28 +1270,35 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
 
  			// Any new objects created after this step in the GC cycle won't be
  			// in the map, and is thus automatically considered alive.
@@ -987,7 +1096,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  			liveObjects.SetLength(0);
  			detectState = detectGarbage_loop1;
  		}
-@@ -765,18 +1265,15 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -765,18 +1314,15 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  			// references were not found in the map.
 
  			// Add all alive objects from the map to the liveObjects array
@@ -1013,7 +1122,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  				}
 
  				// Allow the application to work a little
-@@ -795,22 +1292,16 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -795,22 +1341,16 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  			// will be added to the liveObjects list.
  			if( liveObjects.GetLength() )
  			{
@@ -1042,7 +1151,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  				// Allow the application to work a little
  				return 1;
-@@ -821,8 +1312,12 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -821,8 +1361,12 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  		break;
 
  		case verifyUnmarked_init:
@@ -1056,7 +1165,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  			break;
 
  		case verifyUnmarked_loop:
-@@ -830,19 +1325,18 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -830,19 +1374,18 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  			// In this step we must make sure that none of the objects still in the map
  			// has been touched by the application. If they have then we must run the
  			// detectGarbage loop once more.
@@ -1082,7 +1191,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  				// Allow the application to work a little
  				return 1;
-@@ -858,76 +1352,233 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -858,76 +1401,232 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
 
  		case breakCircles_init:
  		{
@@ -1102,9 +1211,8 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +			if( rounds == 0 )
 +			{
 +				alive = gcMap.GetLength() - dead;
-+				const asUINT  length = (asUINT)gcOldObjects.GetLength();
-+				const asINT64 held   = HeldMemory();
-+				oldObjectsMore = length > oldObjectsAtEnd ? length - oldObjectsAtEnd : 0;
++				const asINT64 held = HeldMemory();
++				oldObjectsMore = becameOld - madeBecameOld;
 +				heldMore       = held > heldAtEnd ? held - heldAtEnd : 0;
 +			}
 +			if( destructors )
@@ -1356,7 +1464,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  		} // switch
  	}
 
-@@ -935,35 +1586,77 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -935,35 +1634,77 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  	UNREACHABLE_RETURN;
  }
 
@@ -1455,7 +1563,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  }
 
  void asCGarbageCollector::GCEnumCallback(void *reference)
-@@ -971,25 +1664,40 @@ void asCGarbageCollector::GCEnumCallback(void *reference)
+@@ -971,25 +1712,40 @@ void asCGarbageCollector::GCEnumCallback(void *reference)
  	// This function will only be called within the critical section gcCollecting
  	asASSERT(isProcessing);
 
