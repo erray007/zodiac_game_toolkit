@@ -382,7 +382,7 @@ Questions for the owner from this, neither holds up the work:
 - A native function registered through the C interface with an `array<string>@` parameter seems to leak that array on each call. It is older than this work, read from the leak report and not fixed. 2026-12-27, the owner's decision: fix it, as a small task of its own after `on_exit` and before the keyboard.
 - Objects that a destructor makes in a ring while the game shuts down are not freed. It matters only at the very end. 2026-12-27, the owner's decision: it stays as it is.
 
-CI 52064067915 runs on 40fcff6. The third review comes after it.
+CI 52064067915 on 40fcff6 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 647 424 bytes, 9 216 more. The Windows gate: 47 operations within their limits, geometric mean 1.0040 against main. A 5 ms wait, median of 200, in the debug builds: 5.090 ms on Windows, 5.072 ms on Linux. `test_loop` takes 50 s on Windows in debug, 32 s before. The third review runs.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
