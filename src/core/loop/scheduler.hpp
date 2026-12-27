@@ -47,7 +47,8 @@
 //   within a second of it, and after a minute at the latest. So where nothing new is made, searches of up to 0.3 seconds cost half a percent
 //   of the time. Without such objects there is no work and no look at the clock, and as long as no script runs nothing begins, so a waiting
 //   game sleeps.
-// - One piece is not divided: one object's destructor, and the references of one object. An array of 100 000 handles takes some milliseconds.
+// - One piece is not divided: one object's destructor, and the references of one object. An array of 100 000 handles takes some milliseconds,
+//   and so does a dictionary with as many entries, whatever they are; each counts as work.
 // - The engine's own collection stays on and works on the same search. It takes part each time a script makes an object, and when this falls
 //   behind, each new object pays its part of the work that is left, so the search ends before more than a set amount has been added. So
 //   memory stays bounded in a script that never waits too, whatever its objects look like. A search begins when half as much has been added as
@@ -58,7 +59,8 @@
 //   million handles alive that take about 80 MB. PayForObject in the patch says why this holds. Not counted: what heap::resized leaves
 //   out, and the memory of plugins.
 // - An object that a destructor keeps, such as the item of a dying enemy, stays whole, with all it holds. In a ring, and for an object that
-//   keeps itself, its own destructor may have run by then; it does not run again.
+//   keeps itself, its own destructor may have run by then; it does not run again. All destructors of the garbage run before any of it is
+//   broken, so one search ends whatever they keep, and what they kept does not count as left before a search has found it alive.
 // Destructors run there as in the clean-up of an ended coroutine: no coroutine is current, they may start, cancel and exit, and cannot
 // wait. The engine begins no collection within one.
 //
