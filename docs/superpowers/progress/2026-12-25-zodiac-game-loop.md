@@ -406,7 +406,16 @@ Fixed, not yet reviewed: 358a973, 280c32c, 61fad0d, b1c2dd4. Reported by the imp
 
 CI 52101307020 on b1c2dd4 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 647 424 bytes, as before. The Windows gate: 47 operations within their limits, geometric mean 1.0021 against main. A 5 ms wait, median of 200, in the debug builds: 5.079 ms on Windows, 5.075 ms on Linux. `test_loop` takes 62 s on Windows in debug, 50 s before.
 
-The fourth review, of 40fcff6..b1c2dd4 by another reviewer, is running.
+Fourth review, of 40fcff6..b1c2dd4 by another reviewer: **not ready**, one hole in the bound. What the third review found is settled, and nothing in use was found emptied. All figures are the reviewer's own, native on Linux.
+
+- Important: objects that collected destructors make pile up without a limit in a loop without idle time. The list of new objects is worked off by 10 steps for each object the script makes; objects made by a destructor while the collection runs bring no steps of their own, and `PayForObject` pays for the search among the old objects only. Pairs of enemies whose destructor makes 20 collectable objects reached 2.1 GB in 40 s with `yield`, 2.5 GB without a wait, and about 2 GB in 25 s in an overloaded loop with `wait(1)`. With idle time the same script stays flat. 40fcff6 does it too, and the unpatched engine is worse. In a trial that also gives steps for the objects made since the last call, all six scripts tried stayed at 7 to 15 MB; its speed was not measured properly.
+- Minor 1: a class in a ring that only inherits its destructor is not tested. The code is right.
+- Minor 2: the second and third round of destructors are hardly tested: two rounds instead of three goes unnoticed.
+- Minor 3, in the unpatched engine too: a destructor that puts an object of its ring into a global while the game ends makes the engine print "GC cannot destroy an object" and "Run failed", with exit code 0. `loop.md` does not say so.
+- Nits: the 420 MB in `scheduler.hpp` was measured on an older version; leaving out the scaling of `heldLeft` is caught by no test, and no cost of the scaling was found.
+- 17 kinds of faults were planted, 14 caught; the other three are named above. About 150 random mixes and 240 seeds of a step by step model found nothing emptied and nothing destroyed twice. One contrived mix, in which each death makes 20 objects that hold the dead ring, stood at 2.2 GB and was not run with the trial.
+
+The implementer is fixing all of it. Then CI and a fifth review.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
