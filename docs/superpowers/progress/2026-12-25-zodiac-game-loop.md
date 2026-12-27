@@ -367,7 +367,22 @@ Second review, of 9d5ce82..8c9a272 by another reviewer: **not ready.** The queue
 - Nits: with 100 000 objects alive, one new object after 32 MB of new data takes 8 to 9 ms. `set_capacity(0)` in `array.cpp:782` seems to be reached by nothing.
 - Nothing alive was destroyed wrongly in a random test against real reachability, with 2.2 million objects in `zodiac run` and 900 seeds in C++. AddressSanitizer is clean on the four tests around it. Waits are as exact as before. The longest turn of a loop full of rings was 1.0 to 5.1 ms, not the 0.7 ms reported. 14 of 19 planted faults were caught. In `test_string_binding`, LeakSanitizer reports 812 bytes from a plugin's returned array; whether that is older is not known.
 
-The fixes are being made, and reviewed again after that.
+Fixed, not yet reviewed: 0e6fb2f, 2b3b874, 40fcff6. Reported by the implementer:
+
+- The collection now has a stated bound, for any number of handles per object and any number of objects alive; it stands above `PayForObject` in `cmake/patches/angelscript-paced-collection.patch`, in short in `scheduler.hpp`. A search must end before a certain amount is added, which depends only on what the last search left alive, and each new object pays its part of the work.
+- All bytes that script objects, arrays, strings and dictionaries hold count now, not only large blocks. What a plugin's own types hold still does not.
+- 500 handles each without a wait: 11 MB instead of 3265. 480 handles with `yield` and many alive: 84 to 88 MB instead of 1965. A random mix of shapes, 119 seeds with two runs each, 70 of them on an engine one small change older. The worst levels off at about 424 MB with about 80 MB alive, watched for 9 minutes.
+- What a destructor hands on stays whole: 200 of 200 items, none before. Garbage is destroyed in groups, holders first, and each group is checked for holders from outside before and after its destructors.
+- Large data in rings beside 100 000 small objects: 193 MB without a wait, 174 with `yield`, 52 with `wait(1)`. Many small strings: 68 MB at most.
+- A loop full of rings makes about twice as many turns as with 8c9a272. Its longest turn was 0.4 to 2.9 ms in five runs, no reliable gain over 0.8 to 1.0. `bench_types` is level, the worst operation 4 % slower.
+- 46 of 46 on the Linux preset, AddressSanitizer clean but for 812 older bytes, see the questions. 22 of 24 planted faults were caught; the other two changed nothing that was measured.
+
+Questions for the owner from this, neither holds up the work:
+
+- A native function registered through the C interface with an `array<string>@` parameter seems to leak that array on each call. It is older than this work, read from the leak report and not fixed. Should it become a task?
+- Objects that a destructor makes in a ring while the game shuts down are not freed. It matters only at the very end. Is that acceptable?
+
+CI 52064067915 runs on 40fcff6. The third review comes after it.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
