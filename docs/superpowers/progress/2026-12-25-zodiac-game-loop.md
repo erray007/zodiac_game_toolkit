@@ -404,7 +404,9 @@ Fixed, not yet reviewed: 358a973, 280c32c, 61fad0d, b1c2dd4. Reported by the imp
 - With a million objects alive a few turns still take 32 to 38 ms, when the list of objects moves; `loop.md` says so. After 60 000 objects with destructors die at once, clearing up takes 10 to 20 % longer in all.
 - 46 of 46 on the Linux preset, AddressSanitizer clean but for the known 812 bytes, `bench_types` level. 15 kinds of planted faults were caught, 2 not: one cannot be reached by a script, one lies in the engine's own code.
 
-CI 52101307020 runs on b1c2dd4. The fourth review comes after it.
+CI 52101307020 on b1c2dd4 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 647 424 bytes, as before. The Windows gate: 47 operations within their limits, geometric mean 1.0021 against main. A 5 ms wait, median of 200, in the debug builds: 5.079 ms on Windows, 5.075 ms on Linux. `test_loop` takes 62 s on Windows in debug, 50 s before.
+
+The fourth review, of 40fcff6..b1c2dd4 by another reviewer, is running.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
