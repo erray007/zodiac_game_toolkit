@@ -433,7 +433,11 @@ thread_local ArrayBlocks array_blocks{};
 ArrayBlocks::~ArrayBlocks()
 {
 array_blocks_closed=true;
-while(count>0)heap::release(blocks[--count]);
+while(count>0){
+heap::release(blocks[--count]);
+heap::resized(sizeof(ScriptArray),0);
+}
+heap::settle();
 }
 void* take_array_block() noexcept
 {
@@ -441,7 +445,9 @@ if(array_cache_on&&!array_cache_bypassed()&&!array_blocks_closed){
 ArrayBlocks& cache=array_blocks;
 if(cache.count>0)return cache.blocks[--cache.count];
 }
-return heap::allocate(sizeof(ScriptArray));
+void* const block=heap::allocate(sizeof(ScriptArray));
+if(block)heap::resized(0,sizeof(ScriptArray));
+return block;
 }
 void give_array_block(void* block) noexcept
 {
@@ -453,6 +459,7 @@ return;
 }
 }
 heap::release(block);
+heap::resized(sizeof(ScriptArray),0);
 }
 }
 
@@ -779,14 +786,7 @@ if(capacity>max_elements){
 raise(memory_error);
 return false;
 }
-if(capacity==0){
-heap::resized(static_cast<std::size_t>(capacity_)*element_size_,0);
-heap::release(data_);
-data_=nullptr;
-capacity_=0;
-return true;
-}
-// Elements are primitives or pointers, so moving the block moves them.
+// Not 0 here: no caller takes the memory of an array away. Elements are primitives or pointers, so moving the block moves them.
 void* memory=heap::reallocate(data_,static_cast<std::size_t>(capacity)*element_size_);
 if(!memory){
 raise(memory_error);

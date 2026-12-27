@@ -2168,7 +2168,7 @@ other.join();
 
 namespace {
 // Garbage: objects that hold each other, which only a search finds. A script calls measure() to note how many objects the engine's garbage
-// collection knows, and the bytes in large blocks; most and most_bytes are the largest numbers.
+// collection knows, and the bytes they hold; most and most_bytes are the largest numbers.
 struct GarbageFixture:LoopFixture{
 asUINT most=0;
 std::int64_t most_bytes=0;
@@ -2185,7 +2185,7 @@ return count;
 void measure()
 {
 most=std::max(most,known());
-most_bytes=std::max<std::int64_t>(most_bytes,asAddLargeMemory(0));
+most_bytes=std::max<std::int64_t>(most_bytes,asAddHeldMemory(0));
 }
 };
 constexpr const char* garbage_classes=
@@ -2285,7 +2285,7 @@ for(const Case& one:cases){
 for(const char* turn:{"wait(1);","yield();",""}){
 CAPTURE(one.what);
 CAPTURE(turn);
-const std::int64_t before=asAddLargeMemory(0);
+const std::int64_t before=asAddHeldMemory(0);
 GarbageFixture loop;
 CHECK(loop.run(("string g_text;\nclass small{small@ other;}\narray<small@> g_alive;\nclass big{big@ me;"+one.holds+"big(){@me=this;"+one.fill+"}}\n"
 "void main(){for(int i=0;i<3000;++i)g_alive.insert_last(small());g_text=\"a\";while(g_text.length()<262144)g_text+=g_text;for(int i=0;i<600;++i){{big b;}measure();"+turn+"}}\n").c_str())==MainEnd::finished);
@@ -2296,9 +2296,62 @@ CHECK(loop.most_bytes-before<2*32*1048576);
 }
 }
 
-TEST_CASE("what the arrays, strings and dictionaries say of their large blocks comes to nothing when they are gone")
+TEST_CASE("objects with hundreds of handles do not pile up, alone or beside many that live")
 {
-const std::int64_t before=asAddLargeMemory(0);
+struct Case{
+int handles;
+int alive;
+int made;
+};
+// A search looks at every handle, so there is more to do for each new object the more handles it has.
+for(const Case one:{Case{300,5000,25000},Case{700,1000,16000},Case{2000,500,9000}}){
+for(const char* turn:{"","yield();","wait(1);"}){
+CAPTURE(one.handles);
+CAPTURE(turn);
+GarbageFixture loop;
+CHECK(loop.run(("class tile{tile@ next;}\narray<tile@> g_alive;array<tile@> g_pattern;\nclass level{level@ me;array<tile@> tiles;level(){@me=this;tiles=g_pattern;}}\n"
+"void main(){for(int i=0;i<"+std::to_string(one.alive)+";++i)g_alive.insert_last(tile());for(int i=0;i<"+std::to_string(one.handles)+";++i)g_pattern.insert_last(g_alive[i%g_alive.length()]);\n"
+"for(int i=0;i<"+std::to_string(one.made)+";i+=5){for(int k=0;k<5;++k){level l;}measure();"+turn+"}}\n").c_str())==MainEnd::finished);
+// The objects pay for the search once two times this many have been added, and it ends before there is a third. Some are new meanwhile.
+const int added=std::max(1024,one.alive/2);
+CHECK(loop.most<static_cast<asUINT>(one.alive+3*added+1000));
+}
+}
+}
+
+TEST_CASE("garbage that holds many small blocks does not pile up either")
+{
+for(const char* turn:{"","yield();"}){
+CAPTURE(turn);
+GarbageFixture loop;
+// Each shelf holds a tenth of a megabyte, in strings of 200 bytes. By their number they are nothing beside those that are alive.
+CHECK(loop.run((std::string("class small{small@ other;}\narray<small@> g_alive;\nclass shelf{shelf@ me;array<string> books;shelf(){@me=this;string text=\"0123456789\";for(int i=0;i<4;++i)text+=text;text+=\"end\";for(int i=0;i<500;++i)books.insert_last(text+i);}}\n"
+"void main(){for(int i=0;i<20000;++i)g_alive.insert_last(small());for(int i=0;i<3000;++i){{shelf s;}measure();")+turn+"}}\n").c_str())==MainEnd::finished);
+CHECK(loop.most>20000);
+CHECK(loop.most<20000+1000);
+}
+}
+
+TEST_CASE("room that native code makes in an array counts as held")
+{
+zodiac_test::ScriptFixture fixture;
+asITypeInfo* const type=fixture.engine->GetTypeInfoByDecl("array<int>");
+REQUIRE(type!=nullptr);
+zodiac::ScriptArray* const array=zodiac::ScriptArray::create(type);
+REQUIRE(array!=nullptr);
+const std::int64_t before=asAddHeldMemory(0);
+REQUIRE(array->try_reserve(100000));
+CHECK(asAddHeldMemory(0)-before==400000);
+array->release();
+CHECK(asAddHeldMemory(0)<=before);
+}
+
+TEST_CASE("what the arrays, strings and dictionaries say they hold comes to nothing when they are gone")
+{
+std::int64_t before=0;
+// The types keep some blocks for the next ones, which count as held, so the second time tells.
+for(int time=0;time<2;++time){
+before=asAddHeldMemory(0);
 {
 LoopFixture loop;
 CHECK(loop.run("string g_held;\n"
@@ -2308,10 +2361,11 @@ CHECK(loop.run("string g_held;\n"
 "string s=\"x\";while(s.length()<100000)s+=s;string t=s;t+=\"end\";t=t.replace(\"xx\",\"yyy\");s=t.left(5000);t=\"\";g_held=s+s;\n"
 "dictionary d;for(int i=0;i<3000;++i)d.set(\"\"+i,i);dictionary e=d;d.clear();for(int i=0;i<2000;++i)e.remove(\"\"+i);e.set(\"text\",g_held);d=e;\n"
 "}\n")==MainEnd::finished);
-CHECK(asAddLargeMemory(0)-before>=10000);
+CHECK(asAddHeldMemory(0)-before>=10000);
 CHECK(loop.lines.empty());
 }
-CHECK(asAddLargeMemory(0)==before);
+}
+CHECK(asAddHeldMemory(0)==before);
 }
 
 TEST_CASE("garbage does not pile up when every sleep ends early")
@@ -2413,11 +2467,13 @@ CHECK(loop.host.sleeps.size()==50);
 }
 
 namespace {
-// A native object of the engine's garbage collection that refers to nothing and counts how often it is looked at.
+// A native object of the engine's garbage collection that counts how often it is looked at. It holds nothing, but tells of as many references as
+// a test wants, to something the collection does not know.
 struct Watched{
 int references=1;
 bool flag=false;
 static inline int looks=0;
+static inline int told=0;
 void add_ref()
 {
 ++references;
@@ -2431,7 +2487,11 @@ if(--references==0)delete this;
 int count() const{return references;}
 void set_flag(){flag=true;}
 bool get_flag() const{return flag;}
-void enumerate(asIScriptEngine*){++looks;}
+void enumerate(asIScriptEngine* engine)
+{
+++looks;
+for(int i=0;i<told;++i)engine->GCEnumCallback(&told);
+}
 void let_go(asIScriptEngine*){}
 static Watched* make()
 {
@@ -2443,6 +2503,7 @@ return made;
 static void add_to(asIScriptEngine* engine)
 {
 looks=0;
+told=0;
 REQUIRE(engine->RegisterGlobalFunction("void forget_looks()",asFUNCTION(+[]{looks=0;}),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterObjectType("watched",0,asOBJ_REF|asOBJ_GC)>=0);
 REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_FACTORY,"watched@ f()",asFUNCTION(make),asCALL_CDECL)>=0);
@@ -2565,6 +2626,88 @@ most=std::max(most,looks-noted);
 }
 CHECK(most>0);
 CHECK(most<=256);
+// 1000 references each: 32 for each step on average, and those of the last one looked at.
+Watched::told=1000;
+most=0;
+for(int i=0;i<60;++i){
+const int looks=call("void make()");
+most=std::max(most,looks-noted);
+}
+CHECK(most>0);
+CHECK(most<=256*32/1000+2);
+Watched::told=0;
+}
+
+TEST_CASE("a queue does not grow in calls that end, each with a part of the collection")
+{
+// Nothing but the engine's own steps, for each new object and at the end of each call. They belong to the one search there is.
+zodiac_test::ScriptFixture fixture;
+asIScriptModule* const module=fixture.engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test",
+"class job{job@ next;}\njob@ g_first=job();job@ g_last=g_first;\n"
+"void begin(){for(int i=1;i<2000;++i)add();}\n"
+"void add(){@g_last.next=job();@g_last=g_last.next;}\n"
+"void turn(){for(int i=0;i<20;++i){add();@g_first=g_first.next;}}\n")>=0);
+REQUIRE(module->Build()>=0);
+const auto call=[&](const char* declaration){
+asIScriptContext* const context=fixture.engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl(declaration))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+fixture.engine->ReturnContext(context);
+asUINT count=0;
+fixture.engine->GetGCStatistics(&count);
+return count;
+};
+call("void begin()");
+asUINT most=0;
+for(int i=0;i<4000;++i)most=std::max(most,call("void turn()"));
+CHECK(most>=2000);
+CHECK(most<2*(2000+2*1024));
+}
+
+TEST_CASE("a piece of the search ends behind the references of one object")
+{
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+Watched::add_to(engine);
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","array<watched@> g_all;\nvoid fill(){for(int i=0;i<500;++i)g_all.insert_last(watched());}\n")>=0);
+REQUIRE(module->Build()>=0);
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void fill()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+// The scheduler looks at the clock behind each piece, so what counts is all the work there is, not the number of steps.
+Watched::told=100;
+Watched::looks=0;
+int most=0;
+int before=0;
+bool more=true;
+bool start=true;
+while(more){
+more=engine->GarbageCollect(start?asGC_OLD_OBJECTS|asGC_START_SEARCH:asGC_OLD_OBJECTS,64)==1;
+start=false;
+most=std::max(most,Watched::looks-std::exchange(before,Watched::looks));
+}
+CHECK(Watched::looks==1000);
+CHECK(most==1);
+Watched::told=0;
+}
+
+TEST_CASE("no single object pays for a whole search")
+{
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+static int most=0;
+most=0;
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void note_looks()",asFUNCTION(+[]{most=std::max(most,Watched::looks);}),asCALL_CDECL)>=0);
+CHECK(loop.run("class pair{pair@ other;}\narray<watched@> g_map;array<array<uint8>@> g_pictures;\n"
+"void main(){for(int i=0;i<100000;++i)g_map.insert_last(watched());for(int i=0;i<3000;++i)wait(5);\n"
+// 20 megabytes each, so the search has begun with the second, and the next ones have to push it on.
+"for(int i=0;i<4;++i){array<uint8> picture(20000000);g_pictures.insert_last(picture);forget_looks();pair p;note_looks();}}\n")==MainEnd::finished);
+CHECK(most<=8192);
 }
 
 TEST_CASE("a long wait that events interrupt begins no search, since no script has run")
@@ -2591,6 +2734,158 @@ GarbageFixture loop;
 CHECK(loop.run((classes+"int g_wrong=0;\nvoid main(){make(400,-1);while(g_order.length()<400)wait(5);\n"
 "for(int i=0;i<399;++i)if(g_order[i]!=i)++g_wrong;if(g_order[399]!=1399)++g_wrong;}\n").c_str())==MainEnd::finished);
 CHECK(loop.number("g_wrong")==0);
+}
+
+namespace {
+// Items know their number in every way an object can hold something. whole() looks at all of it; gone() is called by the destructor.
+constexpr const char* item_classes=
+"array<int> g_gone(4000);int g_wrong=0;\n"
+"class item{int number;string name;dictionary facts;array<item@> bag;item@ mate;enemy@ owner;\n"
+"item(int n,bool more){number=n;name=\"the item number \"+n;facts.set(\"number\",n);if(more){@mate=item(n+1000,false);bag.insert_last(item(n+2000,false));facts.set(\"further\",@item(n+3000,false));}}\n"
+"~item(){++g_gone[number];if(!whole(this,false))++g_wrong;}}\n"
+"bool whole(item@ i,bool more){int n=0;if(i.name!=\"the item number \"+i.number||!i.facts.get(\"number\",n)||n!=i.number)return false;if(!more)return true;\n"
+"item@ further;return i.mate !is null&&whole(i.mate,false)&&i.mate.number==n+1000&&i.bag.length()==1&&whole(i.bag[0],false)&&i.facts.get(\"further\",@further)&&whole(further,false)&&further.number==n+3000;}\n"
+"int gone(int from,int to,int times){int count=0;for(int i=from;i<to;++i)if(g_gone[i]==times)++count;return count;}\n"
+"array<item@> g_ground;\n"
+"void turns(int count){for(int i=0;i<count;++i)wait(5);}\n";
+}
+
+TEST_CASE("what a destructor saves from the garbage stays whole as long as the script holds it, and goes once behind it")
+{
+struct Case{
+std::string what;
+std::string enemy;
+// How many of the 200 enemies are saved with their items. In such a ring either destructor may be the first, so the item's may have run.
+int enemies_kept;
+};
+const Case cases[]={
+{"a thing an enemy carries that holds itself","enemy@ target;enemy(int n){@target=this;@carries=item(n,true);}~enemy(){++g_enemies;g_ground.insert_last(carries);}",0},
+{"a thing an enemy carries that nothing holds","enemy(int n){@carries=item(n,true);}~enemy(){++g_enemies;g_ground.insert_last(carries);}",0},
+{"a thing in a ring with its enemy","enemy(int n){@carries=item(n,true);@carries.owner=this;}~enemy(){++g_enemies;g_ground.insert_last(carries);}",200},
+{"a thing taken out of another object","pocket@ p;enemy(int n){@p=pocket();@p.back=this;@p.thing=item(n,true);}~enemy(){++g_enemies;g_ground.insert_last(p.thing);@p.thing=null;}",0},
+{"a thing behind two others","enemy@ target;array<pocket@> pockets;enemy(int n){@target=this;pockets.insert_last(pocket());@pockets[0].thing=item(n,true);}~enemy(){++g_enemies;g_ground.insert_last(pockets[0].thing);}",0},
+{"the enemy itself","enemy(int n){@carries=item(n,true);@carries.owner=this;}~enemy(){++g_enemies;g_saved.insert_last(this);g_ground.insert_last(carries);}",200},
+{"an enemy that keeps nothing but itself","enemy(int n){@carries=item(n,true);}~enemy(){++g_enemies;g_saved.insert_last(this);}",0}};
+for(const Case& one:cases){
+for(const bool at_once:{true,false}){
+CAPTURE(one.what);
+CAPTURE(at_once);
+GarbageFixture loop;
+CHECK(loop.run((std::string(item_classes)+
+"int g_enemies=0;int g_whole=0;int g_early=0;int g_left=0;int g_twice=0;int g_never=0;int g_owners=0;\narray<enemy@> g_alive;array<enemy@> g_saved;\n"
+"class pocket{item@ thing;enemy@ back;}\nclass enemy{item@ carries;"+one.enemy+"}\n"
+"void look(){g_whole=0;g_owners=0;for(int i=0;i<g_ground.length();++i){if(whole(g_ground[i],true))++g_whole;if(g_ground[i].owner !is null&&g_ground[i].owner.carries is g_ground[i])++g_owners;}}\n"
+"void main(){for(int i=0;i<200;++i)g_alive.insert_last(enemy(i));turns(200);\n"
+// Searches go on while the ground still holds everything.
++(at_once?"g_alive.clear();":"while(g_alive.length()>0){g_alive.remove_last();wait(5);}")+"turns(1200);int first="+(one.enemies_kept?"1000":"0")+";g_early=4000-first-gone(first,4000,0);\n"
+"if(g_ground.length()==0)for(int i=0;i<g_saved.length();++i)g_ground.insert_last(g_saved[i].carries);look();\n"
+"g_ground.clear();g_saved.clear();turns(1200);g_left=gone(0,200,0)+gone(1000,1200,0)+gone(2000,2200,0)+gone(3000,3200,0);g_twice=800-g_left-gone(0,4000,1);}\n").c_str())==MainEnd::finished);
+CHECK(loop.noted=="");
+CHECK(loop.number("g_enemies")==200);
+CHECK(loop.number("g_whole")==200);
+CHECK(loop.number("g_owners")==one.enemies_kept);
+CHECK(loop.number("g_early")==0);
+CHECK(loop.number("g_left")==0);
+CHECK(loop.number("g_twice")==0);
+CHECK(loop.number("g_wrong")==0);
+CHECK(loop.known()<100);
+}
+}
+}
+
+TEST_CASE("in a small ring the destructor of what another one has just kept does not run")
+{
+GarbageFixture loop;
+CHECK(loop.run("int g_runs=0;int g_whole=0;array<link@> g_kept;\n"
+"class link{link@ next;string name;~link(){++g_runs;g_kept.insert_last(next);g_kept.insert_last(next.next);}}\n"
+"void ring(){link a;link b;link c;@a.next=b;@b.next=c;@c.next=a;a.name=\"one of the ring\";b.name=a.name;c.name=a.name;}\n"
+"void main(){for(int i=0;i<200;++i)ring();for(int i=0;i<1000;++i)wait(5);\n"
+"for(int i=0;i<g_kept.length();++i)if(g_kept[i].name==\"one of the ring\"&&g_kept[i].next.next.next is g_kept[i])++g_whole;}\n")==MainEnd::finished);
+CHECK(loop.noted=="");
+CHECK(loop.number("g_runs")==200);
+CHECK(loop.number("g_whole")==400);
+}
+
+TEST_CASE("one search destroys what its garbage has as members, not as handles, too")
+{
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","int g_gone=0;\n"
+"class inner{inner@ me;inner(){@me=this;}~inner(){++g_gone;}}\n"
+"class middle{inner a;middle@ me;middle(){@me=this;}~middle(){++g_gone;}}\n"
+"class outer{middle b;outer@ me;outer(){@me=this;}~outer(){++g_gone;}}\n"
+"void make(){for(int i=0;i<100;++i){outer o;}}\n")>=0);
+REQUIRE(module->Build()>=0);
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void make()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+// The search the engine had begun on its own is behind us. This one finds what is left, all of it.
+while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+CHECK(*static_cast<int*>(module->GetAddressOfGlobalVar(module->GetGlobalVarIndexByName("g_gone")))==300);
+asUINT count=0;
+engine->GetGCStatistics(&count);
+CHECK(count==0);
+}
+
+TEST_CASE("the search keeps up with references whose memory nobody has told of, and many of what lives cost little")
+{
+{
+// 300 references with each new object, and next to no memory
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+Watched::told=300;
+CHECK(loop.run("class holder{holder@ me;watched@ held;holder(){@me=this;@held=watched();}}\n"
+"void main(){for(int i=0;i<30000;++i){{holder h;}measure();}}\n")==MainEnd::finished);
+Watched::told=0;
+CHECK(loop.most>2000);
+CHECK(loop.most<3*1024+1000);
+}
+{
+// A million references that live, and small garbage beside them, which may grow to a sixteenth of that before the next search has to end
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+Watched::told=1000;
+CHECK(loop.run("class pair{pair@ other;}\narray<watched@> g_map;\n"
+"void main(){for(int i=0;i<1000;++i)g_map.insert_last(watched());for(int i=0;i<3000;++i)wait(5);forget_looks();\n"
+"for(int i=0;i<100000;++i){{pair a;pair b;@a.other=b;@b.other=a;}if(i%100==0)measure();}}\n")==MainEnd::finished);
+Watched::told=0;
+CHECK(Watched::looks<20000);
+CHECK(loop.most<1000+62500+5000);
+}
+}
+
+TEST_CASE("destructors that touch, relink or keep their neighbours in large rings leave nothing behind")
+{
+struct Case{
+std::string what;
+std::string destructor;
+};
+const Case cases[]={
+{"touch","next.touch();"},
+{"leave the ring","if(next !is null)@next.before=before;if(before !is null)@before.next=next;"},
+{"keep the next one","if(number%50==0)g_kept.insert_last(next);"},
+{"hand the next one on","if(before !is null)before.more.insert_last(next);"}};
+for(const Case& one:cases){
+CAPTURE(one.what);
+GarbageFixture loop;
+CHECK(loop.run((std::string("int g_made=0;int g_gone=0;int g_wrong=0;array<link@> g_kept;\n"
+"class link{int number;int looks=0;link@ before;link@ next;array<link@> more;string name;link(int n){number=n;name=\"number \"+n;++g_made;}void touch(){++looks;}~link(){++g_gone;if(name!=\"number \"+number)++g_wrong;")+one.destructor+"}}\n"
+"void ring(int size){link@ first=link(0);link@ last=first;for(int i=1;i<size;++i){link@ l=link(i);@l.before=last;@last.next=l;@last=l;}@last.next=first;@first.before=last;}\n"
+// What was kept goes on being held for a while, with the whole ring it is in.
+"void main(){for(int i=0;i<400;++i){ring(i%4==0?300:3);if(i%20==0)yield();for(int k=0;k<g_kept.length();++k)if(g_kept[k].name!=\"number \"+g_kept[k].number)++g_wrong;if(i%7==0)g_kept.clear();measure();}\n"
+// Each time something of a ring is kept, the rest of its destructors wait.
+"for(int k=0;k<10;++k){g_kept.clear();for(int i=0;i<1000;++i)wait(5);}}\n").c_str())==MainEnd::finished);
+CHECK(loop.noted=="");
+CHECK(loop.number("g_wrong")==0);
+CHECK(loop.number("g_made")==100*300+300*3);
+CHECK(loop.number("g_gone")==loop.number("g_made"));
+CHECK(loop.known()<100);
+if(one.what!="keep the next one")CHECK(loop.most<16000);
+}
 }
 
 namespace {

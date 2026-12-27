@@ -544,17 +544,23 @@ int counts[dictionary_block_kinds];
 };
 thread_local bool dictionary_blocks_closed=false;
 thread_local DictionaryBlocks dictionary_blocks{};
+// The sizes of Entry and Slot (asserted where they are complete, in the constructor).
+constexpr std::size_t entry_size=64;
+constexpr std::size_t index_slot_size=16;
 void release_dictionary_block(DictionaryBlock kind,void* block) noexcept
 {
 switch(kind){
 case DictionaryBlock::object:
 heap::release_aligned(block,alignof(Dictionary));
+heap::resized(sizeof(Dictionary),0);
 break;
 case DictionaryBlock::segment:
 heap::release_aligned(block,entry_alignment);
+heap::resized(first_segment_size*entry_size,0);
 break;
 default:
 heap::release(block);
+heap::resized((kind==DictionaryBlock::small_index?1:2)*min_index_size*index_slot_size,0);
 break;
 }
 }
@@ -564,6 +570,7 @@ dictionary_blocks_closed=true;
 for(int kind=0;kind<dictionary_block_kinds;++kind){
 while(counts[kind]>0)release_dictionary_block(static_cast<DictionaryBlock>(kind),blocks[kind][--counts[kind]]);
 }
+heap::settle();
 }
 // A cached block of kind, or nullptr.
 void* take_dictionary_block(DictionaryBlock kind) noexcept
@@ -594,8 +601,6 @@ else if(size==2*min_index_size)kind=DictionaryBlock::index;
 else return false;
 return true;
 }
-// Slot's size (asserted where Slot is complete, in the constructor).
-constexpr std::size_t index_slot_size=16;
 void release_index(void* index,std::uint32_t size) noexcept
 {
 if(!index)return;
@@ -611,7 +616,7 @@ heap::release(index);
 
 Dictionary::Dictionary(DictionaryCache& cache) noexcept:cache_(&cache),free_(no_entry),first_(no_entry),last_(no_entry)
 {
-static_assert(sizeof(Entry)==64&&sizeof(Slot)==index_slot_size&&alignof(Entry)==entry_alignment);
+static_assert(sizeof(Entry)==entry_size&&sizeof(Slot)==index_slot_size&&alignof(Entry)==entry_alignment);
 }
 
 Dictionary::~Dictionary()
@@ -636,7 +641,9 @@ void* Dictionary::operator new(std::size_t size)
 if(size==sizeof(Dictionary)){
 if(void* block=take_dictionary_block(DictionaryBlock::object))return block;
 }
-return heap::allocate_aligned_or_throw(size,alignof(Dictionary));
+void* const block=heap::allocate_aligned_or_throw(size,alignof(Dictionary));
+heap::resized(0,size);
+return block;
 }
 
 void Dictionary::operator delete(void* block) noexcept

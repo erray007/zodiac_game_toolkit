@@ -598,17 +598,6 @@ std::uint32_t counts[block_classes+block_large_classes];
 // Trivially destructible, so it stays usable after the cache is destroyed (strings freed by later destructors).
 thread_local bool block_cache_closed=false;
 thread_local BlockCache block_cache{};
-BlockCache::~BlockCache()
-{
-block_cache_closed=true;
-for(FreeBlock* head:heads){
-while(head){
-FreeBlock* next=head->next;
-heap::delete_block(static_cast<void*>(head));
-head=next;
-}
-}
-}
 static_assert(block_cache_bytes<=1024*1024,"one thread's String block cache stays under 1 MB");
 // The size class of a block of bytes bytes (bytes <= block_cache_top): class k < block_classes holds blocks of
 // (k+1)*block_class_step bytes, class block_classes+j blocks of 2*block_cache_limit << j.
@@ -624,6 +613,18 @@ return k<block_classes?(k+1)*block_class_step:(2*block_cache_limit)<<(k-block_cl
 inline std::uint32_t class_depth(std::size_t k) noexcept
 {
 return k<block_classes?block_cache_depth:block_large_depth;
+}
+BlockCache::~BlockCache()
+{
+block_cache_closed=true;
+for(std::size_t k=0;k<std::size(heads);++k){
+while(FreeBlock* head=heads[k]){
+heads[k]=head->next;
+heap::delete_block(static_cast<void*>(head));
+heap::resized(class_bytes(k),0);
+}
+}
+heap::settle();
 }
 // A block for capacity bytes and the NUL; capacity is raised to all the block holds.
 char* allocate_block(std::uint32_t& capacity)

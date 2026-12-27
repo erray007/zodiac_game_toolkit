@@ -9,7 +9,7 @@ A constructor that is interrupted later, when they are all there, changes nothin
 diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
 --- a/angelscript/source/as_scriptobject.cpp
 +++ b/angelscript/source/as_scriptobject.cpp
-@@ -660,6 +660,21 @@ int asCScriptObject::Release() const
+@@ -662,6 +662,21 @@ int asCScriptObject::Release() const
  	return r;
  }
 
@@ -31,7 +31,7 @@ diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scri
  void asCScriptObject::CallDestructor()
  {
  	// Only allow the destructor to be called once
-@@ -679,6 +694,9 @@ void asCScriptObject::CallDestructor()
+@@ -681,6 +696,9 @@ void asCScriptObject::CallDestructor()
  	while( ot )
  	{
  		int funcIndex = ot->beh.destruct;

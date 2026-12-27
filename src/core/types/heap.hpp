@@ -13,8 +13,9 @@
 //   kit or a game): every call is mimalloc's (mi_malloc, mi_calloc, mi_realloc, mi_free, the aligned forms; new_block is mi_new, which
 //   throws std::bad_alloc), with or without test hooks, so no block of these crosses into the C runtime's heap. bench_types routes the
 //   engine (asSetGlobalMemoryFunctions) and its global operator new and delete to mimalloc too. private_heap() is false there.
-// - resized() tells the engine's garbage collection of large blocks. The types call it for the blocks that hold their contents: an array's
-//   slots, a string's text, a dictionary's entries and index.
+// - resized() tells the engine's garbage collection how much memory the types hold. They call it for their objects and for the blocks that hold
+//   their contents: an array's slots, a string's text, a dictionary's entries and index. Not counted: a string's index of characters, and the
+//   String objects in an array or a list (32 bytes each at the most), which the engine allocates.
 #pragma once
 #include <cstddef>
 #include <cstdlib>
@@ -129,16 +130,13 @@ inline void delete_block(void* block) noexcept
 ::operator delete(block);
 }
 #endif
-// How large a block has to be to count for the garbage collection (asAddLargeMemory, cmake/patches/angelscript-paced-collection.patch), which
-// otherwise knows how many objects there are, but not what they hold. Smaller blocks, which are most, cost a comparison at the most.
-inline constexpr std::size_t large_block=4096;
-void add_large(std::ptrdiff_t bytes) noexcept;
-// A block of an array, a string or a dictionary was made (before is 0), changed its size or went (after is 0).
-inline void resized(std::size_t before,std::size_t after) noexcept
-{
-if(before<=large_block&&after<=large_block)return;
-add_large(static_cast<std::ptrdiff_t>(after>large_block?after:0)-static_cast<std::ptrdiff_t>(before>large_block?before:0));
-}
+// Tells the garbage collection (asAddHeldMemory, cmake/patches/angelscript-paced-collection.patch), which otherwise knows how many objects
+// there are, but not what they hold, that a block of an array, a string or a dictionary was made (before is 0), changed its size or went
+// (after is 0). Called where memory comes from the heap or goes back to it, so blocks in the types' caches count as held, and the common small
+// ones, which the caches serve, cost nothing.
+void resized(std::size_t before,std::size_t after) noexcept;
+// Passes on what this thread has gathered (the engine takes small changes together), for the end of a thread.
+void settle() noexcept;
 inline void* allocate_aligned_or_throw(std::size_t size,std::size_t alignment)
 {
 if(void* block=allocate_aligned(size?size:1,alignment))return block;

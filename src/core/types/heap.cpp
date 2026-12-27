@@ -1,12 +1,17 @@
-// zodiac::heap (see heap.hpp): what large blocks tell the garbage collection, and the private heap of Windows ZODIAC_TEST_HOOKS trees (in any
-// other build the calls are all inline in heap.hpp).
+// zodiac::heap (see heap.hpp): what the types tell the garbage collection, and the private heap of Windows ZODIAC_TEST_HOOKS trees (in any
+// other build the calls that allocate are all inline in heap.hpp).
 #include <core/types/heap.hpp>
 #include <angelscript.h>
 
 namespace zodiac::heap {
-void add_large(std::ptrdiff_t bytes) noexcept
+void resized(std::size_t before,std::size_t after) noexcept
 {
-asAddLargeMemory(bytes);
+if(before!=after)asAddHeldMemory(static_cast<asINT64>(after)-static_cast<asINT64>(before));
+}
+
+void settle() noexcept
+{
+asAddHeldMemory(0);
 }
 }
 
