@@ -51,16 +51,18 @@
 //   and so does a dictionary with as many entries, whatever they are; each counts as work.
 // - The engine's own collection stays on and works on the same search. It takes part each time a script makes an object, and when this falls
 //   behind, each new object pays its part of the work that is left, so the search ends before more than a set amount has been added. So
-//   memory stays bounded in a script that never waits too, whatever its objects look like. A search begins when half as much has been added as
-//   the last one left (at least 1024 objects or 16 MB), the objects pay from twice that on, and the search ends within as much again, or
-//   within a sixteenth of the handles there are, or 512 bytes for each object and 8 for each handle, if that is more. So with what is alive
-//   there are about two and a half times the objects and the memory in use, or a few thousand objects and some 50 MB more; with very many
-//   objects or handles alive more, as the search then has more to do. The worst of 119 random mixes held 420 MB, with 53 000 objects and some 5
-//   million handles alive that take about 80 MB. PayForObject in the patch says why this holds. Not counted: what heap::resized leaves
-//   out, and the memory of plugins.
+//   memory stays bounded in a script that never waits too, as long as its destructors come to an end with making objects. A search begins
+//   when half as much has been added as the last one left (at least 1024 objects or 16 MB), the objects pay from twice that on, and the
+//   search ends within as much again, or within a sixteenth of the handles there are, or 512 bytes for each object and 8 for each handle, if
+//   that is more. So with what is alive there are about two and a half times the objects and the memory in use, or a few thousand objects and
+//   some 50 MB more; with very many objects or handles alive more, as the search then has more to do. Where destructors make objects there may
+//   be M times that more, M being the objects that come of one the script makes, itself included. The worst of 119 random mixes, in which
+//   no destructor makes any, held 440 MB, with 3500 objects and 9 million handles alive that take some 70 MB themselves. PayForObject in the
+//   patch says why this holds. Not counted: what heap::resized leaves out, and the memory of plugins.
 // - An object that a destructor keeps, such as the item of a dying enemy, stays whole, with all it holds. In a ring, and for an object that
 //   keeps itself, its own destructor may have run by then; it does not run again. All destructors of the garbage run before any of it is
-//   broken, so one search ends whatever they keep, and what they kept does not count as left before a search has found it alive.
+//   broken, so one search ends whatever they keep. What they kept does not count as left before a search has found it alive, and then only as
+//   far as objects have been added since. Where each one hands on the next, a line of G objects takes G searches, and is garbage as long.
 // Destructors run there as in the clean-up of an ended coroutine: no coroutine is current, they may start, cancel and exit, and cannot
 // wait. The engine begins no collection within one.
 //
