@@ -380,7 +380,7 @@ Fixed, not yet reviewed: 0e6fb2f, 2b3b874, 40fcff6. Reported by the implementer:
 Questions for the owner from this, neither holds up the work:
 
 - A native function registered through the C interface with an `array<string>@` parameter seems to leak that array on each call. It is older than this work, read from the leak report and not fixed. 2026-12-27, the owner's decision: fix it, as a small task of its own after `on_exit` and before the keyboard.
-- Objects that a destructor makes in a ring while the game shuts down are not freed. It matters only at the very end. Is that acceptable?
+- Objects that a destructor makes in a ring while the game shuts down are not freed. It matters only at the very end. 2026-12-27, the owner's decision: it stays as it is.
 
 CI 52064067915 runs on 40fcff6. The third review comes after it.
 
