@@ -1,7 +1,8 @@
 // Tests what Zodiac's AngelScript patch cmake/patches/angelscript-long-format.patch does when memory runs out, without needing much
 // of it: the engine gets an allocator that refuses large blocks (asSetGlobalMemoryFunctions). asCString::Format, which writes the
 // engine's messages, must not use a buffer it did not get and keeps what its first attempt wrote; and ScriptRuntime still reports
-// "Exception '<text>' in '<function>'", the reason of a failed global initializer, when the message was cut and lost its end.
+// "Exception '<text>' in '<function>'", the reason of a failed global initializer, when the message was cut and lost its end. And a search
+// of the garbage collection (angelscript-paced-collection.patch) that does not get the memory for its lists must leave everything as it is.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
 #include <core/diagnostics.hpp>
@@ -134,7 +135,9 @@ zodiac_test::ScriptFixture fixture;
 asIScriptEngine* const engine=fixture.engine;
 asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
 REQUIRE(module->AddScriptSection("test","int g_gone=0;int g_wrong=0;array<pair@> g_all;array<pair@> g_lost;pair@ g_kept;\n"
-"class pair{pair@ other;string name=\"one of a pair\";~pair(){++g_gone;if(name!=\"one of a pair\")++g_wrong;@g_kept=other;}}\n"
+"class pair{pair@ other;string name=\"one of a pair\";~pair(){++g_gone;if(name!=\"one of a pair\")++g_wrong;if(!g_over)@g_kept=other;}}\n"
+// A destructor that puts something into a global while the engine shuts down leaves it there.
+"bool g_over=false;\nvoid end(){g_over=true;@g_kept=null;}\n"
 "void make(){for(int i=0;i<3000;++i){pair a;pair b;@a.other=b;@b.other=a;if(i%2==0)g_all.insert_last(a);else g_lost.insert_last(a);}}\n"
 "void lose(){g_lost.clear();}\n"
 "void look(){for(int i=0;i<g_all.length();++i)if(g_all[i].other.other !is g_all[i]||g_all[i].other.name!=\"one of a pair\")++g_wrong;if(g_kept !is null&&g_kept.other.other !is g_kept)++g_wrong;}\n")>=0);
@@ -167,6 +170,7 @@ search();
 call("look");
 CHECK(number("g_wrong")==0);
 CHECK(number("g_gone")==3000);
+call("end");
 }
 }
 

@@ -2941,10 +2941,12 @@ static int most=0;
 most=0;
 REQUIRE(loop.script.engine->RegisterGlobalFunction("void note_looks()",asFUNCTION(+[]{most=std::max(most,Watched::looks);}),asCALL_CDECL)>=0);
 // Lines of 50 rings of two, of which each keeps the next until another line does the same, so it takes all three rounds.
-CHECK(loop.run("class enemy{enemy@ next;enemy@ m;watched@ w;enemy(int i,enemy@ b){@next=b;@w=watched();if(i>=0){@m=enemy(-1,null);@m.m=this;}}~enemy(){if(next !is null)@g_last=next;}}\n"
-"enemy@ g_last;array<enemy@> g_all;\n"
+CHECK(loop.run("class enemy{enemy@ next;enemy@ m;watched@ w;enemy(int i,enemy@ b){@next=b;@w=watched();if(i>=0){@m=enemy(-1,null);@m.m=this;}}~enemy(){if(!g_over&&next !is null)@g_last=next;}}\n"
+"bool g_over=false;enemy@ g_last;array<enemy@> g_all;\n"
 "void main(){for(int i=0;i<600;++i){enemy@ e;for(int k=0;k<50;++k)@e=enemy(k,e);g_all.insert_last(e);}for(int i=0;i<3000;++i)wait(5);g_all.clear();\n"
-"for(int i=0;i<150000;++i){forget_looks();enemy e(0,null);note_looks();}}\n")==MainEnd::finished);
+"for(int i=0;i<150000;++i){forget_looks();enemy e(0,null);note_looks();}\n"
+// A destructor that puts something into a global while the game shuts down leaves it there.
+"g_over=true;@g_last=null;}\n")==MainEnd::finished);
 // The most one object pays, and the last step.
 CHECK(most<8192+64);
 }
