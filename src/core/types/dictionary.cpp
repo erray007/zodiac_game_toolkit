@@ -506,14 +506,15 @@ default:return false;
 
 void DictionaryValue::enum_references(asIScriptEngine* engine) noexcept
 {
-if(!type_||!payload_.object)return;
+void* reference=nullptr;
+if(type_&&payload_.object){
 const asQWORD flags=type_->GetFlags();
-if(flags&asOBJ_VALUE){
+if(!(flags&asOBJ_VALUE))reference=payload_.object;
 // Value types only hold references when they are garbage collected themselves.
-if(flags&asOBJ_GC)engine->ForwardGCEnumReferences(payload_.object,type_);
-return;
+else if(flags&asOBJ_GC)engine->ForwardGCEnumReferences(payload_.object,type_);
 }
-engine->GCEnumCallback(payload_.object);
+// Also without a reference: the collection counts these calls as its work, and a dictionary full of numbers takes as long to go over.
+engine->GCEnumCallback(reference);
 }
 
 void DictionaryValue::release_references(asIScriptEngine*) noexcept

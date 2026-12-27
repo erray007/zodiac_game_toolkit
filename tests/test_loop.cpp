@@ -2855,6 +2855,25 @@ CHECK(loop.number("g_runs")==200);
 CHECK(loop.number("g_whole")==400);
 }
 
+TEST_CASE("every entry of a dictionary is work for the search, also one that refers to nothing")
+{
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","array<dictionary@> g_all;\nvoid fill(){for(int i=0;i<50;++i){dictionary d;for(int k=0;k<1000;++k)d.set(\"\"+k,k);g_all.insert_last(d);}}\n")>=0);
+REQUIRE(module->Build()>=0);
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void fill()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+// The scheduler looks at the clock behind each piece. The search goes over each of the 50 dictionaries twice, and a piece is over behind one.
+int pieces=1;
+while(engine->GarbageCollect(pieces==1?asGC_OLD_OBJECTS|asGC_START_SEARCH:asGC_OLD_OBJECTS,64)==1)++pieces;
+CHECK(pieces>=100);
+}
+
 TEST_CASE("one search destroys what its garbage has as members, not as handles, too")
 {
 zodiac_test::ScriptFixture fixture;
