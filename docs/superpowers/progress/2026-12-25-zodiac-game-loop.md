@@ -394,7 +394,17 @@ Third review, of 8c9a272..40fcff6 by another reviewer: **not ready.** What the s
 - Nit, by reading: when memory runs out, the search's list and table drop entries silently, and a lookup could loop for ever.
 - The random test with saving destructors found nothing emptied, destroyed twice or leaked with the flags Zodiac uses. A loop full of rings makes about twice as many turns as with 8c9a272. 9 of 16 planted faults were caught; most of the others lie in the code named above, which can probably go.
 
-The fixes are being made, and reviewed again after that.
+Fixed, not yet reviewed: 358a973, 280c32c, 61fad0d, b1c2dd4. Reported by the implementer:
+
+- The destructors of all garbage run first, in groups, holders first, with nothing broken yet. Then all is counted again, and only what nobody holds is broken: at most three rounds in a search, usually one. What was spared counts as in use only when a later search has found it alive, so it puts no search off. The looks between destructors and the growing groups are gone; the patch is 1420 lines instead of 1550.
+- Of 60 random mixes of rings 40 grew on 40fcff6, up to 1017 MB in 5 s; none of 790 grows now, at most 24 MB, 400 of them on an earlier build of this design. 235 scripts of the three reviewers stay level, but for the one whose endless coroutines really are alive.
+- One exception stays: garbage outlives two searches while destructors keep making new objects that hold it. The hardest such chain, 200 levels deep, levels off at 131 MB with small objects and at 2.2 to 3.0 GB with 20 KB each.
+- The test "in a small ring the destructor of what another one has just kept does not run" was replaced: it checked a promise that `loop.md` does not give. Now all destructors of a ring run, once, and what they kept stays whole. In rare cases a kept item's destructor may already have run although it is in no ring; `loop.md` says so.
+- Entries of a dictionary count as work, also numbers: the longest pause beside 500 000 of them is 0.5 ms instead of 2.2. Finding alone and destroying alone are steps of the one search too. A search that gets no memory for its lists gives up and leaves everything as it is.
+- With a million objects alive a few turns still take 32 to 38 ms, when the list of objects moves; `loop.md` says so. After 60 000 objects with destructors die at once, clearing up takes 10 to 20 % longer in all.
+- 46 of 46 on the Linux preset, AddressSanitizer clean but for the known 812 bytes, `bench_types` level. 15 kinds of planted faults were caught, 2 not: one cannot be reached by a script, one lies in the engine's own code.
+
+CI 52101307020 runs on b1c2dd4. The fourth review comes after it.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
