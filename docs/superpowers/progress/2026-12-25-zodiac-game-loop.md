@@ -355,7 +355,19 @@ Fixed, not yet reviewed: e251a37, d22dfd5, 64eba1c, 8c9a272. Reported by the imp
 - Waits are as exact as before. A `yield` loop full of such objects makes 7 700 to 8 000 turns a second, before any fix 8 100 to 9 200; its longest turn is 0.7 ms instead of 8 to 10. With many living objects an idle game uses 0.17 s of CPU in 10 s instead of 0.06.
 - 46 of 46 on the Linux preset, clean AddressSanitizer runs of eight tests. `test_loop` takes about 10 s longer. `test_pack_mount` once ran into its limit of 30 s while probes loaded the machine; it passed four times after that.
 
-CI 52027892428 on 8c9a272 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 638 208 bytes, 1 536 more. The Windows gate: 47 operations within their limits, geometric mean 0.9966 against main. A 5 ms wait, median of 200, in the debug builds: 5.083 ms on Windows, 5.060 ms on Linux. The second review runs.
+CI 52027892428 on 8c9a272 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 638 208 bytes, 1 536 more. The Windows gate: 47 operations within their limits, geometric mean 0.9966 against main. A 5 ms wait, median of 200, in the debug builds: 5.083 ms on Windows, 5.060 ms on Linux.
+
+Second review, of 9d5ce82..8c9a272 by another reviewer: **not ready.** The queues are settled: 9 to 29 MB in the first reviewer's scripts, 8 to 46 MB in 11 new shapes. All figures are the reviewer's own, native on Linux.
+
+- Important 1, new with 8c9a272: memory grows without a limit when objects hold a few hundred handles each. Rings with 500 handles each and no wait reached 3265 MB in 90 s, 4 of 4 runs grew; 9d5ce82 stayed at 22 MB. With `yield` and 100 000 objects alive 1965 MB after 150 s, still rising. The cause: the 32 steps the engine takes per new object count the references looked at as well, so one array of 500 handles uses them up, and a search never catches up. 50 handles stay flat, and so do 5000. In a trial that counts references only for the scheduler's pieces, every shape stayed level; its effect on pauses was not measured.
+- Important 2: a destructor that hands on what its object carries, such as an enemy that drops its item into a global array, saves an item that is destroyed all the same: 200 of 200 items had lost their contents. In 9d5ce82 it was 198 of 200, or 1 of 200 when the enemies went at once. By reading, the original engine leaves the item whole. `loop.md` warns only about the dying object itself.
+- Minor 1: with many small objects alive, large data in rings piles up further than `loop.md:340` and `scheduler.hpp:52` say. With 200 000 alive: 640 MB without a wait, 520 with `yield`, 174 with `wait(1)`. It levels off.
+- Minor 2: large data in many small pieces, such as thousands of strings of 100 characters, is not counted. It levels off at 253 to 707 MB.
+- Minor 3: three planted faults survive the tests: the engine's steps at the end of an execution beside the one search, references not counted as work, and `try_reserve` without its count.
+- Nits: with 100 000 objects alive, one new object after 32 MB of new data takes 8 to 9 ms. `set_capacity(0)` in `array.cpp:782` seems to be reached by nothing.
+- Nothing alive was destroyed wrongly in a random test against real reachability, with 2.2 million objects in `zodiac run` and 900 seeds in C++. AddressSanitizer is clean on the four tests around it. Waits are as exact as before. The longest turn of a loop full of rings was 1.0 to 5.1 ms, not the 0.7 ms reported. 14 of 19 planted faults were caught. In `test_string_binding`, LeakSanitizer reports 812 bytes from a plugin's returned array; whether that is older is not known.
+
+The fixes are being made, and reviewed again after that.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
