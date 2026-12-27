@@ -42,15 +42,23 @@
 //   time, so events are taken in between. A turn follows each time, in which nobody runs.
 // - Where the loop never has such time, it takes a fifth of the running time, at most a millisecond at once.
 // - The work: a look at the objects made not long ago, once behind every turn in which a script ran; and a search for rings among the
-//   others, when many have been added or the large blocks of arrays, strings and dictionaries have grown much (the engine decides, see the
-//   patch and heap::resized), or when 200 times as long has passed as the last search took to look (to clean up does not count), but not
+//   others, when many have been added or the memory of the objects, arrays, strings and dictionaries has grown much (the engine decides, see
+//   the patch and heap::resized), or when 200 times as long has passed as the last search took to look (to clean up does not count), but not
 //   within a second of it, and after a minute at the latest. So where nothing new is made, searches of up to 0.3 seconds cost half a percent
 //   of the time. Without such objects there is no work and no look at the clock, and as long as no script runs nothing begins, so a waiting
 //   game sleeps.
-// - One piece is not divided: one object's destructor, and the references of one object, such as an array of a million handles.
-// - The engine's own collection stays on and works on the same search. It takes part each time a script makes an object, as far as needed when
-//   this falls behind, so memory also stays bounded in a script that never waits: by about two and a half times the objects that are alive or a
-//   few thousand, and by about twice the large blocks in use or some tens of megabytes, whichever is more.
+// - One piece is not divided: one object's destructor, and the references of one object. An array of 100 000 handles takes some milliseconds.
+// - The engine's own collection stays on and works on the same search. It takes part each time a script makes an object, and when this falls
+//   behind, each new object pays its part of the work that is left, so the search ends before more than a set amount has been added. So
+//   memory stays bounded in a script that never waits too, whatever its objects look like. A search begins when half as much has been added as
+//   the last one left (at least 1024 objects or 16 MB), the objects pay from twice that on, and the search ends within as much again, or
+//   within a sixteenth of the handles there are, or 512 bytes for each object and 8 for each handle, if that is more. So with what is alive
+//   there are about two and a half times the objects and the memory in use, or a few thousand objects and some 50 MB more; with very many
+//   objects or handles alive more, as the search then has more to do. The worst of 119 random mixes held 420 MB, with 53 000 objects and some 5
+//   million handles alive that take about 80 MB. PayForObject in the patch says why this holds. Not counted: what heap::resized leaves
+//   out, and the memory of plugins.
+// - An object that a destructor keeps, such as the item of a dying enemy, stays whole, with all it holds. In a ring, and for an object that
+//   keeps itself, its own destructor may have run by then; it does not run again.
 // Destructors run there as in the clean-up of an ended coroutine: no coroutine is current, they may start, cancel and exit, and cannot
 // wait. The engine begins no collection within one.
 //
