@@ -121,6 +121,55 @@ CHECK(returned<=kept);
 CHECK(std::strlen(string.AddressOf())==returned);
 }
 
+TEST_CASE("a search for garbage that does not get its memory leaves everything as it is, and the next one finds it all")
+{
+// The lists of a search are larger than this, and what the scripts here need is not.
+constexpr std::size_t small=10000;
+int without=1;
+// Refuses every list but the first ones, one more each time.
+for(int lists=0;without>0;++lists){
+CAPTURE(lists);
+REQUIRE(lists<100);
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","int g_gone=0;int g_wrong=0;array<pair@> g_all;array<pair@> g_lost;pair@ g_kept;\n"
+"class pair{pair@ other;string name=\"one of a pair\";~pair(){++g_gone;if(name!=\"one of a pair\")++g_wrong;@g_kept=other;}}\n"
+"void make(){for(int i=0;i<3000;++i){pair a;pair b;@a.other=b;@b.other=a;if(i%2==0)g_all.insert_last(a);else g_lost.insert_last(a);}}\n"
+"void lose(){g_lost.clear();}\n"
+"void look(){for(int i=0;i<g_all.length();++i)if(g_all[i].other.other !is g_all[i]||g_all[i].other.name!=\"one of a pair\")++g_wrong;if(g_kept !is null&&g_kept.other.other !is g_kept)++g_wrong;}\n")>=0);
+REQUIRE(module->Build()>=0);
+const auto call=[&](const char* name){
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByName(name))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+};
+const auto number=[&](const char* name){return *static_cast<int*>(module->GetAddressOfGlobalVar(module->GetGlobalVarIndexByName(name)));};
+const auto search=[&]{while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,1000000)==1){}};
+call("make");
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+// Only now is there garbage, so the search has none of the lists yet that it needs for destructors.
+call("lose");
+const int before=number("g_gone");
+{
+const LimitScope scope(small,lists);
+search();
+without=refused;
+}
+if(lists==0)CHECK(number("g_gone")==before);
+// There are more lists than these, or the test shows nothing.
+if(without==0)CHECK(lists>=5);
+call("look");
+CHECK(number("g_wrong")==0);
+search();
+search();
+call("look");
+CHECK(number("g_wrong")==0);
+CHECK(number("g_gone")==3000);
+}
+}
+
 TEST_CASE("a failed global initializer reports its exception's text when the engine had to cut the message")
 {
 constexpr std::string_view before="Exception '";

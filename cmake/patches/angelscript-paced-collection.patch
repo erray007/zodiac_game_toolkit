@@ -12,7 +12,8 @@ the first object of the chain, which touched the next one, and what is touched d
   asGC_OLD_OBJECTS and asGC_START_SEARCH (angelscript.h). core/loop/scheduler.cpp is that application.
 - There is one search, which every step belongs to, whoever takes it (SearchStep): it looks at the old objects, then it destroys what it found,
   including objects that only the collection still holds, so a chain goes in one search. Nothing destroys old objects while it looks, and it
-  does not look again before all is destroyed. The full cycle is as before.
+  does not look again before all is destroyed. So asGC_DETECT_GARBAGE and asGC_DESTROY_GARBAGE do the same as both together, also in the full
+  cycle, which is as before otherwise. A search that does not get the memory for its lists ends and leaves everything as it is.
 - A search begins when the old objects have become half as many again as the last one left, and at least 1024 more. So for each new object the
   searches look at a few at the most, however many live long. In the same way it begins when the bytes held have grown by half and at least
   16 MB: a few objects may hold much. Script objects count themselves, the application's types tell what they hold with asAddHeldMemory.
@@ -21,8 +22,9 @@ the first object of the chain, which touched the next one, and what is touched d
   for each object and reference that the last search left. So the search ends before there is more, for any number of objects, of references
   for each and of bytes, whether the application collects between the pieces or never gets to it. PayForObject has the figures and the reason.
 - An object goes before those that only it holds. Before, the order was that of their addresses.
-- An object that a destructor keeps stays whole, with all it holds (breakCircles_init). Where the garbage has destructors it goes in groups of
-  objects that can be reached from each other, the holders first, and what somebody outside a group holds is not garbage any more.
+- An object that a destructor keeps stays whole, with all it holds (breakCircles_init). All destructors of the garbage run first, in groups of
+  objects that can be reached from each other, the holders first. Then all is counted again, and only what nobody holds now is broken. What a
+  destructor kept does not count as left before the next search has found it alive, so it cannot put that off (EndSearch).
 - The search looks its objects up in a table instead of a tree, which makes it two to three times as fast.
 - The end of an execution takes at most 256 steps, not one for each object the script made.
 
@@ -83,28 +85,34 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
  	struct asSObjTypePair {void *obj; asCObjectType *type; asUINT seqNbr;};
 -	struct asSIntTypePair {int i; asCObjectType *type;};
 -	typedef asSMapNode<void*, asSIntTypePair> asSMapNode_t;
-+// Zodiac (altered source): an object the search looks at. i counts the references that are not accounted for; mark, low and kept are for the
-+// steps below.
-+	struct asSLooked {void *obj; asCObjectType *type; int i; int mark; int low; int kept;};
++// Zodiac (altered source): an object the search looks at. i counts the references that are not accounted for; mark and low are for the
++// groups below, ran says that its destructor has run.
++	struct asSLooked {void *obj; asCObjectType *type; int i; int mark; int low; int ran;};
 
  	enum egcDestroyState
  	{
-@@ -97,9 +98,76 @@ protected:
+@@ -87,6 +88,7 @@ protected:
+ 		clearCounters_init = 0,
+ 		clearCounters_loop,
+ 		buildMap_init,
++		clearPlaces_loop, // Zodiac (altered source)
+ 		buildMap_loop,
+ 		countReferences_init,
+ 		countReferences_loop,
+@@ -97,9 +99,74 @@ protected:
  		verifyUnmarked_loop,
  		breakCircles_init,
  		breakCircles_loop,
 -		breakCircles_haveGarbage
-+// Zodiac (altered source): where the garbage has destructors it is destroyed in groups, see breakCircles_init.
++// Zodiac (altered source): where the garbage has destructors they run in groups, see breakCircles_init.
 +		findGroups_loop,
 +		nextGroup,
 +		groupFlag_loop,
 +		groupCount_loop,
-+		groupLive_loop1,
-+		groupGrow_loop,
-+		groupLive_loop2,
-+		groupVerify_loop,
++		groupCheck_loop,
 +		groupDestruct_loop,
-+		groupBreak_loop
++		groupLetGo_loop,
++		countAgain_loop
  	};
 
 +// Zodiac (altered source): the work in small pieces (asGC_NEW_OBJECTS and asGC_OLD_OBJECTS), which AddScriptObjectToGC takes a part in
@@ -167,7 +175,7 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
  	int            DestroyNewGarbage();
  	int            DestroyOldGarbage();
  	int            IdentifyGarbageWithCyclicRefs();
-@@ -119,7 +187,16 @@ protected:
+@@ -119,7 +186,15 @@ protected:
 
  	// This map holds objects currently being searched for cyclic references, it also holds a
  	// counter that gives the number of references to the object that the GC can't reach
@@ -177,15 +185,14 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 +	asCArray<asSLooked>                gcMap;
 +	asCArray<asUINT>                   gcPlaces;
 +	enum {isOut = -2147483647 - 1};
-+	void                               MakePlaces(asUINT objects);
 +	void                               AddToMap(void *obj, asCObjectType *type, int refs);
 +	asSLooked                         *FindInMap(void *obj);
-+	asSLooked                         *NextInMap();
++	bool                               NextInMap(asSLooked *&looked);
 +	void                               RemoveFromMap(asSLooked *looked);
 
  	// State variables
  	egcDestroyState                    destroyNewState;
-@@ -133,13 +210,58 @@ protected:
+@@ -133,13 +208,48 @@ protected:
  	asUINT                             numDetected;
  	asUINT                             numAdded;
  	asUINT                             seqAtSweepStart[3];
@@ -203,25 +210,16 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 +		look_count = 0,
 +		look_live,
 +		look_edges,
-+		look_groupCount,
-+		look_groupGrow,
-+		look_groupLive,
-+		look_groupTouched,
-+		look_self,
-+		look_kept
++		look_group,
++		look_letGo
 +	};
 +	void                     LookAtReferences(asSLooked *looked, egcLook what);
 +	static bool              HasDestructor(asCObjectType *type);
 +	void                     VisitForGroups(asSLooked *looked);
-+	bool                     IsHeld(asSLooked *looked);
-+	void                     Spare(asSLooked *looked);
-+	void                     CallDestructor(asSLooked *looked);
-+	void                     BreakReferences(asSLooked *looked, bool inGroups);
++	int                      GiveUp();
 +	egcLook                  lookFor;
-+	void                    *lookObject;
-+	int                      lookCount;
-+// Whether there is a destructor among the garbage. The objects whose destructor has run or whose references were broken, behind each of which a
-+// piece of work ends.
++// Whether a destructor has to run among the garbage. The objects whose destructor has run or whose references were broken, behind each of
++// which a piece of work ends.
 +	bool                     destructors;
 +	asUINT                   numStops;
 +// The walk that finds the groups: the objects on the way to the one it is at, with the length of edges below theirs, the references to go
@@ -233,19 +231,18 @@ diff --git a/angelscript/source/as_gc.h b/angelscript/source/as_gc.h
 +	asCArray<asSLooked*>     open;
 +	asCArray<asSLooked*>     groups;
 +	asCArray<asUINT>         groupEnds;
-+// The group that is destroyed: its mark, where it begins, the object the step is at, the next destructor, how often it was looked at again
-+// between two destructors, how often it has taken in others and whether it may now, how large it was at first, how far it may
-+// grow, and whether a destructor has run since the last look.
++// The group whose destructors run: its mark, where it begins, the object the step is at, and the references to it that are not accounted for,
++// and whether a destructor of it ran. Then the rounds of destructors in this search, how many objects are dead, how many were alive before
++// the first round, and the work the rounds add.
 +	int                      group;
 +	asUINT                   groupBegin;
 +	asUINT                   groupIdx;
-+	asUINT                   groupDestruct;
-+	asUINT                   groupLooks;
-+	asUINT                   groupGrown;
-+	bool                     groupMayGrow;
-+	asUINT                   groupSize;
-+	asUINT                   growTo;
++	int                      groupRefs;
 +	bool                     groupRan;
++	int                      rounds;
++	asUINT                   dead;
++	asUINT                   alive;
++	double                   stepsMore;
 
  	// Critical section for multithreaded access
  	DECLARECRITICALSECTION(gcCritical)   // Used for adding/removing objects
@@ -261,7 +258,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  #include "as_gc.h"
  #include "as_scriptengine.h"
-@@ -45,6 +47,43 @@
+@@ -45,6 +47,46 @@
 
  BEGIN_AS_NAMESPACE
 
@@ -294,18 +291,21 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	return asUINT(address*0x9E3779B97F4A7C15ull >> 32);
 +}
 +
-+// Also gives the memory back when it is much.
-+template<class T> static void Empty(asCArray<T> &array)
++// An empty list with room for that many, which it has without PushLast asking for memory. Gives back what is much too large.
++template<class T> static bool Reserve(asCArray<T> &array, asUINT count)
 +{
 +	array.SetLength(0);
-+	if( array.GetCapacity() > 65536 )
++	if( array.GetCapacity()/4 > count && array.GetCapacity() > 65536 )
 +		array.Allocate(0, false);
++	const bool enough = array.SetLengthNoConstruct(count);
++	array.SetLength(0);
++	return enough;
 +}
 +
  asCGarbageCollector::asCGarbageCollector()
  {
  	engine          = 0;
-@@ -57,6 +96,52 @@ asCGarbageCollector::asCGarbageCollector()
+@@ -57,6 +99,49 @@ asCGarbageCollector::asCGarbageCollector()
  	numAdded        = 0;
  	isProcessing    = false;
 
@@ -338,8 +338,6 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	bytesPaid         = 0;
 +	paidAhead         = 0;
 +	lookFor           = look_count;
-+	lookObject        = 0;
-+	lookCount         = 0;
 +	destructors       = false;
 +	numStops          = 0;
 +	referencesOwed    = 0;
@@ -347,13 +345,12 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	group             = 0;
 +	groupBegin        = 0;
 +	groupIdx          = 0;
-+	groupDestruct     = 0;
-+	groupLooks        = 0;
-+	groupGrown        = 0;
-+	groupMayGrow      = false;
-+	groupSize         = 0;
-+	growTo            = 0;
++	groupRefs         = 0;
 +	groupRan          = false;
++	stepsMore         = 0;
++	dead              = 0;
++	alive             = 0;
++	rounds            = 0;
 +
  	seqAtSweepStart[0] = 0;
  	seqAtSweepStart[1] = 0;
@@ -391,10 +388,12 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  				// Run a few steps of DestroyGarbage
  				int iter = (int)gcNewObjects.GetLength();
-@@ -180,6 +255,19 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+@@ -180,8 +255,22 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
 
  		isProcessing = true;
 
+-		bool doDetect  = (flags & asGC_DETECT_GARBAGE)  || !(flags & asGC_DESTROY_GARBAGE);
+-		bool doDestroy = (flags & asGC_DESTROY_GARBAGE) || !(flags & asGC_DETECT_GARBAGE);
 +// Zodiac (altered source): the work in small pieces.
 +		if( flags & (asGC_NEW_OBJECTS | asGC_OLD_OBJECTS) )
 +		{
@@ -408,44 +407,49 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +			return more;
 +		}
 +
- 		bool doDetect  = (flags & asGC_DETECT_GARBAGE)  || !(flags & asGC_DESTROY_GARBAGE);
- 		bool doDestroy = (flags & asGC_DESTROY_GARBAGE) || !(flags & asGC_DETECT_GARBAGE);
++// Zodiac (altered source): both always. The two are parts of one search, which destroying beside it would confuse.
++		const bool doDetect  = true;
++		const bool doDestroy = true;
 
-@@ -223,6 +311,18 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+ 		if( flags & asGC_FULL_CYCLE )
+ 		{
+@@ -223,6 +312,15 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
  					break;
  			}
 
 +// Zodiac (altered source): a search that was under way is over with this one.
-+			if( doDetect )
-+			{
-+				searchState     = search_idle;
-+				searchWanted    = false;
-+				searchAgain     = false;
-+				paying          = false;
-+				destroyOldState = destroyGarbage_init;
-+				oldObjectsLeft  = (asUINT)gcOldObjects.GetLength();
-+				heldLeft        = HeldMemory();
-+			}
++			searchState     = search_idle;
++			searchWanted    = false;
++			searchAgain     = false;
++			paying          = false;
++			destroyOldState = destroyGarbage_init;
++			oldObjectsLeft  = (asUINT)gcOldObjects.GetLength();
++			heldLeft        = HeldMemory();
 +
  			isProcessing = false;
  			LEAVECRITICALSECTION(gcCollecting);
  			return 0;
-@@ -231,6 +331,14 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
+@@ -231,16 +329,9 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
  		{
  			while( iterations-- > 0 )
  			{
+-				// Destroy the garbage that we know of
+-				if( doDestroy )
+-				{
+-					DestroyNewGarbage();
+-					DestroyOldGarbage();
+-				}
+-
+-				// Run another incremental step of the identification of cyclic references
+-				if( doDetect && gcOldObjects.GetLength() > 0 )
+-					IdentifyGarbageWithCyclicRefs();
 +// Zodiac (altered source): what the engine does on its own is part of the one search, see SearchStep.
-+				if( doDetect && doDestroy )
-+				{
-+					DestroyNewGarbage();
-+					OwnStep();
-+					continue;
-+				}
-+
- 				// Destroy the garbage that we know of
- 				if( doDestroy )
- 				{
-@@ -252,6 +360,283 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
++				DestroyNewGarbage();
++				OwnStep();
+ 			}
+ 		}
+
+@@ -252,6 +343,301 @@ int asCGarbageCollector::GarbageCollect(asDWORD flags, asUINT iterations)
  	return 1;
  }
 
@@ -472,6 +476,8 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	searchSteps       = 0;
 +	enumeratedAtStart = numEnumerated;
 +	countedObjects    = 0;
++	stepsMore         = 0;
++	alive             = asUINT(-1);
 +	searchState       = search_detect;
 +	detectState       = clearCounters_init;
 +	oldObjectsAtStart = (asUINT)gcOldObjects.GetLength();
@@ -489,6 +495,15 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	oldObjectsLeft  = oldObjectsAtStart > destroyed ? oldObjectsAtStart - destroyed : 0;
 +	if( oldObjectsLeft > length ) oldObjectsLeft = length;
 +	heldLeft        = heldAtStart > heldFreed ? heldAtStart - heldFreed : 0;
++	// What was dead and stays, because a destructor kept it, counts as added since, or it would put off the search that finds it dead again.
++	// Nobody knows its bytes, so they are taken to be its share. A destructor may have made an object that holds it, which the next search has
++	// to know, or it would take all behind that for alive.
++	if( alive < oldObjectsLeft )
++	{
++		MoveAllObjectsToOldList();
++		heldLeft       = asINT64(double(heldLeft)*alive/oldObjectsLeft);
++		oldObjectsLeft = alive;
++	}
 +	searchState     = search_idle;
 +	destroyOldState = destroyGarbage_init;
 +	paying          = false;
@@ -503,7 +518,13 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +//
 +// - A search of n old objects with r references between them takes at most about S = 8n steps and looks at E = 2r references: each reference
 +//   once to count it, and once more either to find what is alive or to destroy. What the script does meanwhile does not add to that, but for a
-+//   repetition where it moves objects from one holder to another. (Garbage with destructors takes up to 12 steps and 3 looks more.)
++//   repetition where it moves objects from one holder to another. Garbage with destructors takes up to 16 steps and 6 looks more in each of
++//   at most three rounds, usually one (breakCircles_init); that is added to the work once the search knows how much of it there is.
++// - Of the garbage that was there when it began, a search leaves only what the script holds again at its last count, because a destructor kept
++//   it, and what an object holds that a destructor has made. Nothing is spared for another reason, as the last round runs every destructor that
++//   is left, whatever the others kept. What is spared does not count in L and R before a search finds it alive (EndSearch), so it allows no
++//   more garbage and puts off no search. A destructor runs once, so one that keeps something can spare it once, and garbage lives for more
++//   searches than two only while destructors go on making objects that hold it.
 +// - Once twice as much has been added as a search begins at (AreOldObjectsMany), every new object pays, until the search has ended. It has to
 +//   end before the script has added A more, which depends only on what the last search left: L objects with R references. A is L/2 objects, at
 +//   least 1024 or R/16; or half as many bytes as there were, at least 16 MB or 512 L + 8 R. So each new object pays that part of the work
@@ -541,7 +562,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	const double steps      = 8.0*double(gcOldObjects.GetLength());
 +	const double references = 2.0*double(gcOldObjects.GetLength())*double(referencesPerObject)/256.0;
 +	const double done       = double(searchSteps) + double(numEnumerated - enumeratedAtStart);
-+	double left = steps + references - done;
++	double left = steps + references + stepsMore - done;
 +	if( left < steps/8 ) left = steps/8;
 +
 +	double mayObjects = oldObjectsLeft/2;
@@ -630,7 +651,8 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +// Nothing else looks at the old objects or destroys them, and the two never run side by side. When the first object of a dead chain went
 +// during a detection that had not got to it yet, the next one looked as if somebody outside still used it, and with it the whole chain; a
 +// queue grew for ever. When a detection began before all it found was destroyed, its own references kept that alive. What a script does
-+// meanwhile does no such harm: it cannot reach an object that was dead when the search began.
++// meanwhile does no such harm: it cannot reach an object that was dead when the search began, but through a destructor, and behind those all is
++// counted again.
 +void asCGarbageCollector::SearchStep()
 +{
 +	asASSERT(isProcessing);
@@ -729,56 +751,71 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  // TODO: Additional statistics to gather
  //
  //       - How many objects are added on average between each destroyed object
-@@ -634,21 +1019,25 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
- 		{
- 		case clearCounters_init:
- 			detectState = clearCounters_loop;
-+// Zodiac (altered source)
-+			Empty(way);
-+			Empty(wayEdges);
-+			Empty(edges);
-+			Empty(open);
-+			Empty(groups);
-+			Empty(groupEnds);
- 		break;
-
+@@ -639,17 +1025,17 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  		case clearCounters_loop:
  		{
  			// Decrease reference counter for all objects removed from the map
 -			asSMapNode<void*, asSIntTypePair> *cursor = 0;
 -			gcMap.MoveFirst(&cursor);
 -			if( cursor )
-+			while( gcMap.GetLength() )
++			if( gcMap.GetLength() )
  			{
 -				void *obj = gcMap.GetKey(cursor);
 -				asSIntTypePair it = gcMap.GetValue(cursor);
 -
 -				engine->CallObjectMethod(obj, it.type->beh.release);
-+				asSLooked looked = gcMap.PopLast();
-+				if( looked.mark == isOut )
-+					continue;
-
+-
 -				ReturnNode(gcMap.Remove(cursor));
-+				engine->CallObjectMethod(looked.obj, looked.type->beh.release);
++				for( asUINT n = 0; n < 64 && gcMap.GetLength(); n++ )
++				{
++					asSLooked looked = gcMap.PopLast();
++					if( looked.mark == isOut )
++						continue;
 
++					engine->CallObjectMethod(looked.obj, looked.type->beh.release);
++					break;
++				}
  				return 1;
  			}
-@@ -660,6 +1049,7 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+
+@@ -659,6 +1045,29 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+
  		case buildMap_init:
  			detectIdx = 0;
++// Zodiac (altered source): with room for those that become old meanwhile. What finds none counts as alive, like all that is not in the map.
++// Without the memory there is no search.
++			detectState = clearPlaces_loop;
++			rounds      = 0;
++			gcMapCursor = 0;
++			if( !Reserve(gcMap, asUINT(gcOldObjects.GetLength()) + asUINT(gcOldObjects.GetLength())/2 + 1024) ||
++				!Reserve(liveObjects, gcMap.GetCapacity()) )
++				return GiveUp();
++			{
++				asUINT size = 4096;
++				while( size < 2*gcMap.GetCapacity() )
++					size *= 2;
++				if( !Reserve(gcPlaces, size) )
++					return GiveUp();
++				gcPlaces.SetLengthNoConstruct(size);
++			}
++		break;
++
++		case clearPlaces_loop:
++			memset(&gcPlaces[gcMapCursor], 0, 4096*sizeof(asUINT));
++			gcMapCursor += 4096;
++			if( gcMapCursor < gcPlaces.GetLength() )
++				return 1;
  			detectState = buildMap_loop;
-+			MakePlaces((asUINT)gcOldObjects.GetLength()); // Zodiac (altered source)
  		break;
 
- 		case buildMap_loop:
-@@ -684,11 +1074,11 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -684,11 +1093,11 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  				if( gcObj.type->beh.gcGetRefCount )
  					refCount = engine->CallObjectMethodRetInt(gcObj.obj, gcObj.type->beh.gcGetRefCount);
 
 -				if( refCount > 1 )
 +// Zodiac (altered source): also one that only the GC holds. DestroyOldGarbage finds those one after the other when they hold each other in
 +// a long chain, in the worst case one in each pass over all objects, which is as good as never.
-+				if( refCount > 0 )
++				if( refCount > 0 && gcMap.GetLength() < gcMap.GetCapacity() )
  				{
 -					asSIntTypePair it = {refCount-1, gcObj.type};
 -
@@ -787,7 +824,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  					// Increment the object's reference counter when putting it in the map
  					engine->CallObjectMethod(gcObj.obj, gcObj.type->beh.addref);
-@@ -710,8 +1100,11 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -710,8 +1119,11 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
 
  		case countReferences_init:
  		{
@@ -800,16 +837,18 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  		}
  		break;
 
-@@ -728,28 +1121,33 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -728,28 +1140,35 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
 
  			// Any new objects created after this step in the GC cycle won't be
  			// in the map, and is thus automatically considered alive.
 -			if( gcMapCursor )
-+			if( asSLooked *looked = NextInMap() )
++			asSLooked *looked;
++			if( NextInMap(looked) )
  			{
 -				void *obj = gcMap.GetKey(gcMapCursor);
 -				asCObjectType *type = gcMap.GetValue(gcMapCursor).type;
 -				gcMap.MoveNext(&gcMapCursor, gcMapCursor);
++				if( looked == 0 ) return 1;
 +				void *obj = looked->obj;
 +				asCObjectType *type = looked->type;
 
@@ -819,7 +858,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +					LookAtReferences(looked, look_count);
  				}
 +// Zodiac (altered source): the first few say little of the others
-+				if( ++countedObjects >= 1024 || gcMapCursor == gcMap.GetLength() )
++				if( rounds == 0 && (++countedObjects >= 1024 || gcMapCursor == gcMap.GetLength()) )
 +					referencesPerObject = asQWORD(numEnumerated - enumeratedAtCount)*256/countedObjects;
 
  				// Allow the application to work a little
@@ -841,12 +880,13 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  			liveObjects.SetLength(0);
  			detectState = detectGarbage_loop1;
  		}
-@@ -765,18 +1163,13 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -765,18 +1184,15 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  			// references were not found in the map.
 
  			// Add all alive objects from the map to the liveObjects array
 -			if( gcMapCursor )
-+			if( asSLooked *looked = NextInMap() )
++			asSLooked *looked;
++			if( NextInMap(looked) )
  			{
 -				asSMapNode<void*, asSIntTypePair> *cursor = gcMapCursor;
 -				gcMap.MoveNext(&gcMapCursor, gcMapCursor);
@@ -856,6 +896,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 -
 -				bool gcFlag = engine->CallObjectMethodRetBool(obj, it.type->beh.gcGetFlag);
 -				if( !gcFlag || it.i > 0 )
++				if( looked == 0 ) return 1;
 +				bool gcFlag = engine->CallObjectMethodRetBool(looked->obj, looked->type->beh.gcGetFlag);
 +				if( !gcFlag || looked->i > 0 )
  				{
@@ -865,7 +906,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  				}
 
  				// Allow the application to work a little
-@@ -795,22 +1188,16 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -795,22 +1211,16 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  			// will be added to the liveObjects list.
  			if( liveObjects.GetLength() )
  			{
@@ -894,7 +935,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 
  				// Allow the application to work a little
  				return 1;
-@@ -821,8 +1208,11 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -821,8 +1231,12 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  		break;
 
  		case verifyUnmarked_init:
@@ -902,22 +943,25 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +			gcMapCursor = 0;
  			detectState = verifyUnmarked_loop;
 +// Zodiac (altered source)
-+			referencesLeft = numEnumerated - enumeratedAtLive;
-+			destructors    = false;
++			if( rounds == 0 ) referencesLeft = numEnumerated - enumeratedAtLive;
++			destructors = false;
++			dead        = 0;
  			break;
 
  		case verifyUnmarked_loop:
-@@ -830,19 +1220,15 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -830,19 +1244,18 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  			// In this step we must make sure that none of the objects still in the map
  			// has been touched by the application. If they have then we must run the
  			// detectGarbage loop once more.
 -			if( gcMapCursor )
-+			if( asSLooked *looked = NextInMap() )
++			asSLooked *looked;
++			if( NextInMap(looked) )
  			{
 -				void *gcObj = gcMap.GetKey(gcMapCursor);
 -				asCObjectType *type = gcMap.GetValue(gcMapCursor).type;
 -
 -				bool gcFlag = engine->CallObjectMethodRetBool(gcObj, type->beh.gcGetFlag);
++				if( looked == 0 ) return 1;
 +				bool gcFlag = engine->CallObjectMethodRetBool(looked->obj, looked->type->beh.gcGetFlag);
  				if( !gcFlag )
  				{
@@ -926,11 +970,12 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  				}
 -				else
 -					gcMap.MoveNext(&gcMapCursor, gcMapCursor);
-+				destructors = destructors || HasDestructor(looked->type); // Zodiac (altered source)
++				dead++; // Zodiac (altered source)
++				destructors = destructors || (!looked->ran && HasDestructor(looked->type));
 
  				// Allow the application to work a little
  				return 1;
-@@ -858,76 +1244,323 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -858,76 +1271,227 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
 
  		case breakCircles_init:
  		{
@@ -938,21 +983,36 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 -			detectState = breakCircles_loop;
 +			gcMapCursor = 0;
 +// Zodiac (altered source): destructors are the script's code, which may do what it likes with the garbage: also keep some of it, for example
-+// the item a dying enemy carried. An object must be whole for as long as somebody holds it. Without destructors nobody ever sees the garbage
-+// again, and its references are broken in any order. Otherwise it is destroyed in groups: a group is a single object, or objects that each
-+// can be reached from each other, so the groups form no rings (Tarjan's strongly connected components). A group goes before those it holds,
-+// so its destructors find them whole; the original took the objects in the order of their addresses. When its turn comes all that held it
-+// is gone, so any reference from outside the group belongs to somebody who has come to keep it, and it stays, and so do those it holds when
-+// their turn comes. Behind its destructors the group is looked at again, and only what is still held by nobody is broken.
++// the item a dying enemy carried. An object must be whole for as long as somebody holds it. So first the destructors run, and nothing is
++// broken yet. Then all is counted again, and what somebody holds now is alive, also when that is an object a destructor has just made. When no
++// destructor is left in the rest nobody ever sees it again, and its references are broken in any order.
++//
++// An object's destructor runs before those of the objects that only it holds, and not at all when somebody has come to hold it: then it waits
++// for the next round, or for the search that finds the object dead. The third round is the last and runs all that are left. So a search ends,
++// leaves only what somebody held at its last count, and an object whose destructor has run may live on only if it was in a ring, kept itself,
++// or was behind others that kept it only for a while.
 +			detectState = destructors ? findGroups_loop : breakCircles_loop;
-+			visited     = 0;
++			if( rounds == 0 )
++				alive = gcMap.GetLength() - dead;
++			if( destructors )
++			{
++				rounds++;
++				visited    = 0;
++				stepsMore += 16.0*dead + 6.0*dead*double(referencesPerObject)/256.0;
++			}
++			{
++				const asUINT count = destructors ? dead : 0;
++				if( !Reserve(way, count) || !Reserve(wayEdges, count) || !Reserve(edges, 0) ||
++					!Reserve(open, count) || !Reserve(groups, count) || !Reserve(groupEnds, count) )
++					return GiveUp();
++			}
 
  			// If the application has requested a callback for detected circular references,
  			// then make that callback now for all the objects in the list. This step is not
  			// done in incremental steps as it is only meant for debugging purposes and thus
  			// doesn't require interactivity
 -			if (gcMapCursor && circularRefDetectCallbackFunc)
-+			if (circularRefDetectCallbackFunc)
++			if (circularRefDetectCallbackFunc && !destructors)
  			{
 -				while (gcMapCursor)
 -				{
@@ -962,12 +1022,12 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 -
 -					gcMap.MoveNext(&gcMapCursor, gcMapCursor);
 -				}
-+				while (asSLooked *looked = NextInMap())
-+					circularRefDetectCallbackFunc(looked->type, looked->obj, circularRefDetectCallbackParam);
-
- 				// Reset iterator
+-
+-				// Reset iterator
 -				gcMap.MoveFirst(&gcMapCursor);
-+				gcMapCursor = 0;
++				for( asUINT n = 0; n < gcMap.GetLength(); n++ )
++					if( gcMap[n].mark != isOut )
++						circularRefDetectCallbackFunc(gcMap[n].type, gcMap[n].obj, circularRefDetectCallbackParam);
  			}
  		}
  		break;
@@ -980,15 +1040,40 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  			// these objects we need to force the breaking of the circle
  			// by having the objects release their references.
 -			if( gcMapCursor )
-+			if( asSLooked *looked = NextInMap() )
-+			{
-+				BreakReferences(looked, false);
-+
-+				// Allow the application to work a little
-+				return 1;
-+			}
-+			else
-+			{
++			asSLooked *looked;
++			if( NextInMap(looked) )
+ 			{
+-				numDetected++;
+-				void *gcObj = gcMap.GetKey(gcMapCursor);
+-				asCObjectType *type = gcMap.GetValue(gcMapCursor).type;
+-				if( type->flags & asOBJ_SCRIPT_OBJECT )
+-				{
+-					// For script objects we must call the class destructor before
+-					// releasing the references, otherwise the destructor may not
+-					// be able to perform the necessary clean-up as the handles will
+-					// be null.
+-					reinterpret_cast<asCScriptObject*>(gcObj)->CallDestructor();
+-				}
+-				engine->CallObjectMethod(gcObj, engine, type->beh.gcReleaseAllReferences);
+-
+-				gcMap.MoveNext(&gcMapCursor, gcMapCursor);
+-
+-				detectState = breakCircles_haveGarbage;
++				if( looked == 0 ) return 1;
++				if( !looked->ran )
++					numDetected++;
++				numStops++;
++				engine->CallObjectMethod(looked->obj, engine, looked->type->beh.gcReleaseAllReferences);
++				RemoveFromMap(looked);
++				engine->CallObjectMethod(looked->obj, looked->type->beh.release);
+
+ 				// Allow the application to work a little
+ 				return 1;
+ 			}
+ 			else
+ 			{
+-				// If no garbage was detected we can finish now
+-				if( detectState != breakCircles_haveGarbage )
 +				// Restart the GC
 +// Zodiac (altered source): what was destroyed stays among the old objects until DestroyOldGarbage frees it, so that comes before the next
 +// search.
@@ -1004,14 +1089,17 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +		{
 +			if( way.GetLength() == 0 )
 +			{
-+				asSLooked *looked = NextInMap();
-+				if( looked == 0 )
-+				{
-+					Empty(edges);
++				asSLooked *looked;
++				if( !NextInMap(looked) )
+ 				{
+-					// Restart the GC
+-					detectState = clearCounters_init;
+-					return 0;
 +					detectState = nextGroup;
 +					break;
-+				}
-+				if( looked->mark == 0 )
+ 				}
+-				else
++				if( looked && looked->mark == 0 )
 +					VisitForGroups(looked);
 +				return 1;
 +			}
@@ -1022,10 +1110,12 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +				asSLooked *to = edges.PopLast();
 +				const int mark = to->mark;
 +				if( mark == 0 )
-+				{
+ 				{
+-					// Restart the GC
+-					detectState = clearCounters_init;
 +					VisitForGroups(to);
-+					return 1;
-+				}
+ 					return 1;
+ 				}
 +				if( mark > 0 && mark < looked->low )
 +					looked->low = mark;
 +			}
@@ -1039,19 +1129,10 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +					from->low = looked->low;
 +			}
 +			if( looked->low == looked->mark )
- 			{
--				numDetected++;
--				void *gcObj = gcMap.GetKey(gcMapCursor);
--				asCObjectType *type = gcMap.GetValue(gcMapCursor).type;
--				if( type->flags & asOBJ_SCRIPT_OBJECT )
++			{
 +				asSLooked *member;
 +				do
- 				{
--					// For script objects we must call the class destructor before
--					// releasing the references, otherwise the destructor may not
--					// be able to perform the necessary clean-up as the handles will
--					// be null.
--					reinterpret_cast<asCScriptObject*>(gcObj)->CallDestructor();
++				{
 +					member = open.PopLast();
 +					member->mark = -int(groupEnds.GetLength()) - 1;
 +					groups.PushLast(member);
@@ -1064,233 +1145,105 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +
 +		case nextGroup:
 +		{
-+			const asUINT count = groupEnds.GetLength();
-+			if( count == 0 )
++			if( groupEnds.GetLength() == 0 )
 +			{
-+				detectState = clearCounters_init;
-+				return 0;
-+			}
-+			group = -int(count);
-+			groupEnds.PopLast();
-+			groupBegin    = count > 1 ? groupEnds[count-2] : 0;
-+			groupIdx      = groupBegin;
-+			groupDestruct = groupBegin;
-+			groupLooks    = 0;
-+			groupGrown    = 0;
-+			groupMayGrow  = true;
-+			groupSize     = groups.GetLength() - groupBegin;
-+			detectState   = groupFlag_loop;
-+			if( groups.GetLength() - groupBegin > 1 )
++				gcMapCursor = 0;
++				detectState = countAgain_loop;
 +				break;
+ 			}
++			group = -int(groupEnds.GetLength());
++			groupEnds.PopLast();
++			groupBegin  = groupEnds.GetLength() ? groupEnds[groupEnds.GetLength()-1] : 0;
++			groupIdx    = groupBegin;
++			groupRefs   = 0;
++			groupRan    = false;
++			detectState = rounds < 3 ? groupFlag_loop : groupDestruct_loop;
+ 		}
++		break;
 +
-+			// Most groups are a single object that nobody holds, which needs no more than this
-+			asSLooked *looked = groups[groupBegin];
-+			if( looked->mark == group )
++// Each of these goes over the objects of the group. First the references to them, but for those from groups that have let go, less those from
++// within the group. If any is left somebody holds one, and so all. The same if one was touched meanwhile, as the script may run between the
++// steps. Otherwise their destructors run, and when the same look finds that none of them kept any, the group lets go of what it holds.
++		case groupFlag_loop:
++		case groupCount_loop:
++		case groupCheck_loop:
++		case groupDestruct_loop:
++		case groupLetGo_loop:
++		{
++			asSLooked *looked = groups[groupIdx++];
++			if( detectState == groupFlag_loop )
 +			{
-+				if( IsHeld(looked) )
-+					return 1;
-+				if( HasDestructor(looked->type) )
-+				{
-+					groupDestruct++;
-+					CallDestructor(looked);
-+					if( IsHeld(looked) )
-+						return 1;
- 				}
--				engine->CallObjectMethod(gcObj, engine, type->beh.gcReleaseAllReferences);
-+				BreakReferences(looked, true);
++				groupRefs += engine->CallObjectMethodRetInt(looked->obj, looked->type->beh.gcGetRefCount) - 2 - looked->i;
++				engine->CallObjectMethod(looked->obj, looked->type->beh.gcSetFlag);
 +			}
-+			groups.SetLength(groupBegin);
-+			detectState = nextGroup;
-+			return 1;
++			else if( detectState == groupCount_loop )
++			{
++				if( groupRefs > 0 )
++					LookAtReferences(looked, look_group);
++			}
++			else if( detectState == groupCheck_loop )
++			{
++				if( !engine->CallObjectMethodRetBool(looked->obj, looked->type->beh.gcGetFlag) )
++					groupRefs = 1;
++			}
++			else if( detectState == groupDestruct_loop )
++			{
++				if( !looked->ran && HasDestructor(looked->type) )
++				{
++					looked->ran = 1;
++					groupRan    = true;
++					numDetected++;
++					numStops++;
++					reinterpret_cast<asCScriptObject*>(looked->obj)->CallDestructor();
++				}
++			}
++			else
++				LookAtReferences(looked, look_letGo);
++			if( groupIdx < groups.GetLength() )
++				return 1;
++
++			groupIdx = groupBegin;
++			if( detectState == groupFlag_loop )
++				detectState = groupCount_loop;
++			else if( detectState == groupCount_loop )
++				detectState = groupCheck_loop;
++			else if( detectState == groupCheck_loop && groupRefs <= 0 )
++				detectState = groupRan ? groupLetGo_loop : groupDestruct_loop;
++			else if( detectState == groupDestruct_loop && rounds < 3 )
++			{
++				groupRefs   = 0;
++				detectState = groupRan ? groupFlag_loop : groupLetGo_loop;
++				return 1;
++			}
++			else
++			{
++				groups.SetLength(groupBegin);
++				detectState = nextGroup;
++				return 1;
++			}
 +		}
 +		break;
 +
-+// The same steps as above, from buildMap_loop to verifyUnmarked_loop, for the objects of one group. Those that are held from outside are
-+// spared, with all in the group that they hold. The script may run between the steps, and it can reach those.
-+		case groupFlag_loop:
++		case countAgain_loop:
 +		{
-+			if( groupIdx < groups.GetLength() )
++			asSLooked *looked;
++			if( NextInMap(looked) )
 +			{
-+				asSLooked *looked = groups[groupIdx++];
-+				if( looked->mark == group )
++				if( looked )
 +				{
-+					looked->i = engine->CallObjectMethodRetInt(looked->obj, looked->type->beh.gcGetRefCount) - 2 - looked->kept;
-+					looked->low = 0;
++					looked->i    = engine->CallObjectMethodRetInt(looked->obj, looked->type->beh.gcGetRefCount) - 2;
++					looked->mark = 0;
 +					engine->CallObjectMethod(looked->obj, looked->type->beh.gcSetFlag);
 +				}
 +				return 1;
 +			}
-+			groupRan    = false;
-+			groupIdx    = groupBegin;
-+			detectState = groupCount_loop;
-+		}
-+		break;
-+
-+		case groupCount_loop:
-+		{
-+			if( groupIdx < groups.GetLength() )
-+			{
-+				asSLooked *looked = groups[groupIdx++];
-+				if( looked->mark == group && engine->CallObjectMethodRetBool(looked->obj, looked->type->beh.gcGetFlag) )
-+					LookAtReferences(looked, look_groupCount);
-+				return 1;
-+			}
-+			groupIdx    = groupBegin;
-+			liveObjects.SetLength(0);
-+			detectState = groupLive_loop1;
-+		}
-+		break;
-
--				gcMap.MoveNext(&gcMapCursor, gcMapCursor);
-+		case groupLive_loop1:
-+		{
-+			if( groupIdx < groups.GetLength() )
-+			{
-+				asSLooked *looked = groups[groupIdx++];
-+				if( looked->mark == group && (looked->i > 0 || !engine->CallObjectMethodRetBool(looked->obj, looked->type->beh.gcGetFlag)) )
-+				{
-+					looked->low = 1;
-+					liveObjects.PushLast(looked);
-+				}
-+				return 1;
-+			}
-+			groupIdx    = groupBegin;
-+			detectState = liveObjects.GetLength() && groupMayGrow ? groupGrow_loop : groupLive_loop2;
-+		}
-+		break;
-
--				detectState = breakCircles_haveGarbage;
-+// Somebody holds one of them. A destructor may have handed it to other garbage, say to a list that was empty when the groups were found, and
-+// that is among what the group holds. So before anything is spared the group takes in what it holds, as far as that is not many times as much
-+// as the group itself, and is looked at again. That may be done once behind a destructor, and 8 times for a group. Otherwise a ring whose
-+// destructors do so would lose only one object in each search.
-+		case groupGrow_loop:
-+		{
-+			if( groupIdx == groupBegin )
-+				growTo = groups.GetLength() + 4*groupSize + 64;
-+			if( groupIdx < groups.GetLength() )
-+			{
-+				asSLooked *looked = groups[groupIdx++];
-+				if( looked->mark == group )
-+					LookAtReferences(looked, look_groupGrow);
-+				return 1;
-+			}
-+			groupMayGrow = false;
-+			groupGrown++;
-+			groupIdx     = groupBegin;
-+			detectState  = groupFlag_loop;
-+		}
-+		break;
-
--				// Allow the application to work a little
-+		case groupLive_loop2:
-+		{
-+			if( liveObjects.GetLength() )
-+			{
-+				asSLooked *looked = reinterpret_cast<asSLooked*>(liveObjects.PopLast());
-+				Spare(looked);
-+				LookAtReferences(looked, look_groupLive);
- 				return 1;
- 			}
--			else
-+			groupIdx    = groupBegin;
-+			detectState = groupVerify_loop;
-+		}
-+		break;
-+
-+		case groupVerify_loop:
-+		{
-+			if( groupIdx < groups.GetLength() )
- 			{
--				// If no garbage was detected we can finish now
--				if( detectState != breakCircles_haveGarbage )
-+				asSLooked *looked = groups[groupIdx++];
-+				if( looked->mark == group && !engine->CallObjectMethodRetBool(looked->obj, looked->type->beh.gcGetFlag) )
- 				{
--					// Restart the GC
--					detectState = clearCounters_init;
--					return 0;
-+					groupIdx    = groupBegin;
-+					detectState = groupLive_loop1;
- 				}
--				else
-+				return 1;
-+			}
-+			groupIdx    = groupBegin;
-+			detectState = groupDestruct < groups.GetLength() ? groupDestruct_loop : groupBreak_loop;
-+		}
-+		break;
-+
-+// The destructors of the group, all before anything of it is broken. Behind one that has touched another object of the group, the group is
-+// looked at again, as that may be one it keeps, whose own destructor must not run then. That would take the square of the number of objects in
-+// a large ring where each destructor touches its neighbour, so in a group of more than 16 it is done 8 times, and only for what the object
-+// itself refers to. Otherwise the destructor of an object may run although another one has just kept it. It stays whole all the same.
-+		case groupDestruct_loop:
-+		{
-+			const asUINT size  = groups.GetLength() - groupBegin;
-+			const bool   again = size <= 16 || groupLooks < 8;
-+			if( groupDestruct < groups.GetLength() )
-+			{
-+				asSLooked *looked = groups[groupDestruct];
-+				if( looked->mark != group || !HasDestructor(looked->type) )
- 				{
--					// Restart the GC
--					detectState = clearCounters_init;
-+					groupDestruct++;
- 					return 1;
- 				}
-+				bool touched = again && groupRan && !engine->CallObjectMethodRetBool(looked->obj, looked->type->beh.gcGetFlag);
-+				if( !touched )
-+				{
-+					groupDestruct++;
-+					CallDestructor(looked);
-+					groupRan     = true;
-+					groupMayGrow = groupGrown < 8;
-+					if( again && size <= 16 )
-+					{
-+						for( asUINT n = groupDestruct; n < groups.GetLength() && !touched; n++ )
-+						{
-+							const asSLooked *other = groups[n];
-+							touched = other->mark == group && !engine->CallObjectMethodRetBool(other->obj, other->type->beh.gcGetFlag);
-+						}
-+					}
-+					else if( again )
-+					{
-+						lookCount = 0;
-+						LookAtReferences(looked, look_groupTouched);
-+						touched = lookCount > 0;
-+					}
-+				}
-+				if( touched )
-+				{
-+					groupLooks++;
-+					groupIdx    = groupBegin;
-+					detectState = groupFlag_loop;
-+				}
-+				return 1;
- 			}
-+			groupIdx    = groupBegin;
-+			detectState = groupRan ? groupFlag_loop : groupBreak_loop;
- 		}
-+		break;
-+
-+		case groupBreak_loop:
-+		{
-+			if( groupIdx < groups.GetLength() )
-+			{
-+				asSLooked *looked = groups[groupIdx++];
-+				if( looked->mark == group )
-+					BreakReferences(looked, true);
-+				return 1;
-+			}
-+			groups.SetLength(groupBegin);
-+			detectState = nextGroup;
++			detectState = countReferences_init;
 +		}
 +		break;
  		} // switch
  	}
 
-@@ -935,35 +1568,140 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+@@ -935,35 +1499,77 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
  	UNREACHABLE_RETURN;
  }
 
@@ -1320,91 +1273,22 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +void asCGarbageCollector::VisitForGroups(asSLooked *looked)
 +{
 +	looked->mark = looked->low = ++visited;
++	looked->i    = 0;
 +	open.PushLast(looked);
 +	way.PushLast(looked);
 +	wayEdges.PushLast(edges.GetLength());
 +	LookAtReferences(looked, look_edges);
 +}
 +
-+// Whether somebody holds a single object: more than the GC, the map, those that are gone but keep it as their member until they are freed, and
-+// the object itself.
-+bool asCGarbageCollector::IsHeld(asSLooked *looked)
++// Ends the search without having found anything, and leaves all as it is.
++int asCGarbageCollector::GiveUp()
 +{
-+	const int others = engine->CallObjectMethodRetInt(looked->obj, looked->type->beh.gcGetRefCount) - 2 - looked->kept;
-+	if( others <= 0 )
-+		return false;
-+	lookObject = looked->obj;
-+	lookCount  = 0;
-+	LookAtReferences(looked, look_self);
-+	return others > lookCount;
-+}
-+
-+// The object is not garbage any more.
-+void asCGarbageCollector::Spare(asSLooked *looked)
-+{
-+	RemoveFromMap(looked);
-+	engine->CallObjectMethod(looked->obj, looked->type->beh.release);
-+}
-+
-+void asCGarbageCollector::CallDestructor(asSLooked *looked)
-+{
-+	numDetected++;
-+	numStops++;
-+	reinterpret_cast<asCScriptObject*>(looked->obj)->CallDestructor();
-+}
-+
-+void asCGarbageCollector::BreakReferences(asSLooked *looked, bool inGroups)
-+{
-+	if( !HasDestructor(looked->type) )
-+		numDetected++;
-+	numStops++;
-+	engine->CallObjectMethod(looked->obj, engine, looked->type->beh.gcReleaseAllReferences);
-+
-+	// Objects that are members, not handles, stay with it until it is freed
-+	if( inGroups )
-+		LookAtReferences(looked, look_kept);
-+
-+	RemoveFromMap(looked);
-+	engine->CallObjectMethod(looked->obj, looked->type->beh.release);
-+}
-+
-+// The objects the search looks at.
-+void asCGarbageCollector::MakePlaces(asUINT objects)
-+{
-+	objects += objects/4 + 64;
-+	asUINT size = 256;
-+	while( size < 2*objects )
-+		size *= 2;
-+	if( gcMap.GetLength() == 0 && gcMap.GetCapacity()/8 > objects )
- 	{
--		node = asNEW(asSMapNode_t);
--		if( !node )
--		{
--			// Out of memory
--			return 0;
--		}
-+		// Many of them were there once
-+		Empty(gcMap);
-+		Empty(gcPlaces);
- 	}
-+	if( gcMap.GetCapacity() < objects )
-+		gcMap.Allocate(objects, true);
-+	gcPlaces.SetLengthNoConstruct(size);
-+	memset(gcPlaces.AddressOf(), 0, gcPlaces.GetLength()*sizeof(asUINT));
-+	const asUINT mask = gcPlaces.GetLength() - 1;
-+	for( asUINT n = 0; n < gcMap.GetLength(); n++ )
-+	{
-+		asUINT at = PlaceOf(gcMap[n].obj) & mask;
-+		while( gcPlaces[at] )
-+			at = (at + 1) & mask;
-+		gcPlaces[at] = n + 1;
-+	}
++	detectState = clearCounters_init;
++	return 0;
 +}
 +
 +void asCGarbageCollector::AddToMap(void *obj, asCObjectType *type, int refs)
 +{
-+	if( 2*gcMap.GetLength() >= gcPlaces.GetLength() )
-+		MakePlaces(gcMap.GetLength());
 +	const asSLooked looked = {obj, type, refs, 0, 0, 0};
 +	gcMap.PushLast(looked);
 +	const asUINT mask = gcPlaces.GetLength() - 1;
@@ -1413,34 +1297,41 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +		at = (at + 1) & mask;
 +	gcPlaces[at] = gcMap.GetLength();
 +}
-
--	node->Init(obj, it);
--	return node;
++
 +asCGarbageCollector::asSLooked *asCGarbageCollector::FindInMap(void *obj)
 +{
 +	const asUINT mask = gcPlaces.GetLength() - 1;
 +	for( asUINT at = PlaceOf(obj) & mask; gcPlaces[at]; at = (at + 1) & mask )
-+	{
+ 	{
+-		node = asNEW(asSMapNode_t);
+-		if( !node )
+-		{
+-			// Out of memory
+-			return 0;
+-		}
 +		asSLooked *looked = &gcMap[gcPlaces[at]-1];
 +		if( looked->obj == obj )
 +			return looked->mark == isOut ? 0 : looked;
-+	}
+ 	}
+-
+-	node->Init(obj, it);
+-	return node;
 +	return 0;
  }
 
 -void asCGarbageCollector::ReturnNode(asSMapNode_t *node)
-+// The next one from gcMapCursor on that is still in the map
-+asCGarbageCollector::asSLooked *asCGarbageCollector::NextInMap()
++// The next one from gcMapCursor on that is still in the map, or 0 when a step has passed enough of the others. False at the end.
++bool asCGarbageCollector::NextInMap(asSLooked *&looked)
  {
 -	// This function will only be called within the critical section gcCollecting
 -	asASSERT(isProcessing);
-+	while( gcMapCursor < gcMap.GetLength() )
-+	{
-+		asSLooked *looked = &gcMap[gcMapCursor++];
-+		if( looked->mark != isOut )
-+			return looked;
-+	}
-+	return 0;
++	looked = 0;
++	if( gcMapCursor == gcMap.GetLength() )
++		return false;
++	for( asUINT n = 0; n < 64 && looked == 0 && gcMapCursor < gcMap.GetLength(); n++ )
++		if( gcMap[gcMapCursor++].mark != isOut )
++			looked = &gcMap[gcMapCursor-1];
++	return true;
 +}
 
 -	if( node )
@@ -1451,15 +1342,12 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
  }
 
  void asCGarbageCollector::GCEnumCallback(void *reference)
-@@ -971,25 +1709,63 @@ void asCGarbageCollector::GCEnumCallback(void *reference)
+@@ -971,25 +1577,40 @@ void asCGarbageCollector::GCEnumCallback(void *reference)
  	// This function will only be called within the critical section gcCollecting
  	asASSERT(isProcessing);
 
 -	if( detectState == countReferences_loop )
-+// Zodiac (altered source)
-+	numEnumerated++;
-+	if( lookFor == look_self )
- 	{
+-	{
 -		// Find the reference in the map
 -		asSMapNode<void*, asSIntTypePair> *cursor = 0;
 -		if( gcMap.MoveTo(&cursor, reference) )
@@ -1467,10 +1355,12 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 -			// Decrease the counter in the map for the reference
 -			gcMap.GetValue(cursor).i--;
 -		}
-+		if( reference == lookObject ) lookCount++;
-+		return;
- 	}
+-	}
 -	else if( detectState == detectGarbage_loop2 )
++// Zodiac (altered source)
++	numEnumerated++;
++	if( reference == 0 )
++		return;
 +
 +	// Find the reference in the map
 +	asSLooked *looked = FindInMap(reference);
@@ -1488,43 +1378,23 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	case look_live:
 +		// Add the object to the list of objects to mark as alive, once
 +		if( looked->mark == 0 )
-+		{
+ 		{
+-			// Add the object to the list of objects to mark as alive
+-			liveObjects.PushLast(reference);
 +			looked->mark = 1;
 +			liveObjects.PushLast(looked);
-+		}
+ 		}
 +		break;
 +	case look_edges:
 +		if( looked->mark >= 0 )
 +			edges.PushLast(looked);
 +		break;
-+	case look_groupCount:
++	case look_group:
 +		if( looked->mark == group )
-+			looked->i--;
++			groupRefs--;
 +		break;
-+	case look_groupGrow:
-+		if( looked->mark < 0 && looked->mark != group && groups.GetLength() < growTo )
-+		{
-+			looked->mark = group;
-+			groups.PushLast(looked);
-+		}
-+		break;
-+	case look_groupLive:
-+		if( looked->mark == group && looked->low == 0 )
- 		{
--			// Add the object to the list of objects to mark as alive
--			liveObjects.PushLast(reference);
-+			looked->low = 1;
-+			liveObjects.PushLast(looked);
- 		}
-+		break;
-+	case look_groupTouched:
-+		if( looked->mark == group && !engine->CallObjectMethodRetBool(reference, looked->type->beh.gcGetFlag) )
-+			lookCount++;
-+		break;
-+	case look_kept:
-+		looked->kept++;
-+		break;
-+	default:
++	case look_letGo:
++		looked->i++;
 +		break;
  	}
  }

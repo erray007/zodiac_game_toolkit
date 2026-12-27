@@ -2842,17 +2842,202 @@ CHECK(loop.known()<100);
 }
 }
 
-TEST_CASE("in a small ring the destructor of what another one has just kept does not run")
+TEST_CASE("each of a long line of objects that hold each other can keep what it carries, whose destructor then waits")
+{
+// Single ones, and rings of two, which are looked at as one.
+for(const char* mate:{"","@m=enemy(-1,null);@m.m=this;"}){
+CAPTURE(mate);
+GarbageFixture loop;
+CHECK(loop.run((std::string("array<item@> g_ground;int g_dead=0;int g_early=0;int g_gone=0;int g_wrong=0;\n"
+"class item{item@ me;string name=\"an item\";bool kept=false;~item(){++g_gone;if(name!=\"an item\")++g_wrong;if(kept)++g_early;}}\n"
+"class enemy{int number;enemy@ behind;enemy@ m;item@ carries;enemy(int n,enemy@ b){number=n;@behind=b;if(n>=0){@carries=item();")+mate+"}}\n"
+"~enemy(){if(carries is null)return;++g_dead;carries.kept=true;g_ground.insert_last(carries);}}\n"
+"void line(){enemy@ last=enemy(0,null);for(int i=1;i<50;++i)@last=enemy(i,last);}\n"
+"void turns(int count){for(int i=0;i<count;++i)wait(5);}\n"
+"void main(){for(int i=0;i<20;++i)line();turns(2000);for(int i=0;i<g_ground.length();++i){if(g_ground[i].name!=\"an item\")++g_wrong;g_ground[i].kept=false;}\n"
+"if(g_gone!=0)++g_wrong;g_ground.clear();turns(1000);}\n").c_str())==MainEnd::finished);
+CHECK(loop.noted=="");
+CHECK(loop.number("g_dead")==1000);
+CHECK(loop.number("g_early")==0);
+CHECK(loop.number("g_wrong")==0);
+CHECK(loop.number("g_gone")==1000);
+CHECK(loop.known()<100);
+}
+}
+
+TEST_CASE("in a small ring all destructors run, and what they kept of it stays whole")
 {
 GarbageFixture loop;
-CHECK(loop.run("int g_runs=0;int g_whole=0;array<link@> g_kept;\n"
-"class link{link@ next;string name;~link(){++g_runs;g_kept.insert_last(next);g_kept.insert_last(next.next);}}\n"
+CHECK(loop.run("int g_runs=0;int g_twice=0;int g_whole=0;array<link@> g_kept;\n"
+"class link{link@ next;string name;bool gone=false;~link(){++g_runs;if(gone)++g_twice;gone=true;g_kept.insert_last(next);g_kept.insert_last(next.next);}}\n"
 "void ring(){link a;link b;link c;@a.next=b;@b.next=c;@c.next=a;a.name=\"one of the ring\";b.name=a.name;c.name=a.name;}\n"
 "void main(){for(int i=0;i<200;++i)ring();for(int i=0;i<1000;++i)wait(5);\n"
-"for(int i=0;i<g_kept.length();++i)if(g_kept[i].name==\"one of the ring\"&&g_kept[i].next.next.next is g_kept[i])++g_whole;}\n")==MainEnd::finished);
+"for(int i=0;i<g_kept.length();++i)if(g_kept[i].name==\"one of the ring\"&&g_kept[i].next.next.next is g_kept[i])++g_whole;\n"
+"g_kept.clear();for(int i=0;i<1000;++i)wait(5);}\n")==MainEnd::finished);
 CHECK(loop.noted=="");
-CHECK(loop.number("g_runs")==200);
-CHECK(loop.number("g_whole")==400);
+CHECK(loop.number("g_runs")==600);
+CHECK(loop.number("g_twice")==0);
+CHECK(loop.number("g_whole")==1200);
+CHECK(loop.known()<100);
+}
+
+TEST_CASE("rings whose destructors keep one of them do not pile up")
+{
+for(const int size:{2,3,16,100}){
+for(const char* pause:{"","yield();","wait(1);"}){
+for(const char* keep:{"@g_last=next;","g_log.insert_last(next);if(g_log.length()>10)g_log.remove_at(0);","if(g_last is null)@g_last=next;else @g_last=null;"}){
+CAPTURE(size);
+CAPTURE(pause);
+CAPTURE(keep);
+GarbageFixture loop;
+CHECK(loop.run((std::string("int g_made=0;int g_gone=0;int g_wrong=0;foe@ g_last;array<foe@> g_log;\n"
+"class foe{foe@ next;string name=\"a foe\";foe(){++g_made;}~foe(){++g_gone;if(name!=\"a foe\")++g_wrong;")+keep+"}}\n"
+"void ring(int size){foe@ first=foe();foe@ last=first;for(int i=1;i<size;++i){@last.next=foe();@last=last.next;}@last.next=first;}\n"
+"void main(){for(int i=0;i<"+std::to_string(60000/size)+";++i){ring("+std::to_string(size)+");measure();if(g_last !is null&&g_last.next.name!=\"a foe\")++g_wrong;"+pause+"}\n"
+// What the last ones kept goes, too, and what those keep.
+"for(int k=0;k<4;++k){@g_last=null;g_log.clear();for(int i=0;i<1000;++i)wait(5);}}\n").c_str())==MainEnd::finished);
+CHECK(loop.noted=="");
+CHECK(loop.number("g_wrong")==0);
+CHECK(loop.number("g_gone")==loop.number("g_made"));
+CHECK(loop.most<5000);
+}
+}
+}
+}
+
+TEST_CASE("garbage that destructors hand on from one new object to the next does not allow more garbage")
+{
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","int g_gone=0;\n"
+"class foe{foe@ next;foe@ me;int depth;foe(int d,foe@ n){depth=d;@next=n;@me=this;}~foe(){++g_gone;if(depth>0){foe f(depth-1,next);}}}\n"
+"void make(){for(int i=0;i<2000;++i){foe a(10,null);foe@ last=a;for(int k=0;k<11;++k)@last=foe(0,last);@a.next=last;}}\n")>=0);
+REQUIRE(module->Build()>=0);
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void make()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+const int* const gone=static_cast<int*>(module->GetAddressOfGlobalVar(module->GetGlobalVarIndexByName("g_gone")));
+int before=-1;
+int searches=0;
+// None of these searches is asked for. If what one leaves counted as in use, the next would wait for half as much again.
+while(*gone!=before){
+before=*gone;
+++searches;
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+while(engine->GarbageCollect(asGC_OLD_OBJECTS,64)==1){}
+}
+// Fewer than 1024 objects begin no search, which may be 85 rings here.
+CHECK(*gone>(2000-85)*22);
+CHECK(searches<20);
+}
+
+TEST_CASE("what the search does for destructors is shared among the new objects")
+{
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+static int most=0;
+most=0;
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void note_looks()",asFUNCTION(+[]{most=std::max(most,Watched::looks);}),asCALL_CDECL)>=0);
+// Lines of 50 rings of two, of which each keeps the next until another line does the same, so it takes all three rounds.
+CHECK(loop.run("class enemy{enemy@ next;enemy@ m;watched@ w;enemy(int i,enemy@ b){@next=b;@w=watched();if(i>=0){@m=enemy(-1,null);@m.m=this;}}~enemy(){if(next !is null)@g_last=next;}}\n"
+"enemy@ g_last;array<enemy@> g_all;\n"
+"void main(){for(int i=0;i<600;++i){enemy@ e;for(int k=0;k<50;++k)@e=enemy(k,e);g_all.insert_last(e);}for(int i=0;i<3000;++i)wait(5);g_all.clear();\n"
+"for(int i=0;i<150000;++i){forget_looks();enemy e(0,null);note_looks();}}\n")==MainEnd::finished);
+// The most one object pays, and the last step.
+CHECK(most<8192+64);
+}
+
+TEST_CASE("the engine's flags for finding and for destroying alone are both steps of the one search")
+{
+for(const asDWORD flags:{asGC_ONE_STEP|asGC_DESTROY_GARBAGE,asGC_ONE_STEP|asGC_DETECT_GARBAGE}){
+CAPTURE(flags);
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","class pair{pair@ other;}\nvoid make(){for(int i=0;i<100;++i){pair a;pair b;@a.other=b;@b.other=a;}}\n")>=0);
+REQUIRE(module->Build()>=0);
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void make()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+engine->GarbageCollect(flags,20000);
+asUINT count=0;
+engine->GetGCStatistics(&count);
+CHECK(count==0);
+}
+}
+
+TEST_CASE("levels go although their enemies keep what they carried, and the items know their owner")
+{
+GarbageFixture loop;
+CHECK(loop.run("array<item@> g_ground;level@ g_level;int g_dead=0;\n"
+"class item{enemy@ owner;}\n"
+"class enemy{level@ home;item@ carries;enemy(level@ l){@home=l;@carries=item();@carries.owner=this;}~enemy(){++g_dead;g_ground.insert_last(carries);}}\n"
+"class level{array<enemy@> enemies;array<int> map;level(){map.resize(250000);for(int i=0;i<100;++i)enemies.insert_last(enemy(this));}}\n"
+"void main(){for(int turn=0;turn<30;++turn){g_ground.clear();@g_level=level();for(int i=0;i<400;++i){wait(5);measure();}}\n"
+"@g_level=null;for(int i=0;i<1200;++i)wait(5);g_ground.clear();for(int i=0;i<1200;++i)wait(5);}\n")==MainEnd::finished);
+CHECK(loop.noted=="");
+CHECK(loop.number("g_dead")==3000);
+CHECK(loop.known()<100);
+// A level has a map of a megabyte and about 200 objects.
+CHECK(loop.most<1500);
+CHECK(loop.most_bytes<8*1024*1024);
+}
+
+TEST_CASE("the search sees that the script holds a ring, also when it moves on in it between any two steps")
+{
+constexpr const char* source=
+"array<int> g_gone(10);int g_wrong=0;link@ g_held;\n"
+"class link{int number;string name=\"one of the ring\";link@ before;link@ next;link(int n){number=n;}~link(){++g_gone[number];}}\n"
+"class keeper{keeper@ me;link@ ring;int start;keeper(){@me=this;}~keeper(){@g_held=ring;for(int i=0;i<start;++i)@g_held=g_held.next;}}\n"
+"void make(int start){keeper k;k.start=start;array<link@> all;for(int i=0;i<10;++i)all.insert_last(link(i));\n"
+"for(int i=0;i<10;++i){@all[i].next=all[(i+1)%10];@all[(i+1)%10].before=all[i];}@k.ring=all[0];}\n"
+"void back(){if(g_held !is null)@g_held=g_held.before;}\n"
+"void on(){if(g_held !is null)@g_held=g_held.next;}\n"
+"void look(){link@ l=g_held;for(int i=0;i<10;++i){if(l is null||l.name!=\"one of the ring\"||l.next.before !is l||g_gone[l.number]!=0){++g_wrong;return;}@l=l.next;}}\n"
+"void drop(){@g_held=null;}\n"
+"void done(){for(int i=0;i<10;++i)if(g_gone[i]!=1)++g_wrong;}\n";
+for(const char* move:{"back","on"}){
+for(int start=0;start<10;++start){
+CAPTURE(move);
+CAPTURE(start);
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test",source)>=0);
+REQUIRE(module->Build()>=0);
+const auto call=[&](const char* name){
+asIScriptContext* const context=engine->RequestContext();
+asIScriptFunction* const function=module->GetFunctionByName(name);
+REQUIRE(context->Prepare(function)>=0);
+if(function->GetParamCount()==1)REQUIRE(context->SetArgDWord(0,static_cast<asDWORD>(start))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+};
+const auto search=[&](const char* between){
+int more=engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,1);
+while(more==1){
+if(between)call(between);
+more=engine->GarbageCollect(asGC_OLD_OBJECTS,1);
+}
+};
+call("make");
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+search(move);
+search(move);
+call("look");
+call("drop");
+search(nullptr);
+search(nullptr);
+call("done");
+CHECK(*static_cast<int*>(module->GetAddressOfGlobalVar(module->GetGlobalVarIndexByName("g_wrong")))==0);
+asUINT count=0;
+engine->GetGCStatistics(&count);
+CHECK(count==0);
+}
+}
 }
 
 TEST_CASE("every entry of a dictionary is work for the search, also one that refers to nothing")
@@ -2945,14 +3130,13 @@ CHECK(loop.run((std::string("int g_made=0;int g_gone=0;int g_wrong=0;array<link@
 "void ring(int size){link@ first=link(0);link@ last=first;for(int i=1;i<size;++i){link@ l=link(i);@l.before=last;@last.next=l;@last=l;}@last.next=first;@first.before=last;}\n"
 // What was kept goes on being held for a while, with the whole ring it is in.
 "void main(){for(int i=0;i<400;++i){ring(i%4==0?300:3);if(i%20==0)yield();for(int k=0;k<g_kept.length();++k)if(g_kept[k].name!=\"number \"+g_kept[k].number)++g_wrong;if(i%7==0)g_kept.clear();measure();}\n"
-// Each time something of a ring is kept, the rest of its destructors wait.
 "for(int k=0;k<10;++k){g_kept.clear();for(int i=0;i<1000;++i)wait(5);}}\n").c_str())==MainEnd::finished);
 CHECK(loop.noted=="");
 CHECK(loop.number("g_wrong")==0);
 CHECK(loop.number("g_made")==100*300+300*3);
 CHECK(loop.number("g_gone")==loop.number("g_made"));
 CHECK(loop.known()<100);
-if(one.what!="keep the next one")CHECK(loop.most<16000);
+CHECK(loop.most<16000);
 }
 }
 
