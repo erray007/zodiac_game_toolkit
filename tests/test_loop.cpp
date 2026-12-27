@@ -2368,6 +2368,23 @@ CHECK(loop.lines.empty());
 CHECK(asAddHeldMemory(0)==before);
 }
 
+TEST_CASE("empty arrays, empty dictionaries and script objects count as held themselves")
+{
+struct Case{
+const char* type;
+std::int64_t least;
+};
+for(const Case one:{Case{"array<int>",static_cast<std::int64_t>(sizeof(zodiac::ScriptArray))},Case{"dictionary",32},Case{"thing",64}}){
+CAPTURE(one.type);
+LoopFixture loop;
+const std::int64_t before=asAddHeldMemory(0);
+CHECK(loop.run(("class thing{double a,b,c,d,e,f,g,h;}\narray<"+std::string(one.type)+"@> g_all;\n"
+"void main(){g_all.reserve(20000);for(int i=0;i<20000;++i){"+one.type+" made;g_all.insert_last(made);}}\n").c_str())==MainEnd::finished);
+// Besides the 8 bytes for each handle. Some blocks come from the types' caches.
+CHECK(asAddHeldMemory(0)-before>=20000*8+19000*one.least);
+}
+}
+
 TEST_CASE("garbage does not pile up when every sleep ends early")
 {
 GarbageFixture loop;
@@ -2663,6 +2680,38 @@ asUINT most=0;
 for(int i=0;i<4000;++i)most=std::max(most,call("void turn()"));
 CHECK(most>=2000);
 CHECK(most<2*(2000+2*1024));
+}
+
+TEST_CASE("the step at the end of a call destroys nothing while the search still looks")
+{
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+Watched::add_to(engine);
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","array<watched@> g_all;\nvoid fill(){for(int i=0;i<2000;++i)g_all.insert_last(watched());}\n"
+"void drop(){for(int i=0;i<2000;i+=2)@g_all[i]=null;}\nvoid nothing(){}\n")>=0);
+REQUIRE(module->Build()>=0);
+const auto call=[&](const char* declaration){
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl(declaration))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+asUINT destroyed=0;
+engine->GetGCStatistics(nullptr,&destroyed);
+return destroyed;
+};
+call("void fill()");
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+const asUINT before=call("void drop()");
+// One step each, and the search needs more than one for each of the 2000 before it knows what is garbage.
+asUINT during=before;
+for(int i=0;i<2000;++i)during=call("void nothing()");
+CHECK(during==before);
+asUINT after=during;
+for(int i=0;i<30000;++i)after=call("void nothing()");
+CHECK(after==before+1000);
 }
 
 TEST_CASE("a piece of the search ends behind the references of one object")
