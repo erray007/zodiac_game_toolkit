@@ -382,7 +382,19 @@ Questions for the owner from this, neither holds up the work:
 - A native function registered through the C interface with an `array<string>@` parameter seems to leak that array on each call. It is older than this work, read from the leak report and not fixed. 2026-12-27, the owner's decision: fix it, as a small task of its own after `on_exit` and before the keyboard.
 - Objects that a destructor makes in a ring while the game shuts down are not freed. It matters only at the very end. 2026-12-27, the owner's decision: it stays as it is.
 
-CI 52064067915 on 40fcff6 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 647 424 bytes, 9 216 more. The Windows gate: 47 operations within their limits, geometric mean 1.0040 against main. A 5 ms wait, median of 200, in the debug builds: 5.090 ms on Windows, 5.072 ms on Linux. `test_loop` takes 50 s on Windows in debug, 32 s before. The third review runs.
+CI 52064067915 on 40fcff6 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 647 424 bytes, 9 216 more. The Windows gate: 47 operations within their limits, geometric mean 1.0040 against main. A 5 ms wait, median of 200, in the debug builds: 5.090 ms on Windows, 5.072 ms on Linux. `test_loop` takes 50 s on Windows in debug, 32 s before.
+
+Third review, of 8c9a272..40fcff6 by another reviewer: **not ready.** What the second review found is settled, and the first review's queues still are. Apart from the finding below, no hole was found in the bound. All figures are the reviewer's own, native on Linux.
+
+- Important: objects in a ring whose destructor keeps another member of the ring pile up without a limit, which 8c9a272 did not do. A group is looked at again after a destructor that touched another member, and when something is kept, the others' destructors wait for a later search. So a search may run as few as one destructor per ring, and the garbage that was spared counts as alive, which puts the next search off. Pairs without a wait reached 1.2 GB in 10 s, rings of 16 with `wait(1)` 2.8 GB in 90 s, rings of 30 the limit of 3.5 GB in 26 s. The example that `loop.md` gives does it too: levels of 100 enemies whose items know their owner, one every 2 s, kept nearly every old level, about 1 MB each. In a trial that runs all destructors of a group and then looks once, all eight shapes tried stayed at 7 to 12 MB, and nothing in use was emptied.
+- Minor 1: two parts of the group code are not covered by tests: leaving out `kept` for a whole group, and `groupGrow_loop`, which showed no effect at all.
+- Minor 2: `GarbageCollect` with `asGC_DESTROY_GARBAGE` alone, called in the middle of a search, can empty something a script holds. Zodiac never calls it so.
+- Minor 3: a dictionary's entries that are not handles are looked at but not counted as work. Beside 100 dictionaries of 5000 numbers, `wait(5)` ends 2 to 3 ms late at worst, as in earlier versions. `loop.md` speaks of handles only.
+- Minor 4: with a million objects alive and `yield`, the longest turn was 41 ms, 108 to 126 before. It is not documented.
+- Nit, by reading: when memory runs out, the search's list and table drop entries silently, and a lookup could loop for ever.
+- The random test with saving destructors found nothing emptied, destroyed twice or leaked with the flags Zodiac uses. A loop full of rings makes about twice as many turns as with 8c9a272. 9 of 16 planted faults were caught; most of the others lie in the code named above, which can probably go.
+
+The fixes are being made, and reviewed again after that.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
