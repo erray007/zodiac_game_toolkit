@@ -355,7 +355,7 @@ Fixed, not yet reviewed: e251a37, d22dfd5, 64eba1c, 8c9a272. Reported by the imp
 - Waits are as exact as before. A `yield` loop full of such objects makes 7 700 to 8 000 turns a second, before any fix 8 100 to 9 200; its longest turn is 0.7 ms instead of 8 to 10. With many living objects an idle game uses 0.17 s of CPU in 10 s instead of 0.06.
 - 46 of 46 on the Linux preset, clean AddressSanitizer runs of eight tests. `test_loop` takes about 10 s longer. `test_pack_mount` once ran into its limit of 30 s while probes loaded the machine; it passed four times after that.
 
-CI 52027892428 runs on 8c9a272. The second review comes after it.
+CI 52027892428 on 8c9a272 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 638 208 bytes, 1 536 more. The Windows gate: 47 operations within their limits, geometric mean 0.9966 against main. A 5 ms wait, median of 200, in the debug builds: 5.083 ms on Windows, 5.060 ms on Linux. The second review runs.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
