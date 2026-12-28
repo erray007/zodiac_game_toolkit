@@ -478,6 +478,15 @@ CI 52345079803 on e10f746: Linux green. On Windows 55 of 56 tests pass, `test_on
 
 CI 52348584355 on 1e18d2b, with that test fixed: green on every job, 48 tests on Linux, 56 and 57 on Windows. A release stopped with Ctrl+Break on real Windows runs its `on_exit`. The 47 benchmark operations are within their limits, geometric mean 1.0007 against main. Hello is 4 653 568 bytes, 4 096 more than before the task. A 5 ms wait takes 5.06 to 5.07 ms in the median on Windows. The first review of a1df3a8..1e18d2b has started.
 
+First review of a1df3a8..1e18d2b: not ready. No memory, lifetime or lost-stop fault: 3600 runs stopped at random moments under AddressSanitizer and UBSan, `on_exit` ran exactly once each time. To fix:
+
+- Important (Linux): with `zodiac run game | tee log`, Ctrl+C ends `tee` too. The next line the stopped game prints raises SIGPIPE, which ends it before `on_exit` has saved (3 of 3 runs when a line was printed after the reader had gone; exit code 141). Decided: SIGPIPE, if it is at its default, is taken like the other signals. The first one is a stop that cleans up, and one that comes after a stop is never a second stop.
+- Minor: a stop before the first statement of `main()` skips `main()` but still runs `on_exit`, which could save the first values over a good save. `on_exit` must not run then, and `loop.md` should advise a "loaded" variable for a stop too.
+- Nit: the line `if(stop_requested_)asInterruptScripts(interrupted);` in `run_main` does nothing that could be found.
+- Nit: no test needs `std::fflush(nullptr)` in `end_stopped_process`, though the call is needed.
+
+For question 3 below: on Linux, closing the terminal more than a second after Ctrl+C counts as a second stop and can cut off a save. On Windows closing the console never does.
+
 Questions for the owner, none blocking:
 
 1. A wrong signature of `on_exit` is an error. Should it be a warning?
