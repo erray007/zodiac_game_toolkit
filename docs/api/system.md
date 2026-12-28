@@ -54,7 +54,7 @@ bool restart_as_admin()
 Starts the game again with administrator rights, and ends this copy when that worked.
 
 - When the game is elevated already (root on POSIX), it returns true at once and does nothing, so `if(!restart_as_admin())` means "we could not get the rights" on every system.
-- On Windows it shows the UAC prompt and starts the same executable with the same arguments, in the folder the game was started in. In `zodiac run`, the kit's `zodiac` command starts again and runs the script again. When the elevated copy has started, this copy ends normally, with exit code 0: `main()` stops at this call and never sees it return. Its files are saved and its modules shut down as after any end of `main()`.
+- On Windows it shows the UAC prompt and starts the same executable with the same arguments, in the folder the game was started in. In `zodiac run`, the kit's `zodiac` command starts again and runs the script again. When the elevated copy has started, this copy ends normally, with exit code 0: `main()` stops at this call and never sees it return. Its [on_exit](loop.md#saving-at-the-end-with-on_exit) runs, its files are saved and its modules shut down as after any end of `main()`.
 - When the player declines the prompt, or the start fails, it returns false and the game goes on.
 - It acts only when called from `main()` itself or from a script function `main()` calls. It returns false, starting nothing, when called from a global variable's initializer (which `zodiac build` runs too, so building never elevates), from another thread, or from a callback a native function runs, such as a sort's compare function.
 - On POSIX, when the game is not root, it returns false.

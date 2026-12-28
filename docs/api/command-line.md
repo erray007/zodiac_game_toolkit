@@ -62,6 +62,7 @@ exit codes: 0 success, 1 script error, 2 usage/project/module error, otherwise t
 - 1: a script error: the scripts did not compile, `main()` is missing, or an exception nobody caught ended the game.
 - 2: a usage, project, module, link or file error.
 - Otherwise, for `zodiac run`, the value `int main()` returned or the code the script gave [exit](loop.md#the-exit-code-of-a-game). A value outside 0 to 255 gives 1 and the warning `warning: main() returned <value>; exit codes must be 0-255, using 1`.
+- A game that is [stopped from outside](loop.md#when-a-game-is-stopped-from-outside), such as with Ctrl+C, cleans up first, and the program then ends as any other would: by the signal on Linux, which a shell shows as 143, 130 or 129, and with code 3221225786 on Windows.
 
 [Back to contents](#contents)
 
@@ -128,7 +129,7 @@ Errors (exit code 2 unless noted):
 - `error: script "<script>" is outside the project folder "<root>"` for a script given with `--config`.
 - `error: cannot use "<root>" as the working directory: <reason>`
 - A module error, such as `module "<name>" not found in: <folders>` or `module "<name>" failed to register: <reason>`.
-- Compile errors, exit code 1: `<script>:<line>:<column>: error: <message>`, and warnings the same way. `<script>: error: no main() function`, or `<script>:<line>:<column>: error: main() must be declared as "void main()" or "int main()"`.
+- Compile errors, exit code 1: `<script>:<line>:<column>: error: <message>`, and warnings the same way. `<script>: error: no main() function`, or `<script>:<line>:<column>: error: main() must be declared as "void main()" or "int main()"`. The same goes for `on_exit() must be declared as "void on_exit()"`; see [on_exit](loop.md#saving-at-the-end-with-on_exit).
 - An exception nobody caught in `main()`, exit code 1: see [Exceptions](exceptions.md#about-exceptions). In a [coroutine](loop.md#when-a-coroutine-crashes) it is reported too, but the game goes on and keeps its exit code.
 
 ```text

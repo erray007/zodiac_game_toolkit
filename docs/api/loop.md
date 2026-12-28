@@ -1,6 +1,6 @@
 # The game loop
 
-Waiting without freezing the game, with `wait` and `yield`, side jobs that run next to `main()`, with `coroutine`, and ending the game from anywhere, with `exit`. Part of the [Zodiac reference](index.md).
+Waiting without freezing the game, with `wait` and `yield`, side jobs that run next to `main()`, with `coroutine`, ending the game from anywhere, with `exit`, and saving on the way out, with `on_exit`. Part of the [Zodiac reference](index.md).
 
 ## Contents
 
@@ -18,6 +18,8 @@ Waiting without freezing the game, with `wait` and `yield`, side jobs that run n
 - [When objects go](#when-objects-go)
 - [Ending the game](#ending-the-game)
   - [exit](#exit)
+  - [Saving at the end with on_exit](#saving-at-the-end-with-on_exit)
+  - [When a game is stopped from outside](#when-a-game-is-stopped-from-outside)
   - [The exit code of a game](#the-exit-code-of-a-game)
   - [What happens at the end of a game](#what-happens-at-the-end-of-a-game)
 - [Where waiting is impossible](#where-waiting-is-impossible)
@@ -380,7 +382,7 @@ An exception in a constructor can leave an object without some of its members. W
 
 ## Ending the game
 
-A game ends when `main()` returns. With [exit](#exit) you can end it from anywhere else, for example from the one place that asks "Do you want to quit?", however deep in your menus that is.
+A game ends when `main()` returns. With [exit](#exit) you can end it from anywhere else, for example from the one place that asks "Do you want to quit?", however deep in your menus that is. What must be done however the game ends, such as saving, goes into [on_exit](#saving-at-the-end-with-on_exit).
 
 [Back to contents](#contents)
 
@@ -394,7 +396,7 @@ Ends the game at once. The call never returns: nothing after it runs, in this fu
 
 - Parameters: `code`, the game's [exit code](#the-exit-code-of-a-game), 0 when you leave it out. 0 says that all went well.
 - It works everywhere while the game runs: in `main()`, in a function called deep inside others, in a [coroutine](#coroutines), in the compare function you give to an array's `sort`, and in a destructor.
-- `try` cannot catch it, and no `catch` block begins because of it. The coroutines get no further turn either. Only the destructors of your objects still run; see [What happens at the end of a game](#what-happens-at-the-end-of-a-game).
+- `try` cannot catch it, and no `catch` block begins because of it. The coroutines get no further turn either. Only the destructors of your objects and your [on_exit](#saving-at-the-end-with-on_exit) still run; see [What happens at the end of a game](#what-happens-at-the-end-of-a-game).
 - Errors: `exit() cannot be used before main() starts` in the first value of a global variable. It is an exception like any other there, and the game does not end by the call.
 
 ```angelscript
@@ -439,6 +441,75 @@ wait(5);
 
 [Back to contents](#contents)
 
+### Saving at the end with on_exit
+
+If your script has a function `void on_exit()`, Zodiac calls it once when the game ends. It is the one place for what must be done however that happens, such as saving:
+
+```angelscript
+int level = 1;
+void on_exit()
+{
+write_file("data:/save.txt", "" + level);
+}
+void main()
+{
+level = 2;
+wait(20);
+exit();
+}
+```
+
+You never call `on_exit` yourself, and you do not have to write one. It runs:
+
+- when `main()` returns;
+- after [exit](#exit), wherever that was called;
+- after an exception nobody caught has ended `main()`; the error is reported first;
+- when the game is [stopped from outside](#when-a-game-is-stopped-from-outside), for example with Ctrl+C.
+
+It can use:
+
+- your global variables, which are all still there. So keep what you want to save in global variables. The local variables of `main()` are gone by then, and so are the [coroutines](#coroutines);
+- [files](files.md), the functions of your modules, and the [window and the clipboard](window.md) if the window is open.
+
+It cannot use:
+
+- [wait](#wait) and [yield](#yield): `wait() cannot be used in on_exit()`;
+- a new [coroutine](#coroutines): `coroutine() cannot be used after main() has ended`.
+
+Some more things to know:
+
+- Keep it short. Whoever stopped the game is waiting for it, and the system may lose patience: Windows gives a game a few seconds when it shuts down.
+- An exception nobody catches in it is reported like one in `main()`, and `exit` in it ends only `on_exit`. Neither changes the [exit code](#the-exit-code-of-a-game).
+- After a crash of `main()`, your global variables can be half changed. If that could spoil a good save, keep a global variable such as `bool in_battle` and look at it before you save.
+- It must be written exactly as `void on_exit()`, outside every class and namespace. A global `on_exit` with a result or with parameters alone is an error, so you notice before a save is lost: `main.zs:5:1: error: on_exit() must be declared as "void on_exit()"`. Methods of that name are yours to use as you like.
+- It does not run when the game never began: when the script does not compile, or when an exception stops the first value of a global variable.
+
+`on_exit` cannot run when the game has no chance to do anything any more:
+
+- when the power goes or the whole system crashes;
+- when the game is ended by force: with "End task" in the Windows Task Manager, or with the signal SIGKILL (`kill -9`) on Linux;
+- when someone stops the game a second time while it is still ending;
+- when Zodiac itself or a module crashes.
+
+So in a long game, save now and then as well, for example at every new level or every few minutes. Then a power cut costs the player minutes and not hours.
+
+[Back to contents](#contents)
+
+### When a game is stopped from outside
+
+A game can be asked to end by someone who does not use its window or its menu. It then ends as if your script had called [exit](#exit) where it is just now: a [wait](#wait) ends at once, a loop stops, also one that never waits, no `catch` block takes it, your destructors run, and so does [on_exit](#saving-at-the-end-with-on_exit). You have to do nothing for it.
+
+- On Linux the signals SIGTERM, SIGINT and SIGHUP do this. They come from `kill`, from a service manager that stops a game server, from Ctrl+C in the terminal, and when the terminal is closed.
+- On Windows, Ctrl+C and Ctrl+Break in the console window the game was started from do this, and closing that console window. After that last one, Windows ends the game about 5 seconds later, whether it is done or not. A game that was started without a console is not concerned.
+- When Windows shuts down or the player closes the game's own window, your script is asked instead, and decides; see [window_close_requested](window.md#window_close_requested).
+- If the game does not end, stop it again: the second time ends it at once, without `on_exit` and destructors. Two requests within one second count as one, because some programs send two in a row.
+- A game that is ending already, for whatever reason, goes on ending as it was.
+- A single call that takes long, such as one of a module that loads a large file, is not interrupted. The game ends when the call is done.
+- A signal the game was told to ignore when it was started stays ignored. So a game started with `nohup` goes on when the terminal closes.
+- While your script is still being compiled and the global variables get their first values, a stop ends the program at once.
+
+[Back to contents](#contents)
+
 ### The exit code of a game
 
 A program leaves a number behind when it ends, which the program that started it, such as a script of yours, can read. The first of these that happens decides it:
@@ -446,8 +517,9 @@ A program leaves a number behind when it ends, which the program that started it
 - `main()` returns: the value of an `int main()`, and 0 for a `void main()`. It has returned only once its local objects are gone, so an `exit` in the destructor of one of them comes first, and its code counts.
 - Your script calls [exit](#exit): the code you gave.
 - An exception nobody catches ends `main()`: 1. That stays so when the destructor of an object that goes because of the exception calls `exit(0)`: a crash is always reported and never looks like a normal end.
+- The game is [stopped from outside](#when-a-game-is-stopped-from-outside): the program then ends the way it would have without Zodiac, once everything is cleaned up. On Linux the signal itself ends it, which a shell shows as 128 and the number of the signal: 143 for SIGTERM, 130 for Ctrl+C and 129 for SIGHUP. On Windows the code is 3221225786, which is C000013A in hexadecimal, the code of every program ended by Ctrl+C.
 
-What comes later changes nothing. An `exit` in the destructor of an object that goes after that, such as one in a global variable, only stops that destructor.
+What comes later changes nothing. An `exit` in [on_exit](#saving-at-the-end-with-on_exit) or in the destructor of an object that goes after that, such as one in a global variable, only stops that function.
 
 - A code must be from 0 to 255. Any other gives 1 and a warning, which names `main()` also when the code came from `exit`: `warning: main() returned 300; exit codes must be 0-255, using 1`.
 - An exception nobody catches in a [coroutine](#when-a-coroutine-crashes) does not end the game and has no exit code. When a destructor that runs because of it calls `exit`, the exception is reported and the game ends with that code.
@@ -474,12 +546,13 @@ However a game ends, it cleans up in this order:
 
 - When `main()` returns, its local objects go first, as in any function. Those that Zodiac has to [look for](#when-objects-go) go later, at the latest in the last step but one. The game has not ended yet while their destructors run: `exit` in one of them still decides the [exit code](#the-exit-code-of-a-game), and a coroutine started there causes no error, but it never gets a turn.
 - Every coroutine still running is cancelled, in the order they were started, and its objects go.
-- When `main()` was stopped by [exit](#exit) or by an exception, its local objects go now.
+- When `main()` was stopped by [exit](#exit), by an exception or from outside, its local objects go now.
+- Your [on_exit](#saving-at-the-end-with-on_exit) runs, if you have one.
 - [The window](window.md) closes.
 - The objects in global variables go, and what is left besides.
 - The modules shut down, and the log is written to the end.
 
-The destructors of these objects run, so an object can save what it holds in its destructor. None of them can wait. In all but the first step they cannot start a coroutine any more either, and `exit` stops only the destructor that calls it.
+The destructors of these objects run, so an object can also save what it holds in its destructor. None of them can wait. In all but the first step they cannot start a coroutine any more either, and `exit` stops only the destructor that calls it.
 
 ```angelscript
 class Session
@@ -509,7 +582,7 @@ exit();
 
 ## Where waiting is impossible
 
-In two places a script cannot wait. `wait` and `yield` throw an exception there, which you can catch, and nothing waits.
+In three places a script cannot wait. `wait` and `yield` throw an exception there, which you can catch, and nothing waits.
 
 `wait() cannot be used inside a callback called by native code`, or the same with `yield()`: Zodiac itself is calling your function and needs its answer before it can go on. For example, this is so in the compare function you give to an array's `sort`, in a class's `opEquals` or `opCmp` when an array's `find` or `sort` calls it, and in a class's destructor. Do the waiting before or after.
 
@@ -543,5 +616,7 @@ main.zs:3: runtime error: wait() cannot be used before main() starts
 ```
 
 Give the variable a simple value and do the rest at the start of `main()`.
+
+`wait() cannot be used in on_exit()`, or the same with `yield()`: the game is over by then; see [Saving at the end with on_exit](#saving-at-the-end-with-on_exit).
 
 [Back to contents](#contents)
