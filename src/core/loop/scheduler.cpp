@@ -60,6 +60,32 @@ void Scheduler::reset() noexcept
 {
 release();
 phase_=Phase::before;
+stop_requested_=false;
+}
+
+void Scheduler::request_stop() noexcept
+{
+stop_requested_=true;
+asInterruptScripts(interrupted);
+host_.wake();
+}
+
+void Scheduler::interrupted(asIScriptContext* context) noexcept
+{
+// Once is enough, also when there is nothing to stop any more.
+asInterruptScripts(nullptr);
+Scheduler* const scheduler=scheduler_of(*context->GetEngine());
+if(scheduler&&scheduler->phase_==Phase::running&&scheduler->ended())asAbortScripts();
+}
+
+bool Scheduler::ended() noexcept
+{
+if(phase_==Phase::running&&stop_requested_.load(std::memory_order_relaxed)){
+phase_=Phase::over;
+exited_=true;
+stopped_=true;
+}
+return exited_;
 }
 
 int Scheduler::resume(std::size_t index,asIScriptContext& context)
@@ -86,6 +112,9 @@ entries_.assign(1,Entry{next_turn,nullptr});
 collection_={};
 phase_=Phase::running;
 exited_=false;
+stopped_=false;
+// One that came before now may have been met by a destructor already.
+if(stop_requested_)asInterruptScripts(interrupted);
 int state=asEXECUTION_SUSPENDED;
 for(;;){
 const std::int64_t now_us=host_.now_us();
@@ -93,12 +122,12 @@ host_.begin_turn(now_us);
 bool ran=false;
 // Those main() or another coroutine starts from here on have their first turn in the next one.
 const std::size_t count=entries_.size();
-if(entries_[main_index].wake_us<=now_us){
+if(entries_[main_index].wake_us<=now_us&&!ended()){
 ran=true;
 state=resume(main_index,*main_context_);
 }
 if(state==asEXECUTION_SUSPENDED){
-for(std::size_t index=main_index+1;index<count&&!exited_;++index){
+for(std::size_t index=main_index+1;index<count&&!ended();++index){
 // An entry that ends during the walk is due never, which a turn at the clock's last moment reaches too.
 if(entries_[index].wake_us>now_us||!entries_[index].coroutine)continue;
 ran=true;
@@ -106,12 +135,12 @@ run_coroutine(index);
 }
 }
 host_.end_turn(ran);
-if(state!=asEXECUTION_SUSPENDED||exited_)break;
+if(state!=asEXECUTION_SUSPENDED||ended())break;
 compact();
 std::int64_t wake_us=earliest();
 if(has_garbage_work(now_us,ran)){
 const bool unfinished=collect(now_us,wake_us);
-if(exited_)break;
+if(ended())break;
 // A destructor may have started a coroutine.
 wake_us=earliest();
 if(unfinished)continue;
@@ -128,13 +157,37 @@ return MainEnd::finished;
 case asEXECUTION_EXCEPTION:
 return MainEnd::exception;
 case asEXECUTION_SUSPENDED:
-// A coroutine exited while main() waited. Aborted, main()'s context can be unprepared like any other that has ended.
-main_context_->Abort();
+// A coroutine exited or the game was stopped while main() waited. Aborted, main()'s context can be unprepared like any other that has
+// ended. One that has not begun can as it is.
+if(main_context_->GetState()==asEXECUTION_SUSPENDED)main_context_->Abort();
 break;
 default:
 break;
 }
+if(stopped_)return MainEnd::stopped;
 return exited_?MainEnd::exited:MainEnd::aborted;
+}
+
+void Scheduler::run_on_exit(asIScriptFunction* function)
+{
+if(main_context_->Prepare(function)<0){
+main_context_->Unprepare();
+diagnostics_.report(ZODIAC_LOG_ERROR,"error: cannot prepare on_exit() for execution");
+return;
+}
+in_on_exit_=true;
+left_on_exit_=false;
+current_context_=main_context_;
+const int state=main_context_->Execute();
+current_context_=nullptr;
+if(state==asEXECUTION_EXCEPTION)report(*main_context_);
+else if(state!=asEXECUTION_FINISHED&&!left_on_exit_){
+char line[80];
+std::snprintf(line,sizeof line,"runtime error: on_exit() did not finish (execution state %d)",state);
+diagnostics_.report(ZODIAC_LOG_ERROR,line);
+}
+main_context_->Unprepare();
+in_on_exit_=false;
 }
 
 void Scheduler::run_coroutine(std::size_t index)
@@ -382,26 +435,26 @@ phase_=Phase::over;
 exited_=true;
 exit_code_=code;
 }
+left_on_exit_=in_on_exit_;
 // The script that called stops here, and the engine passes the request on to those it interrupted, in its order with a crash (cancel()).
-asIScriptContext* const active=asGetActiveContext();
-active->Abort();
-// The coroutine's own context is told as well, for native code in between that ran a context of its own and does not pass an abort on.
+// Those below it on other contexts are told as well, for native code in between that ran a context of its own and does not pass an abort on.
 // When a crash on such a context is what runs this destructor, the engine puts the request behind that crash, which native code may still
 // pass on.
-if(current_context_&&current_context_!=active)current_context_->Abort();
+asAbortScripts();
 }
 
 void Scheduler::wait(std::int64_t milliseconds,const char* name) noexcept
 {
 asIScriptContext* const active=asGetActiveContext();
-if(active&&active==current_context_&&!active->IsNested()){
+const bool own=active&&active==current_context_&&!active->IsNested();
+if(own&&!in_on_exit_){
 if(milliseconds>0)entries_[current_].wake_us=deadline_after(host_.now_us(),milliseconds);
 // Takes effect when this call returns to the context, which run_main resumes behind it.
 active->Suspend();
 return;
 }
 char text[128];
-std::snprintf(text,sizeof text,phase_==Phase::before?"%s() cannot be used before main() starts":"%s() cannot be used inside a callback called by native code",name);
+std::snprintf(text,sizeof text,phase_==Phase::before?"%s() cannot be used before main() starts":own?"%s() cannot be used in on_exit()":"%s() cannot be used inside a callback called by native code",name);
 raise_script_exception(text);
 }
 }

@@ -9,6 +9,8 @@
 // 2 when the payload is damaged or the modules do not match: "error: module "<name>" is missing",
 // "error: module "<name>" is version <found>, but the game was built with <expected>",
 // "error: the modules were registered in a different order than when the game was built".
+// A game that is stopped from outside (platform/stop_requests.hpp) cleans up; then the process ends the way the request would have ended it, on
+// POSIX within this call.
 // Never throws and never writes to the console itself; every message goes through Diagnostics as one line. Call it once, on the main thread.
 //
 // start_linked() takes the linked payload section as written by write_payload_object (core/coff_object.hpp): [begin, end) holds a u64

@@ -15,6 +15,7 @@
 #include <platform/elevation.hpp>
 #include <platform/process.hpp>
 #include <platform/result_window.hpp>
+#include <platform/stop_requests.hpp>
 #include <window/window_part.hpp>
 #include <zodiac/plugin.h>
 #include <algorithm>
@@ -200,6 +201,8 @@ struct RunInfo{
 std::string game_name;
 // Set exactly when lone_script_compile_note was reported (offers_project_file); empty otherwise.
 std::optional<platform::ResultAction> create;
+// The request from outside that ended the game (platform/stop_requests.hpp), or 0.
+int stopped=0;
 };
 
 // Loads, builds and runs the game; info is filled as RunInfo says. The caller has checked the command line, waited for a restart
@@ -236,6 +239,8 @@ if(options.log_file.empty()&&!project->diagnostics.file.empty()&&!diagnostics.ad
 for(const std::string& warning:project->warnings)diagnostics.report(ZODIAC_LOG_WARNING,warning);
 // Every path from the command line is resolved (the module directories) or already used (the log file is open, the project root is absolute)
 // before the project root becomes the working directory, which happens before any module registers or script code runs, exactly as in a release.
+// It goes behind the runtime, so a request does not cut off the global destructors either.
+platform::StopRequests stops;
 ScriptRuntime runtime(diagnostics,ModuleSearchPaths{dirs});
 runtime.set_window_part(window::make_window_part);
 if(const int code=enter_root(project->root,diagnostics);code!=0)return code;
@@ -251,7 +256,9 @@ info.create=create_project_action(project->root,project->name,project->main_scri
 }
 return code;
 }
-return exit_code_of(runtime.run(),diagnostics);
+const int result=runtime.run(&stops);
+if(runtime.stopped())info.stopped=stops.received();
+return exit_code_of(result,diagnostics);
 }
 
 // zodiac run. Once the command line is checked, every message of the run (project loading, modules, compile, the game, the shutdown) is also
@@ -260,6 +267,8 @@ return exit_code_of(runtime.run(),diagnostics);
 // titled "Zodiac run - <game name>" (the target's own name when no project loaded), without "Open output folder". Its only action is "Create project
 // file" (create_project_action), offered exactly when lone_script_compile_note was reported; every other failure has none.
 // --no-window keeps the run as it was: console only, no summary. The exit code is the run's in every case.
+// A game that was stopped from outside gets no result window, as whoever stopped it is not waiting for one, and the process then ends the way
+// the request would have ended it (platform/stop_requests.hpp).
 int run_project(const Options& options,Diagnostics& diagnostics)
 {
 if(options.positional.size()>1){
@@ -279,13 +288,17 @@ const int code=run_game(options,diagnostics,info);
 platform::release_held_restart_guard();
 return code;
 };
-if(options.no_window)return run();
+if(options.no_window){
+const int code=run();
+return info.stopped?platform::end_stopped_process(info.stopped):code;
+}
 auto owned=std::make_unique<ResultReport>(ResultVerb::run);
 const ResultReport& report=*owned;
 diagnostics.add_sink(std::move(owned));
 const int code=run();
+if(report.errors()!=0)platform::write_stdout_line(report.summary(false,{}));
+if(info.stopped)return platform::end_stopped_process(info.stopped);
 if(report.errors()==0)return code;
-platform::write_stdout_line(report.summary(false,{}));
 if(!platform::has_interactive_desktop())return code;
 if(info.game_name.empty())info.game_name=target_name(!options.positional.empty()?path_from_utf8(options.positional.front()):!options.config.empty()?options.config.parent_path():fs::path());
 platform::show_result_window("Zodiac run - "+info.game_name,L"&Run output",report.text(false,{}),false,nullptr,info.create?&*info.create:nullptr);

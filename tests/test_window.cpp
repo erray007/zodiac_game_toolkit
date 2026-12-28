@@ -270,6 +270,16 @@ const Played played=play("void main(){show_window(\"One\");throw(\"broken\");}")
 CHECK(played.run==1);
 CHECK(played.calls=="show One\nclose\n");
 }
+SUBCASE("on_exit, which still has the window and the clipboard, but cannot open one")
+{
+const std::string last="void on_exit(){note(is_window_active()?\"open\":\"none\");clipboard_set_text(\"kept\");note(clipboard_get_text());show_window(\"Two\");close_window();note(show_window(\"Three\")?\"opened\":\"refused\");}\n";
+for(const std::string end:{"","exit(3);","throw(\"broken\");"}){
+CAPTURE(end);
+const Played played=play(last+"void main(){show_window(\"One\");"+end+"}\n");
+CHECK(played.calls=="show One\nnote open\nnote kept\nclose\nnote refused\n");
+CHECK(joined(played.lines).ends_with(failed("the game has ended")));
+}
+}
 SUBCASE("a coroutine still running")
 {
 const Played played=play("void other(){show_window(\"One\");while(true)wait(1);}\nvoid main(){coroutine c(other);wait(20);}");

@@ -1,0 +1,168 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-unmade-members.patch.
+
+A game that is stopped from outside (Ctrl+C, SIGTERM) must end also when its script is in a loop that never waits. asInterruptScripts(callback)
+makes the script that runs call callback at its next statement, whatever it is doing: main(), a function that a native function calls back, or
+a destructor on a context of its own. The engine's own ways do not reach that:
+
+- Suspend and Abort are for one context, and the caller would have to know which one executes at that moment. A request that comes while
+  a nested call ends is lost with it, as Execute clears the flags of the context.
+- A line callback is called at every statement, from the start, which makes each script slower.
+
+asAbortScripts() is for the callback: the script it interrupts may have been called by others, through native functions that ran it on a context
+of its own, and Abort does not reach those.
+
+The interpreter looks at one flag of its context at each statement already. An interrupt sets it, so nothing is added to that path; what is
+new is a store and a look at the interrupt when an execution begins and when it ends. Everything a signal handler touches is lock free.
+
+diff --git a/angelscript/include/angelscript.h b/angelscript/include/angelscript.h
+--- a/angelscript/include/angelscript.h
++++ b/angelscript/include/angelscript.h
+@@ -600,6 +600,14 @@
+ // collection searches when that has grown much, as well as when many objects were added. From any thread. The script's own objects are counted
+ // here too. Returns what it is then; with 0 all this thread has said is in it, otherwise a little may be missing.
+ 	AS_API asINT64 asAddHeldMemory(asINT64 bytes);
++// Zodiac (altered source): aborts every script this thread executes just now: the one of the active context, and those below it that wait for
++// a native function to return, also when that function ran the next one on a context of its own.
++	AS_API void asAbortScripts();
++// Zodiac (altered source): asks the scripts that run, in every engine, to call callback at the next statement one of them begins, with the
++// context it is on, and at each one after that until this is called with 0. The callback may do what a line callback may, such as Abort. A
++// native function that is running is not interrupted. From any thread, and also from a signal handler.
++	typedef void (*asINTERRUPTFUNC_t)(asIScriptContext *);
++	AS_API void asInterruptScripts(asINTERRUPTFUNC_t callback);
+ 	AS_API void *asAllocMem(size_t size);
+ 	AS_API void  asFreeMem(void *mem);
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -36,6 +36,7 @@
+ //
+
+ #include <math.h> // fmodf() pow()
++#include <atomic> // Zodiac (altered source)
+
+ #include "as_config.h"
+ #include "as_context.h"
+@@ -170,6 +171,49 @@
+ static const asPWORD BEHIND_EXCEPTION = asPWORD(1) << (sizeof(asPWORD)*8 - 2);
+ static const asPWORD PENDING_BITS     = PENDING_ABORT | BEHIND_EXCEPTION;
+
++// Zodiac (altered source): asInterruptScripts. A script looks at m_regs.doProcessSuspend at each statement anyway, so an interrupt sets that of
++// the context that executes, and costs nothing while there is none. The flag belongs to one execution and is cleared at many places, so
++// each execution that begins, or goes on behind a nested one, looks at whether there is an interrupt.
++//
++// The caller may be a signal handler on the thread of the script, at any moment, or another thread. For the first, the order in which the
++// script's thread writes is enough: the context that executes, then a look at the interrupt. Another thread may set the flag just as the
++// script's thread clears it, and is then lost for this execution, so it should call again a little later.
++//
++// Only one thread is taken to execute scripts. With several, an interrupt may not reach all of them before they begin another execution.
++static std::atomic<asINTERRUPTFUNC_t> interruptCallback(0);
++static std::atomic<asCContext*>       executingContext(0);
++// How many are setting the flag of a context just now, which must not be destroyed meanwhile.
++static std::atomic<int>               interrupting(0);
++static_assert( std::atomic<asINTERRUPTFUNC_t>::is_always_lock_free && std::atomic<asCContext*>::is_always_lock_free && std::atomic<int>::is_always_lock_free, "a signal handler uses them" );
++
++void asInterruptScripts(asINTERRUPTFUNC_t callback)
++{
++	interruptCallback.store(callback);
++	if( callback == 0 )
++		return;
++	interrupting.fetch_add(1);
++	std::atomic_thread_fence(std::memory_order_seq_cst);
++	if( asCContext *ctx = executingContext.load() )
++		__atomic_store_n(&ctx->m_regs.doProcessSuspend, true, __ATOMIC_RELAXED);
++	interrupting.fetch_sub(1);
++}
++
++// Zodiac (altered source): see its declaration
++void asAbortScripts()
++{
++	asCThreadLocalData *tld = asCThreadManager::GetLocalData();
++	for( asUINT n = tld ? tld->activeContexts.GetLength() : 0; n-- > 0; )
++		tld->activeContexts[n]->Abort();
++}
++
++static inline void SetExecutingContext(asCContext *ctx)
++{
++	executingContext.store(ctx, std::memory_order_release);
++	std::atomic_signal_fence(std::memory_order_seq_cst);
++	if( ctx && interruptCallback.load(std::memory_order_relaxed) )
++		ctx->m_regs.doProcessSuspend = true;
++}
++
+ // internal
+ asCThreadLocalData *asPushActiveContext(asIScriptContext *ctx)
+ {
+@@ -178,6 +222,7 @@
+ 	if( tld == 0 )
+ 		return 0;
+ 	tld->activeContexts.PushLast(ctx);
++	SetExecutingContext(static_cast<asCContext*>(ctx)); // Zodiac (altered source)
+ 	return tld;
+ }
+
+@@ -187,7 +232,12 @@
+ 	UNUSED_VAR(ctx);
+ 	asASSERT(tld && tld->activeContexts[tld->activeContexts.GetLength() - 1] == ctx);
+ 	if (tld)
++	{
+ 		tld->activeContexts.PopLast();
++// Zodiac (altered source)
++		const asUINT below = tld->activeContexts.GetLength();
++		SetExecutingContext(below ? static_cast<asCContext*>(tld->activeContexts[below - 1]) : 0);
++	}
+ }
+
+ asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
+@@ -236,6 +286,9 @@
+ asCContext::~asCContext()
+ {
+ 	DetachEngine();
++// Zodiac (altered source): it executes no more, but another thread that saw it do so may be about to interrupt it.
++	std::atomic_thread_fence(std::memory_order_seq_cst);
++	while( interrupting.load() ) {}
+ }
+
+ // interface
+@@ -3282,6 +3335,15 @@
+
+ 				CallLineCallback();
+ 			}
++// Zodiac (altered source): see asInterruptScripts
++			if( interruptCallback.load(std::memory_order_relaxed) )
++			{
++				m_regs.programPointer    = l_bc;
++				m_regs.stackPointer      = l_sp;
++				m_regs.stackFramePointer = l_fp;
++
++				CallInterrupt();
++			}
+ 			if( m_doSuspend )
+ 			{
+ 				l_bc++;
+@@ -6019,6 +6081,13 @@
+ 	return r;
+ }
+
++// Zodiac (altered source): see asInterruptScripts. It may have been taken back meanwhile.
++void asCContext::CallInterrupt()
++{
++	if( asINTERRUPTFUNC_t callback = interruptCallback.load() )
++		callback(this);
++}
++
+ void asCContext::CallLineCallback()
+ {
+ 	if( m_lineCallbackFunc.callConv < ICC_THISCALL )
+diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
+--- a/angelscript/source/as_context.h
++++ b/angelscript/source/as_context.h
+@@ -154,6 +154,7 @@
+ 	friend class asCScriptEngine;
+
+ 	void CallLineCallback();
++	__attribute__((noinline)) void CallInterrupt(); // Zodiac (altered source): see asInterruptScripts
+ 	void CallExceptionCallback();
+
+ 	int  CallGeneric(asCScriptFunction *func);

@@ -9,6 +9,7 @@
 #include <core/static_modules.hpp>
 #include <core/pack/release_pack.hpp>
 #include <platform/elevation.hpp>
+#include <platform/stop_requests.hpp>
 #include <zodiac/plugin.h>
 #include <algorithm>
 #include <cstddef>
@@ -124,8 +125,9 @@ diagnostics.report(ZODIAC_LOG_ERROR,"error: the modules were registered in a dif
 return exit_start_error;
 }
 
-// sinks_ready is set once the sinks follow the payload's settings (or the console was added to report a damaged payload).
-int run_game(std::string_view payload_bytes,const fs::path& executable,Diagnostics& diagnostics,bool& sinks_ready)
+// sinks_ready is set once the sinks follow the payload's settings (or the console was added to report a damaged payload), and stopped to the
+// request from outside that ended the game (platform/stop_requests.hpp).
+int run_game(std::string_view payload_bytes,const fs::path& executable,Diagnostics& diagnostics,bool& sinks_ready,int& stopped)
 {
 // A copy restart_as_admin started waits until the process that started it has finished writing (platform/elevation.hpp), before
 // its log file, its folders or data:/ are touched.
@@ -156,6 +158,8 @@ project.diagnostics.file=log_file;
 std::vector<const zodiac_module_info*> linked;
 if(const int code=collect_modules(*payload,root,linked,diagnostics))return code;
 if(const int code=enter_root(root,diagnostics))return code;
+// It goes behind the runtime, so a request does not cut off the global destructors either.
+platform::StopRequests stops;
 ScriptRuntime runtime(diagnostics,ModuleSearchPaths{{root}});
 runtime.set_window_part(window_factory);
 // The same mounts as zodiac run, for the executable's folder, then the build pack over it at "/" (pack/release_pack.hpp), before
@@ -170,7 +174,9 @@ if(mounted)return mounted;
 if(writable_pack)runtime.set_release_pack(std::move(writable_pack),payload->game_name+".zpk");
 const ScriptRuntime::ModuleCheck check=[&payload,&diagnostics](std::span<const zodiac_module_info* const> loaded){return check_modules(*payload,loaded,diagnostics);};
 if(const int code=runtime.load_bytecode(project,main->bytecode,linked,check))return code;
-return exit_code_of(runtime.run(),diagnostics);
+const int result=runtime.run(&stops);
+if(runtime.stopped())stopped=stops.received();
+return exit_code_of(result,diagnostics);
 }
 
 // Runs body(diagnostics,sinks_ready) and turns any exception into one reported line and exit code 1.
@@ -207,10 +213,11 @@ return exit_script_error;
 
 int start(std::string_view payload_bytes,const std::filesystem::path& executable)
 {
-const int code=guarded([payload_bytes,&executable](Diagnostics& diagnostics,bool& sinks_ready){return run_game(payload_bytes,executable,diagnostics,sinks_ready);});
+int stopped=0;
+const int code=guarded([payload_bytes,&executable,&stopped](Diagnostics& diagnostics,bool& sinks_ready){return run_game(payload_bytes,executable,diagnostics,sinks_ready,stopped);});
 // The game has shut down (its files committed, its pack flushed and unlocked): a copy restart_as_admin started stops waiting now.
 platform::release_held_restart_guard();
-return code;
+return stopped?platform::end_stopped_process(stopped):code;
 }
 
 int start_linked(const unsigned char* begin,const unsigned char* end,const std::filesystem::path& executable)

@@ -18,7 +18,7 @@ constexpr asPWORD scheduler_slot=0x5A4C4F50;
 // Only called by scripts, so a context is active.
 Scheduler& active_scheduler() noexcept
 {
-return *static_cast<Scheduler*>(asGetActiveContext()->GetEngine()->GetUserData(scheduler_slot));
+return *scheduler_of(*asGetActiveContext()->GetEngine());
 }
 void wait(int milliseconds) noexcept
 {
@@ -84,6 +84,11 @@ void check(int result,const char* declaration)
 {
 if(result<0)throw std::runtime_error(std::string("cannot register \"")+declaration+"\" (angelscript error "+std::to_string(result)+")");
 }
+}
+
+Scheduler* scheduler_of(const asIScriptEngine& engine) noexcept
+{
+return static_cast<Scheduler*>(engine.GetUserData(scheduler_slot));
 }
 
 void register_loop(asIScriptEngine* engine,Scheduler& scheduler)

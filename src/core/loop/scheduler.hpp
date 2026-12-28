@@ -28,6 +28,15 @@
 // A coroutine that crashes does not end the game, so an exit() from the clean-up behind its crash does; the crash is reported as ever.
 // One that exits itself has no error, like a cancelled one.
 //
+// request_stop() ends the game from outside, whatever it is doing: a sleep ends at once, and a script stops at its next statement as if it
+// had called exit() there, also in a loop that never waits, a callback or a destructor (cmake/patches/angelscript-interrupt.patch). A
+// native function that takes long is not interrupted; the script stops behind it. It counts among the things above that end the game, so
+// once the game is over it changes nothing: what cleans up comes to its own end.
+//
+// run_on_exit(function) runs what the game does last, once run_main has returned and its caller has let go of main()'s stack. The game is
+// over by then: no coroutine can be started, wait() raises "<name>() cannot be used in on_exit()", exit() only ends the function, and a
+// crash is reported like main()'s.
+//
 // wait(milliseconds, name) suspends the coroutine that calls it, main() included, until milliseconds after the call; 0 or less makes it
 // due on the next turn, without a sleep. Where the caller cannot be suspended, it raises a script exception and nothing waits:
 // - "<name>() cannot be used before main() starts": before run_main, which is to say in a global variable's initializer;
@@ -76,8 +85,9 @@
 // asEXECUTION_UNINITIALIZED.
 //
 // Lifetime: the scheduler must outlive every script call of its engine (a destructor may call wait), but release() must be called
-// before the script module is discarded. Threads: the game's thread only, except LoopHost::wake.
+// before the script module is discarded. Threads: the game's thread only, except LoopHost::wake and request_stop.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -106,11 +116,11 @@ virtual void begin_turn(std::int64_t now_us) noexcept=0;
 virtual void end_turn(bool ran) noexcept=0;
 // Returns at deadline_us, at an event, or after wake(), whichever is first.
 virtual void sleep_until(std::int64_t deadline_us) noexcept=0;
-// From any thread: ends the current or the next sleep.
+// From any thread, and on POSIX from a signal handler: ends the current or the next sleep.
 virtual void wake() noexcept=0;
 };
-// How the game ended: main() returned, an exception of main()'s nobody caught, exit(), or anything else that stopped main().
-enum class MainEnd{finished,exception,exited,aborted};
+// How the game ended: main() returned, an exception of main()'s nobody caught, exit(), request_stop(), or anything else that stopped main().
+enum class MainEnd{finished,exception,exited,stopped,aborted};
 class Scheduler{
 public:
 // Gets the context of every uncaught exception, main()'s included, before anything on its stack is cleaned up. Must not run scripts.
@@ -123,6 +133,12 @@ Scheduler& operator=(const Scheduler&)=delete;
 void set_exception_report(ExceptionReport report) noexcept{report_=std::move(report);}
 // Runs main_function as the first coroutine until it ends or a script exits, then cancels all others. Not from a script call.
 MainEnd run_main(asIScriptFunction* main_function);
+// Runs function, a void on_exit(), on main()'s context (see above). After run_main, once that context is unprepared; it is so again behind it.
+void run_on_exit(asIScriptFunction* function);
+// Ends the game from outside (see above). From any thread and, on POSIX, from a signal handler. From another thread than the game's, a
+// request that comes at the very moment a call of a script begins or ends may miss that script: ask again a little later. One that comes
+// before run_main keeps main() from beginning; reset() forgets it.
+void request_stop() noexcept;
 // main()'s context; null before the first run_main and after release() or reset().
 asIScriptContext* main_context() const noexcept{return main_context_;}
 // What main()'s last execution in the last run_main returned: an asEContextState, or the engine's negative error when it could not go
@@ -172,6 +188,10 @@ std::int64_t wake_us;
 // Counted. Null for main(), and once the coroutine has ended.
 Coroutine* coroutine;
 };
+// Called at the statement a script stops at, on context.
+static void interrupted(asIScriptContext* context) noexcept;
+// Takes the request to stop, if there is one and the game still runs. Whether a script exited or the game was stopped.
+bool ended() noexcept;
 // Executes context, the one of entry index, until it waits or ends; its state (asEContextState), or a negative error.
 int resume(std::size_t index,asIScriptContext& context);
 // Gives the coroutine of entry index its turn, and ends it unless it waits.
@@ -202,9 +222,17 @@ LoopHost& host_;
 ExceptionReport report_;
 asIScriptContext* main_context_=nullptr;
 int main_state_=0;
-// Whether a script exited in the running or the last run_main while the game still ran, and the code it gave.
+// Whether a script exited or the game was stopped in the running or the last run_main while the game still ran, which of the two, and the
+// code the script gave.
 bool exited_=false;
+bool stopped_=false;
 int exit_code_=0;
+// Set by request_stop.
+std::atomic<bool> stop_requested_{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
+// While run_on_exit runs, and whether its function has called exit().
+bool in_on_exit_=false;
+bool left_on_exit_=false;
 // While run_main runs: main() first, then the others in the order they were started.
 std::vector<Entry> entries_;
 // How many entries belong to ended coroutines.
@@ -235,4 +263,6 @@ Phase phase_=Phase::before;
 // type coroutine on scheduler, which must be the engine's only one. After the string and the dictionary. Throws std::runtime_error naming
 // the declaration when the engine refuses one.
 void register_loop(asIScriptEngine* engine,Scheduler& scheduler);
+// The scheduler register_loop was given for engine, or null.
+Scheduler* scheduler_of(const asIScriptEngine& engine) noexcept;
 }

@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from stopping import FIRST_STOP, ON_EXIT, STOPS, Game, script
+
 EXE = os.environ.get("ZODIAC_EXE", "")
 GUI_EXE = os.environ.get("ZODIACW_EXE", "")
 MODULE_DIR = os.environ.get("ZODIAC_MODULE_DIR", "")
@@ -339,6 +341,20 @@ class BuildTest(unittest.TestCase):
                 self.assert_built(self.build(str(project)), exe)
                 code, out, err = run_exe(exe)
                 self.assertEqual((code, out, err.splitlines()), (expected, "", lines))
+
+    def test_a_stop_from_outside_runs_the_release_s_on_exit(self):
+        # Ctrl+Break in the console the game was started from, which a release takes over (test_stop.py has the same for zodiac run). The script's
+        # on_exit is found in the optimized, stripped bytecode, and is not needed.
+        for name, body, on_exit, last in (("waits", "wait(100000000);", ON_EXIT, ["on_exit"]), ("loops", "while (true)\n{\n}", "", [])):
+            with self.subTest(game=name):
+                project = self.new_project(self.root / name, script=script(body, on_exit))
+                exe = project / "release" / (name + ".exe")
+                self.assert_built(self.build(str(project)), exe)
+                game = Game(self, [exe], exe.parent)
+                game.wait_for("ready")
+                game.stop()
+                self.assertEqual(game.end()[0], STOPS[FIRST_STOP])
+                self.assertEqual(game.log(), ["ready", "~local"] + last + ["~global"])
 
     def test_build_refuses_exit_in_a_global_initializer(self):
         # A build works the first values out too; an exit there ends neither the build nor the game, it is an error.

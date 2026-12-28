@@ -15,6 +15,12 @@
 // Never reads outside bytecode, which only has to stay alive during the call.
 // run(): executes "int main()" or "void main()" in the game loop (core/loop/scheduler.hpp) and returns its value (0 for void), 1 on an uncaught exception of main()'s,
 // or the code a script gave exit(), as it is. Never exits the process.
+// The script's "void on_exit()", a global function outside every namespace, runs once behind main(), however that ended, but not when main()
+// could not begin. By then main()'s local objects and the coroutines are gone, and global variables, the window, the files and the modules are
+// still there. It is optional; one declared otherwise is a script error that build and load_bytecode report as they do for main(). Nothing in it
+// changes what run() returns; a crash is reported like main()'s.
+// run(stops) also lets a request from outside end the game (platform/stop_requests.hpp): it listens until the game is over, and stops, which must
+// outlive the runtime, goes on taking requests until it goes. When that is what ended the game, stopped() is true and run() returns 0.
 // The coroutines main() leaves behind are cancelled before it returns. An uncaught exception in one ends only that one, and is reported at once.
 // When main() ended through restart_as_admin starting the elevated copy (core/library/library.hpp), it returns 0 and reports nothing.
 // Runtime errors are reported identically from source and from bytecode with debug info; from stripped bytecode, a location without a line ends with " (line unknown)".
@@ -48,6 +54,9 @@ class Diagnostics;
 struct Project;
 namespace pack {
 class PackStorage;
+}
+namespace platform {
+class StopRequests;
 }
 class ScriptRuntime{
 public:
@@ -86,7 +95,8 @@ std::string section;
 // The files the last build compiled, main first, then each included file in the order its #include was met (depth first, each
 // once); empty after load_bytecode. zodiac build's literal-path warnings read them. Invalidated by the next build or load_bytecode.
 std::span<const ScriptFile> script_files() const noexcept{return script_files_;}
-int run();
+int run(platform::StopRequests* stops=nullptr);
+bool stopped() const noexcept{return stopped_;}
 private:
 friend struct RuntimeCallbacks;
 void on_message(const asSMessageInfo& info) noexcept;
@@ -95,8 +105,12 @@ int add_section(const std::filesystem::path& file,const std::string& section,CSc
 int load_modules(const Project& project,std::span<const zodiac_module_info* const> linked,const ModuleCheck& check);
 // Resets the state shared by build and load_bytecode and loads the project's modules. Returns 0, 2 or check's result.
 int prepare(const Project& project,std::span<const zodiac_module_info* const> linked,const ModuleCheck& check);
-// Sets main_ from the script module "main", or reports why it cannot. Returns 0 or 1.
+// Sets main_ and on_exit_ from the script module "main", or reports why it cannot. Returns 0 or 1.
 int find_main();
+// The first global function outside every namespace called name, or null.
+const asIScriptFunction* global_function(std::string_view name) const;
+// "<where function is declared>: error: <text>".
+void report_declaration(const asIScriptFunction& function,std::string_view text);
 std::string section_name(const std::filesystem::path& file) const;
 // "<section>:<row>: runtime error: <text>": the main script's section when section is null or empty, no row when it is not positive, and
 // "unknown exception" for a null or empty text.
@@ -120,6 +134,9 @@ loop::Scheduler loop_;
 // is_admin and restart_as_admin (core/library/library.hpp): restart_as_admin acts on main()'s context only, and only during run().
 SystemLibrary system_;
 asIScriptFunction* main_=nullptr;
+// Null when the script has none.
+asIScriptFunction* on_exit_=nullptr;
+bool stopped_=false;
 window::WindowPartFactory window_part_=nullptr;
 // Whether the first build or load_bytecode has decided about the window functions.
 bool window_decided_=false;

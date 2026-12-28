@@ -8,6 +8,7 @@
 #include <core/types/dictionary.hpp>
 #include <core/types/string_binding.hpp>
 #include <core/vfs/files.hpp>
+#include <platform/stop_requests.hpp>
 #include <angelscript.h>
 #include <scriptbuilder/scriptbuilder.h>
 #include <algorithm>
@@ -413,31 +414,49 @@ int ScriptRuntime::find_main()
 asIScriptModule* module=engine_->GetModule(kModuleName);
 asIScriptFunction* entry=module->GetFunctionByDecl("int main()");
 if(!entry)entry=module->GetFunctionByDecl("void main()");
-if(entry){
+if(!entry){
+if(const asIScriptFunction* const other=global_function("main"))report_declaration(*other,"main() must be declared as \"void main()\" or \"int main()\"");
+else diagnostics_.report(ZODIAC_LOG_ERROR,main_section_+": error: no main() function");
+return 1;
+}
+asIScriptFunction* const last=module->GetFunctionByDecl("void on_exit()");
+if(!last){
+// Otherwise nobody would notice that it never runs.
+if(const asIScriptFunction* const other=global_function("on_exit")){
+report_declaration(*other,"on_exit() must be declared as \"void on_exit()\"");
+return 1;
+}
+}
 main_=entry;
+on_exit_=last;
 return 0;
 }
-std::string line;
+
+const asIScriptFunction* ScriptRuntime::global_function(std::string_view name) const
+{
+const asIScriptModule* const module=engine_->GetModule(kModuleName);
 for(asUINT i=0;i<module->GetFunctionCount();++i){
-const asIScriptFunction* function=module->GetFunctionByIndex(i);
-if(std::string_view(function->GetName())!="main"||*function->GetNamespace())continue;
+const asIScriptFunction* const function=module->GetFunctionByIndex(i);
+if(function->GetName()==name&&!*function->GetNamespace())return function;
+}
+return nullptr;
+}
+
+void ScriptRuntime::report_declaration(const asIScriptFunction& function,std::string_view text)
+{
 const char* section=nullptr;
 int row=0;
 int col=0;
-function->GetDeclaredAt(&section,&row,&col);
-line.append(section?section:main_section_);
+function.GetDeclaredAt(&section,&row,&col);
+std::string line(section?section:main_section_);
 if(row>0){
 line.push_back(':');
 append_number(line,row);
 line.push_back(':');
 append_number(line,col);
 }
-line.append(": error: main() must be declared as \"void main()\" or \"int main()\"");
-break;
-}
-if(line.empty())line.append(main_section_).append(": error: no main() function");
+line.append(": error: ").append(text);
 diagnostics_.report(ZODIAC_LOG_ERROR,line);
-return 1;
 }
 
 void ScriptRuntime::report_exception(asIScriptContext& context)
@@ -471,12 +490,19 @@ diagnostics_.report(ZODIAC_LOG_ERROR,line);
 }
 }
 
-int ScriptRuntime::run()
+int ScriptRuntime::run(platform::StopRequests* stops)
 {
+stopped_=false;
 if(!main_){
 diagnostics_.report(ZODIAC_LOG_ERROR,"error: no script has been built");
 return 1;
 }
+struct StopScope{
+platform::StopRequests* stops;
+~StopScope(){if(stops)stops->let_go();}
+};
+const StopScope listening{stops};
+if(stops)stops->listen([](void* scheduler) noexcept{static_cast<loop::Scheduler*>(scheduler)->request_stop();},&loop_);
 // Behind everything of the game's own, main()'s local objects included, and also when an exception leaves this function.
 struct WindowScope{
 loop::GameHost& host;
@@ -500,6 +526,10 @@ case loop::MainEnd::exited:
 // restart_as_admin stopped main() first when the garbage collection right behind it destroyed an object that calls exit().
 result=system_.restarting?0:loop_.exit_code();
 break;
+case loop::MainEnd::stopped:
+result=0;
+stopped_=!system_.restarting;
+break;
 case loop::MainEnd::aborted:
 // Never prepared: the scheduler has reported why.
 if(!context||context->GetState()==asEXECUTION_UNINITIALIZED)return 1;
@@ -515,7 +545,9 @@ line.push_back(')');
 diagnostics_.report(ZODIAC_LOG_ERROR,line);
 break;
 }
+// main()'s local objects go before on_exit(), which finds the same whether main() returned or was stopped.
 context->Unprepare();
+if(on_exit_)loop_.run_on_exit(on_exit_);
 return result;
 }
 

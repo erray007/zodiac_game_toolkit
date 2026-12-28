@@ -11,6 +11,8 @@ ${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_PLATFORM_DIR}/run_process.cpp
 ${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_PLATFORM_DIR}/entropy.cpp
 ${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_PLATFORM_DIR}/clock.cpp
 ${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_PLATFORM_DIR}/sleeper.cpp
+${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_PLATFORM_DIR}/stop_requests.cpp
+${PROJECT_SOURCE_DIR}/src/platform/stop_requests.hpp
 ${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_PLATFORM_DIR}/file.cpp
 ${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_PLATFORM_DIR}/elevation.cpp
 ${PROJECT_SOURCE_DIR}/src/platform/cpu.cpp

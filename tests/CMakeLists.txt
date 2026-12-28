@@ -177,6 +177,7 @@ target_compile_definitions(test_script_runtime PRIVATE
 )
 add_dependencies(test_script_runtime zodiac_mod_example zodiac_mod_ref_object)
 zodiac_add_test(test_loop SOURCES test_loop.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_on_exit SOURCES test_on_exit.cpp script_fixture.hpp LIBRARIES zodiac_core)
 # Opens windows of SDL's dummy driver, and on Windows a real one.
 zodiac_add_test(test_window SOURCES test_window.cpp scoped_env.hpp script_fixture.hpp LIBRARIES zodiac_window SDL3::SDL3-static)
 target_compile_definitions(test_window PRIVATE
@@ -338,6 +339,16 @@ target_compile_options(docs_c_examples PRIVATE -Werror -pedantic-errors)
 endif()
 add_test(NAME cli_e2e COMMAND ${Python3_EXECUTABLE} -I -m unittest discover -v -s ${CMAKE_CURRENT_SOURCE_DIR}/e2e -p "test_cli.py")
 set_tests_properties(cli_e2e PROPERTIES ENVIRONMENT "ZODIAC_EXE=$<TARGET_FILE:zodiac>;ZODIAC_MODULE_DIR=${CMAKE_BINARY_DIR}/modules;ZODIAC_TEST_MODULE_DIR=${ZODIAC_TEST_MODULE_DIR};ZODIAC_VERSION=${PROJECT_VERSION};PYTHONIOENCODING=utf-8")
+# Games that are stopped from outside. stub_game stands in for a built game where zodiac build makes none.
+set(ZODIAC_STUB_GAME "")
+if(NOT WIN32)
+add_executable(stub_game stub_game.cpp)
+target_link_libraries(stub_game PRIVATE zodiac_release_stub)
+zodiac_target_warnings(stub_game)
+set(ZODIAC_STUB_GAME "$<TARGET_FILE:stub_game>")
+endif()
+add_test(NAME stop_e2e COMMAND ${Python3_EXECUTABLE} -I -m unittest discover -v -s ${CMAKE_CURRENT_SOURCE_DIR}/e2e -p "test_stop.py")
+set_tests_properties(stop_e2e PROPERTIES ENVIRONMENT "ZODIAC_EXE=$<TARGET_FILE:zodiac>;ZODIAC_STUB_GAME=${ZODIAC_STUB_GAME};PYTHONIOENCODING=utf-8")
 if(WIN32)
 # Builds real releases with the build tree's kit layout (zodiac_kit_stage); echo_args stands in for a signing tool.
 add_test(NAME build_e2e COMMAND ${Python3_EXECUTABLE} -I -m unittest discover -v -s ${CMAKE_CURRENT_SOURCE_DIR}/e2e -p "test_build.py")
