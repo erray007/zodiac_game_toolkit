@@ -517,6 +517,32 @@ CHECK(WIFSIGNALED(status));
 CHECK(WTERMSIG(status)==SIGTERM);
 }
 
+TEST_CASE("the signal sent on to the game's thread is forgotten once it came, so the same one again ends the process")
+{
+const OwnSignals own;
+const pid_t child=::fork();
+REQUIRE(child>=0);
+if(child==0){
+// Exit codes: 2 the first request was not counted once, 4 the second one did not end the process.
+g_game_calls=0;
+zodiac::platform::StopRequests stops;
+int target=0;
+stops.listen([](void*) noexcept{++g_game_calls;},&target);
+std::thread([]{::raise(SIGTERM);}).join();
+// Two calls: the thread's own, and the one that interrupts the game's thread.
+for(int i=0;i<1000&&g_game_calls<2;++i)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+if(g_game_calls!=2||stops.received()!=SIGTERM)::_exit(2);
+std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+::raise(SIGTERM);
+::_exit(4);
+}
+int status=0;
+REQUIRE(::waitpid(child,&status,0)==child);
+CAPTURE(status);
+CHECK(WIFSIGNALED(status));
+CHECK(WTERMSIG(status)==SIGTERM);
+}
+
 TEST_CASE("a SIGPIPE that is ignored or that a plugin takes is left alone")
 {
 const OwnSignals own;
