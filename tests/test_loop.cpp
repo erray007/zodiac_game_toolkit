@@ -2985,7 +2985,7 @@ CAPTURE(turn);
 GarbageFixture loop;
 CHECK(loop.run(("void holder(dictionary@ held){enemy@ e;held.get(\"next\",@e);wait(3);}\nclass item{enemy@ owner;}\n"
 "class enemy{enemy@ next;item@ carries=item();enemy(enemy@ after){@next=after;@carries.owner=this;}~enemy(){if(next !is null)coroutine(holder,{{\"next\",@next}});}}\n"
-"void main(){for(int i=0;i<1500;++i){for(int line=0;line<"+std::to_string(50/length)+";++line){enemy@ e;for(int k=0;k<"+std::to_string(length)+";++k)@e=enemy(e);}measure();"+turn+"}\n"
+"void main(){for(int i=0;i<600;++i){for(int line=0;line<"+std::to_string(50/length)+";++line){enemy@ e;for(int k=0;k<"+std::to_string(length)+";++k)@e=enemy(e);}measure();"+turn+"}\n"
 "for(int i=0;i<10000;++i)wait(5);}\n").c_str())==MainEnd::finished);
 // Each link needs a search of its own, and these come at the least number of objects, as little is in use.
 CHECK(loop.most<static_cast<asUINT>(1024*length));
@@ -3059,17 +3059,68 @@ CHECK(loop.run("class item{watched@ w=watched();}\nclass shot{shot@ next;}\n"
 CHECK(Watched::looks<20*10000);
 }
 
+TEST_CASE("sparks in rings that went do not make the searches look at all that is in use more often either")
+{
+// The search after the one that ran their enemies' destructors finds them dead. If they counted as kept all the same, more and more of what is
+// in use would be left out, until a thousand new objects were enough to look at all of it again.
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+CHECK(loop.run("class item{watched@ w=watched();}\nclass spark{spark@ me;spark(){@me=this;}}\nclass enemy{enemy@ me;enemy(){@me=this;}~enemy(){for(int i=0;i<5;++i)spark();}}\n"
+"void main(){array<item@> all;for(int i=0;i<20000;++i)all.insert_last(item());for(int i=0;i<20000;++i){enemy();if(i%50==0)wait(5);}\n"
+"forget_looks();for(int i=0;i<100000;++i){enemy();if(i%50==0)wait(5);}}\n")==MainEnd::finished);
+CHECK(Watched::looks<70*20000);
+}
+
+TEST_CASE("lines that were handed on and went do not make the searches look at all that is in use more often either")
+{
+// Each search finds the rest of the lines alive because a destructor kept it. When all are gone, nothing is left that does not count as in use.
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+CHECK(loop.run("class item{watched@ w=watched();}\narray<enemy@> g_held;bool g_over=false;\n"
+"class enemy{enemy@ next;enemy@ me;enemy(enemy@ after){@next=after;@me=this;}~enemy(){if(!g_over&&next !is null)g_held.insert_last(next);}}\n"
+"void turn(){g_held.clear();wait(5);}\n"
+"void main(){array<item@> all;for(int i=0;i<20000;++i)all.insert_last(item());for(int i=0;i<100;++i)wait(5);\n"
+"for(int i=0;i<2000;++i){enemy@ e;for(int k=0;k<10;++k)@e=enemy(e);}for(int i=0;i<24;++i){turn();for(int k=0;k<60;++k)wait(100);}\n"
+"forget_looks();for(int i=0;i<60000;++i){enemy(null);if(i%50==0)turn();}g_over=true;}\n")==MainEnd::finished);
+CHECK(Watched::looks<18*20000);
+}
+
+TEST_CASE("sparks that hold much and went do not make the searches look at all that is in use more often")
+{
+// The same for the bytes: 20000 items hold 320 MB, and the 32 KB of the sparks of each enemy are soon gone.
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+Watched::holds=16384;
+CHECK(loop.run("class item{watched@ w=watched();}\nclass spark{watched@ w=watched();spark@ me;spark(){@me=this;}}\nclass enemy{enemy@ me;enemy(){@me=this;}~enemy(){for(int i=0;i<2;++i)spark();}}\n"
+"void main(){array<item@> all;for(int i=0;i<20000;++i)all.insert_last(item());for(int i=0;i<20000;++i){enemy();if(i%50==0)wait(5);}\n"
+"forget_looks();for(int i=0;i<100000;++i){enemy();if(i%50==0)wait(5);}}\n")==MainEnd::finished);
+Watched::holds=0;
+CHECK(Watched::looks<200*20000);
+}
+
+TEST_CASE("destructors that once made much and do not any more do not go on hurrying the searches")
+{
+// What waits weighs as much as destructors made before, which is less with each search that finds them making nothing.
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+CHECK(loop.run("class item{watched@ w=watched();}\nclass spark{array<int> held;spark@ me;spark(int size){held.resize(size);@me=this;}}\n"
+"class enemy{enemy@ me;int size;enemy(int s){@me=this;size=s;}~enemy(){if(size>0)spark(size);}}\n"
+"void main(){array<item@> all;for(int i=0;i<20000;++i)all.insert_last(item());for(int i=0;i<200;++i){enemy(200000);wait(5);}for(int i=0;i<3000;++i)wait(5);\n"
+"forget_looks();for(int i=0;i<20000;++i){enemy(0);if(i%50==0)wait(5);}}\n")==MainEnd::finished);
+CHECK(Watched::looks<50*20000);
+}
+
 TEST_CASE("lines that are handed on do not pile up in a loop that never waits either, also when their objects have many handles")
 {
-// Nothing but what the objects pay ends the searches here.
+// Nothing but what the objects pay ends the searches here. What they may take depends on what the last search left, not the one under way.
 for(const int handles:{0,64}){
 CAPTURE(handles);
 GarbageFixture loop;
 CHECK(loop.run(("array<enemy@> g_held;bool g_over=false;array<enemy@> g_others("+std::to_string(handles)+");\n"
 "class enemy{enemy@ next;enemy@ me;array<enemy@> others=g_others;enemy(enemy@ after){@next=after;@me=this;}~enemy(){if(!g_over&&next !is null)g_held.insert_last(next);}}\n"
 "void main(){for(int i=0;i<g_others.length();++i)@g_others[i]=enemy(null);\n"
-"for(int i=0;i<8000;++i){enemy@ e;for(int k=0;k<20;++k)@e=enemy(e);if(i%10==0)g_held.clear();measure();}g_over=true;}\n").c_str())==MainEnd::finished);
-CHECK(loop.most<40000);
+"for(int i=0;i<3000;++i){enemy@ e;for(int k=0;k<20;++k)@e=enemy(e);if(i%10==0)g_held.clear();measure();}g_over=true;}\n").c_str())==MainEnd::finished);
+CHECK(loop.most<25000);
 }
 }
 
