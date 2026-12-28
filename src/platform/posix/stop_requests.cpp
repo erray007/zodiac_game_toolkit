@@ -1,5 +1,5 @@
 // StopRequests on POSIX systems (see platform/stop_requests.hpp): a signal handler. All it touches is lock free, and what it calls is on
-// POSIX's list of async-signal-safe functions: clock_gettime, pthread_kill, sigaction, pthread_sigmask, raise and _exit.
+// POSIX's list of async-signal-safe functions: clock_gettime, sigpending, pthread_kill, sigaction, pthread_sigmask, raise and _exit.
 #include <platform/stop_requests.hpp>
 #include <cerrno>
 #include <cstdio>
@@ -8,7 +8,8 @@
 
 namespace zodiac::platform {
 namespace {
-constexpr int signals[]{SIGTERM,SIGINT,SIGHUP};
+// SIGPIPE is the last, so that its handler finds in installed_ what became of the others.
+constexpr int signals[]{SIGTERM,SIGINT,SIGHUP,SIGPIPE};
 // The object that listens, and how many threads are in the handler: it may only go when that is none.
 constinit std::atomic<StopRequests*> listener{nullptr};
 constinit std::atomic<int> handling{0};
@@ -52,7 +53,7 @@ if(on_game_thread&&stop.sent_on_.exchange(false)){
 stop.tell();
 return;
 }
-switch(stop.take(signal)){
+switch(signal==SIGPIPE?take_broken_pipe(stop):stop.take(signal)){
 case Kind::first:
 stop.tell();
 // The callback reaches a script that runs just now for certain only from the script's own thread (asInterruptScripts).
@@ -67,6 +68,20 @@ case Kind::second:
 end_by(signal);
 ::_exit(128+signal);
 }
+}
+
+// Nobody asked for anything, so it is never a second request, and the next real one is the first of its kind. It only stops a game that nothing
+// has stopped yet; the write that caused it fails, and so does each one after it.
+static Kind take_broken_pipe(StopRequests& stop) noexcept
+{
+// Ctrl+C in a pipeline also ends the reader. When the game was writing at that moment, both signals are here, this one first. The other waits
+// while this handler runs; it is what stops the game, so its own handler takes it.
+sigset_t waiting;
+if(::sigpending(&waiting)==0){
+for(int i=0;i<count;++i)if(stop.installed_[i]&&signals[i]!=SIGPIPE&&::sigismember(&waiting,signals[i])==1)return Kind::same;
+}
+int nothing=0;
+return stop.received_.compare_exchange_strong(nothing,SIGPIPE)?Kind::first:Kind::same;
 }
 };
 
@@ -89,8 +104,8 @@ ours.sa_flags=SA_RESTART|SA_ONSTACK;
 for(const int signal:signals)::sigaddset(&ours.sa_mask,signal);
 for(int i=0;i<count;++i){
 if(::sigaction(signals[i],nullptr,&before_[i])!=0)continue;
-// Ignored, or a plugin's.
-if((before_[i].sa_flags&SA_SIGINFO)||before_[i].sa_handler!=SIG_DFL)continue;
+// Ignored, or a plugin's. SIGPIPE may still be ours from an object before this one.
+if((before_[i].sa_flags&SA_SIGINFO)||(before_[i].sa_handler!=SIG_DFL&&before_[i].sa_handler!=Handler::handle))continue;
 installed_[i]=::sigaction(signals[i],&ours,nullptr)==0;
 }
 }
@@ -105,7 +120,9 @@ StopRequests::~StopRequests()
 {
 if(!listening_)return;
 for(int i=0;i<count;++i){
-if(!installed_[i])continue;
+// Our handler does nothing once nobody listens, and that is what SIGPIPE needs until the process has written its last line. Ignored, it would
+// be so in the programs this one starts, too.
+if(!installed_[i]||signals[i]==SIGPIPE)continue;
 struct sigaction now{};
 if(::sigaction(signals[i],nullptr,&now)==0&&!(now.sa_flags&SA_SIGINFO)&&now.sa_handler==Handler::handle)::sigaction(signals[i],&before_[i],nullptr);
 }

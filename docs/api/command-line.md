@@ -62,7 +62,7 @@ exit codes: 0 success, 1 script error, 2 usage/project/module error, otherwise t
 - 1: a script error: the scripts did not compile, `main()` is missing, or an exception nobody caught ended the game.
 - 2: a usage, project, module, link or file error.
 - Otherwise, for `zodiac run`, the value `int main()` returned or the code the script gave [exit](loop.md#the-exit-code-of-a-game). A value outside 0 to 255 gives 1 and the warning `warning: main() returned <value>; exit codes must be 0-255, using 1`.
-- A game that is [stopped from outside](loop.md#when-a-game-is-stopped-from-outside), such as with Ctrl+C, cleans up first, and the program then ends as any other would: by the signal on Linux, which a shell shows as 143, 130 or 129, and with code 3221225786 on Windows.
+- A game that is [stopped from outside](loop.md#when-a-game-is-stopped-from-outside), such as with Ctrl+C, cleans up first, and the program then ends as any other would: by the signal on Linux, which a shell shows as 143, 130, 129 or 141, and with code 3221225786 on Windows.
 
 [Back to contents](#contents)
 

@@ -16,7 +16,7 @@
 // run(): executes "int main()" or "void main()" in the game loop (core/loop/scheduler.hpp) and returns its value (0 for void), 1 on an uncaught exception of main()'s,
 // or the code a script gave exit(), as it is. Never exits the process.
 // The script's "void on_exit()", a global function outside every namespace, runs once behind main(), however that ended, but not when main()
-// could not begin. By then main()'s local objects and the coroutines are gone, and global variables, the window, the files and the modules are
+// never began, because it could not or because a stop from outside came first. By then main()'s local objects and the coroutines are gone, and global variables, the window, the files and the modules are
 // still there. It is optional; one declared otherwise is a script error that build and load_bytecode report as they do for main(). Nothing in it
 // changes what run() returns; a crash is reported like main()'s.
 // run(stops) also lets a request from outside end the game (platform/stop_requests.hpp): it listens until the game is over, and stops, which must

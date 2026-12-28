@@ -1,12 +1,14 @@
 // A built game for the end-to-end tests of the systems zodiac build does not support yet: it starts a game's payload through release::start, as
-// a release executable does with the one linked into it (tests/e2e/test_cli.py).
-// stub_game make <project folder> <payload file>: builds the project and writes its payload, without debug info.
+// a release executable does with the one linked into it (tests/e2e/test_stop.py).
+// stub_game make <project folder> <payload file>: builds the project and writes its payload, without debug info. The project's dynamic modules
+// are in its folder.
 // stub_game run <payload file>: runs it, with the payload's folder as the game's. The exit code is start's.
 #include <core/diagnostics.hpp>
 #include <core/payload.hpp>
 #include <core/project_file.hpp>
 #include <core/script_runtime.hpp>
 #include <release/stub.hpp>
+#include <zodiac/plugin.h>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -24,13 +26,15 @@ const auto project=zodiac::load_project(folder);
 if(!project)return failed;
 zodiac::Diagnostics diagnostics;
 diagnostics.add_sink(std::make_unique<zodiac::ConsoleSink>());
-zodiac::ScriptRuntime runtime(diagnostics,{});
+zodiac::ScriptRuntime runtime(diagnostics,zodiac::ModuleSearchPaths{{folder}});
 if(runtime.build(*project)!=0)return failed;
 auto bytecode=runtime.save_bytecode(true);
 if(!bytecode)return failed;
 zodiac::GamePayload payload;
 payload.game_name=project->name;
 payload.host_paths=true;
+payload.requested=project->dynamic_modules;
+for(const zodiac_module_info* const info:runtime.modules())payload.modules.push_back({info->name,info->version,zodiac::LinkMode::dynamic_link});
 payload.scripts.push_back({"main.zs",true,std::move(*bytecode)});
 std::ofstream out(file,std::ios::binary);
 out<<zodiac::serialize_payload(payload);

@@ -3,6 +3,8 @@
 // tests keep the system's way, in which the process ends at once.
 // - On POSIX these are the signals SIGTERM, SIGINT (Ctrl+C) and SIGHUP (the terminal is gone). One that the process ignores when the game
 //   starts stays ignored: nohup and the background jobs of a shell script rely on it. One that a plugin already takes stays the plugin's.
+//   SIGPIPE is taken under the same conditions: whoever read what the process writes to a pipe or a socket is gone, which would end it in the
+//   middle of a write. It is a request to end only while nothing else has ended the game. After that it does nothing, ever: writes just fail.
 // - On Windows, Ctrl+C and Ctrl+Break in the console and the console's closing, for a program that has a console. When the console closes,
 //   Windows ends the process about 5 seconds later, whatever it is doing.
 //
@@ -12,9 +14,11 @@
 // - let_go(): the callback does not run any more, and has ended when this returns. Requests are still taken, so nothing cuts off what the
 //   game does at its end.
 // - A second request ends the process at once, as the system would have, whatever the game is doing, so one that hangs can be stopped. One
-//   that comes within a second of the first belongs to that: a terminal that closes and programs such as timeout ask twice in a row.
+//   that comes within a second of the first belongs to that: a terminal that closes and programs such as timeout ask twice in a row. SIGPIPE
+//   does not count here, neither as the first nor as the second.
 // - received(): what came first, 0 when nothing has. Its number means something to end_stopped_process only.
-// - The destructor gives the system its way back, unless something else (a plugin) has taken it over meanwhile.
+// - The destructor gives the system its way back, unless something else (a plugin) has taken it over meanwhile. Only SIGPIPE goes on doing
+//   nothing, so what the process still prints cannot end it, and it keeps its exit code.
 // - The constructor does nothing. One object at a time may listen.
 // end_stopped_process(received) ends the process the way the request would have, so whoever started it sees the real cause: on POSIX by the
 // same signal, which a shell shows as 128 and its number and systemd takes for a clean stop. Where that does not work (the first process of a
@@ -49,12 +53,13 @@ static constexpr std::int64_t same_request_us=1000000;
 Kind take(int request) noexcept
 {
 const std::int64_t now_us=monotonic_us();
+// On POSIX a lost pipe may have been there before the first request.
+int nothing=0;
+const bool ends_the_game=received_.compare_exchange_strong(nothing,request);
 std::int64_t first_us=0;
-if(first_us_.compare_exchange_strong(first_us,now_us)){
-received_.store(request);
-return Kind::first;
-}
-return now_us-first_us<same_request_us?Kind::same:Kind::second;
+const bool first=first_us_.compare_exchange_strong(first_us,now_us);
+if(ends_the_game)return Kind::first;
+return first||now_us-first_us<same_request_us?Kind::same:Kind::second;
 }
 void tell() noexcept
 {
@@ -63,11 +68,11 @@ if(void* const target=target_.load())callback_(target);
 Callback callback_=nullptr;
 std::atomic<void*> target_{nullptr};
 std::atomic<int> received_{0};
-// When the first came, on monotonic_us's clock; 0 before.
+// When the first that take() was given came, on monotonic_us's clock; 0 before.
 std::atomic<std::int64_t> first_us_{0};
 #ifndef _WIN32
 bool listening_=false;
-static constexpr int count=3;
+static constexpr int count=4;
 pthread_t game_{};
 // The first came on another thread, which has sent it on to the game's.
 std::atomic<bool> sent_on_{false};

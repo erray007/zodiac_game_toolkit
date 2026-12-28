@@ -374,15 +374,15 @@ class OwnSignals{
 public:
 OwnSignals()
 {
-for(int i=0;i<3;++i)REQUIRE((before_[i]=::signal(signals[i],SIG_DFL))!=SIG_ERR);
+for(int i=0;i<4;++i)REQUIRE((before_[i]=::signal(signals[i],SIG_DFL))!=SIG_ERR);
 }
 ~OwnSignals()
 {
-for(int i=0;i<3;++i)::signal(signals[i],before_[i]);
+for(int i=0;i<4;++i)::signal(signals[i],before_[i]);
 }
 private:
-static constexpr int signals[]{SIGTERM,SIGINT,SIGHUP};
-Handler before_[3]{};
+static constexpr int signals[]{SIGTERM,SIGINT,SIGHUP,SIGPIPE};
+Handler before_[4]{};
 };
 }
 
@@ -434,9 +434,68 @@ CHECK(handler_of(SIGHUP)==SIG_IGN);
 CHECK(handler_of(SIGINT)==plugin);
 CHECK(handler_of(SIGTERM)==SIG_DFL);
 }
+
+TEST_CASE("a pipe nobody reads any more stops the game once and never ends the process, also when nothing listens any more")
+{
+const OwnSignals own;
+int target=0;
+for(int i=0;i<2;++i){
+g_game_calls=0;
+{
+zodiac::platform::StopRequests stops;
+stops.listen([](void*) noexcept{++g_game_calls;},&target);
+::raise(SIGPIPE);
+CHECK(stops.received()==SIGPIPE);
+CHECK(g_game_calls==1);
+// Late enough for a second request. The next real one is the first of its kind, and does not end the process either.
+std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+::raise(SIGPIPE);
+CHECK(g_game_calls==1);
+::raise(SIGTERM);
+CHECK(stops.received()==SIGPIPE);
+}
+CHECK(handler_of(SIGTERM)==SIG_DFL);
+::raise(SIGPIPE);
+CHECK(g_game_calls==1);
+}
+}
+
+TEST_CASE("a request that has come when a pipe breaks is what stops the game")
+{
+const OwnSignals own;
+zodiac::platform::StopRequests stops;
+int target=0;
+stops.listen([](void*) noexcept{},&target);
+// Both wait, and the system hands over the one with the lower number first.
+sigset_t both;
+sigset_t before;
+::sigemptyset(&both);
+::sigaddset(&both,SIGPIPE);
+::sigaddset(&both,SIGTERM);
+REQUIRE(::pthread_sigmask(SIG_BLOCK,&both,&before)==0);
+::raise(SIGTERM);
+::raise(SIGPIPE);
+REQUIRE(::pthread_sigmask(SIG_SETMASK,&before,nullptr)==0);
+CHECK(stops.received()==SIGTERM);
+}
+
+TEST_CASE("a SIGPIPE that is ignored or that a plugin takes is left alone")
+{
+const OwnSignals own;
+for(const Handler other:{Handler{SIG_IGN},Handler{[](int){}}}){
+REQUIRE(::signal(SIGPIPE,other)!=SIG_ERR);
+{
+zodiac::platform::StopRequests stops;
+int target=0;
+stops.listen([](void*) noexcept{},&target);
+CHECK(handler_of(SIGPIPE)==other);
+}
+CHECK(handler_of(SIGPIPE)==other);
+}
+}
 #endif
 
-TEST_CASE("a stop that comes before main begins keeps it from beginning, and a new build forgets it")
+TEST_CASE("a stop that comes before main begins keeps it from beginning and on_exit from running, and a new build forgets it")
 {
 Player player;
 const fs::path folder=zodiac_test::unique_temp_folder();
@@ -457,12 +516,13 @@ REQUIRE(runtime.build(project)==0);
 runtime.loop().request_stop();
 CHECK(runtime.run()==0);
 CHECK(runtime.stopped());
-CHECK(player.played.noted=="on_exit ");
+// It would find the first values of the global variables, and could write them over a good save.
+CHECK(player.played.noted.empty());
 runtime.loop().request_stop();
 REQUIRE(runtime.build(project)==0);
 CHECK(runtime.run()==0);
 CHECK_FALSE(runtime.stopped());
-CHECK(player.played.noted=="on_exit main on_exit ");
+CHECK(player.played.noted=="main on_exit ");
 }
 std::error_code error;
 fs::remove_all(folder,error);

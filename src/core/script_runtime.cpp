@@ -545,9 +545,11 @@ line.push_back(')');
 diagnostics_.report(ZODIAC_LOG_ERROR,line);
 break;
 }
+// A stop can come before main() has begun. The global variables then hold their first values, which on_exit() must not save.
+const bool begun=context->GetState()!=asEXECUTION_PREPARED;
 // main()'s local objects go before on_exit(), which finds the same whether main() returned or was stopped.
 context->Unprepare();
-if(on_exit_)loop_.run_on_exit(on_exit_);
+if(on_exit_&&begun)loop_.run_on_exit(on_exit_);
 return result;
 }
 

@@ -62,9 +62,10 @@ def own_console():
 
 
 class Game:
-    """A game that runs, started with command, its folder and the signals it is to ignore. Stopped for good when the test ends."""
+    """A game that runs, started with command, its folder and the signals it is to ignore. Stopped for good when the test ends. With stdout, its
+    output goes there instead of to end(). With own_group, it leads a process group, which others can join."""
 
-    def __init__(self, test, command, folder, env=None, ignored=()):
+    def __init__(self, test, command, folder, env=None, ignored=(), stdout=subprocess.PIPE, own_group=False):
         self.test = test
         self.folder = Path(folder)
         options = {}
@@ -72,12 +73,15 @@ class Game:
             own_console()
             options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
-            # A test that runs in the background would hand on a SIGINT that is ignored.
-            def signals():
-                for number in STOPS:
+            # A test that runs in the background would hand on a SIGINT that is ignored, and Python itself ignores SIGPIPE.
+            def prepare():
+                for number in (*STOPS, signal.SIGPIPE):
                     signal.signal(number, signal.SIG_IGN if number in ignored else signal.SIG_DFL)
-            options["preexec_fn"] = signals
-        self.process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, **options)
+                if own_group:
+                    os.setpgid(0, 0)
+            options["preexec_fn"] = prepare
+            options["restore_signals"] = False
+        self.process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, env=env, **options)
         test.addCleanup(self.close)
 
     def close(self):
@@ -101,10 +105,14 @@ class Game:
     def stop(self, number=FIRST_STOP):
         os.kill(self.process.pid, number)
 
+    def lose_reader(self):
+        """Whoever reads the game's standard output goes, so the next line the game writes there cannot be written."""
+        self.process.stdout.close()
+
     def go(self):
         (self.folder / "go").write_bytes(b"")
 
     def end(self):
         """The exit code, standard output and standard error, once the game has ended."""
         out, err = self.process.communicate(timeout=PATIENCE)
-        return self.process.returncode, out.decode("utf-8"), err.decode("utf-8")
+        return self.process.returncode, (out or b"").decode("utf-8"), err.decode("utf-8")

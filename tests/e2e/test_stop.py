@@ -1,7 +1,9 @@
 """End-to-end tests of games that are stopped from outside, with real signals on POSIX systems and with Ctrl+Break on Windows: zodiac run, and
 where zodiac build makes no releases yet, a game started as a release is (tests/stub_game.cpp). test_build.py stops a real release.
-Needs ZODIAC_EXE in the environment, and ZODIAC_STUB_GAME where there is one (CTest sets them)."""
+Needs ZODIAC_EXE and ZODIAC_TEST_WRITER, the module of tests/fixtures/modules/writer.cpp, in the environment, and ZODIAC_STUB_GAME where there is
+one (CTest sets them)."""
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -15,6 +17,10 @@ EXE = os.environ["ZODIAC_EXE"]
 STUB_GAME = os.environ.get("ZODIAC_STUB_GAME", "")
 # Behind this long, a second stop is not taken for a part of the first (platform/stop_requests.hpp).
 SECOND_STOP = 1.0
+WRITER = os.environ["ZODIAC_TEST_WRITER"]
+# An on_exit that says "saving", waits until the test has called Game.go(), and says "saved" when it has written three lines.
+WRITING_ON_EXIT = HOLD + 'void on_exit()\n{\nsay("saving");\nhold();\nfor (int i = 0; i < 3; i++)\n{\nwrite_out("last");\nflush_out();\n}\nsay("saved");\n}\n'
+ENDED = ["~local", "saving", "saved", "~global"]
 
 
 class StopTest(unittest.TestCase):
@@ -27,25 +33,30 @@ class StopTest(unittest.TestCase):
     def project(self, name, text):
         folder = self.root / name
         folder.mkdir()
-        (folder / "zodiac.toml").write_text('[game]\nname = "%s"\nmain = "main.zs"\n' % name, encoding="utf-8")
+        modules = ""
+        if "write_" in text:
+            shutil.copy(WRITER, folder)
+            modules = '[modules]\ndynamic = ["writer"]\n'
+        (folder / "zodiac.toml").write_text('[game]\nname = "%s"\nmain = "main.zs"\n%s' % (name, modules), encoding="utf-8")
         (folder / "main.zs").write_text(text, encoding="utf-8")
         return folder
 
-    def run_game(self, name, text, ignored=()):
+    def run_game(self, name, text, **options):
         folder = self.project(name, text)
-        return Game(self, [EXE, "run", folder], folder, self.env, ignored)
+        return Game(self, [EXE, "run", folder, "--module-dir", folder], folder, self.env, **options)
 
-    def built_game(self, name, text):
+    def built_game(self, name, text, **options):
         folder = self.project(name, text)
         subprocess.run([STUB_GAME, "make", str(folder), str(folder / "game")], check=True, env=self.env, timeout=60)
-        return Game(self, [STUB_GAME, "run", folder / "game"], folder, self.env)
+        return Game(self, [STUB_GAME, "run", folder / "game"], folder, self.env, **options)
+
+    def starts(self):
+        """Both kinds of games there are, each with its name and the function that starts one."""
+        return [("run", self.run_game)] + ([("built", self.built_game)] if STUB_GAME else [])
 
     def test_a_stop_cleans_up_and_then_ends_the_process_as_ever(self):
         bodies = {"wait": "wait(100000000);", "coroutine": "coroutine(function() { wait(100000000); });\nwait(100000000);", "loop": "while (true)\n{\n}"}
-        starts = {"run": self.run_game}
-        if STUB_GAME:
-            starts["built"] = self.built_game
-        for kind, start in starts.items():
+        for kind, start in self.starts():
             for body_name, body in bodies.items():
                 for number, code in STOPS.items():
                     for on_exit, last in ((ON_EXIT, ["on_exit"]), ("", [])):
@@ -126,6 +137,134 @@ class StopTest(unittest.TestCase):
                 game.go()
                 self.assertEqual(game.end(), (5, "", ""))
                 self.assertEqual(game.log(), ["ready", "goes", "on", "~local", "on_exit", "~global"])
+
+    def test_what_a_module_left_in_its_buffer_is_written_after_a_stop(self):
+        for kind, start in self.starts():
+            with self.subTest(game=kind):
+                game = start("buffered_" + kind, script('write_out("buffered");\nsay("written");\nwait(100000000);'))
+                game.wait_for("written")
+                game.stop()
+                code, out, err = game.end()
+                self.assertEqual((code, out.splitlines(), err), (STOPS[FIRST_STOP], ["buffered"], ""))
+
+    @unittest.skipIf(WINDOWS, "signals")
+    def test_a_stopped_game_whose_reader_is_gone_still_saves(self):
+        for kind, start in self.starts():
+            for number, code in STOPS.items():
+                with self.subTest(game=kind, signal=number):
+                    game = start("gone_%s_%d" % (kind, number), script("wait(100000000);", WRITING_ON_EXIT))
+                    game.wait_for("ready")
+                    game.lose_reader()
+                    game.stop(number)
+                    game.wait_for("saving")
+                    # Late enough for a second stop, which this is not.
+                    time.sleep(SECOND_STOP + 0.1)
+                    game.go()
+                    self.assertEqual(game.end(), (code, "", ""))
+                    self.assertEqual(game.log(), ["ready"] + ENDED)
+
+    @unittest.skipIf(WINDOWS, "signals")
+    def test_a_reader_that_goes_with_the_stop_changes_nothing(self):
+        # Ctrl+C in a pipeline reaches the game and its reader alike, here while the game writes without a pause.
+        for kind, start in self.starts():
+            for turn in range(5):
+                with self.subTest(game=kind, turn=turn):
+                    source, sink = os.pipe()
+                    game = start("pipeline_%s_%d" % (kind, turn), script('while (true)\n{\nwrite_out("line");\nflush_out();\n}', WRITING_ON_EXIT), stdout=sink, own_group=True)
+                    os.close(sink)
+
+                    def join():
+                        signal.signal(signal.SIGINT, signal.SIG_DFL)
+                        os.setpgid(0, game.process.pid)
+                    reader = subprocess.Popen(["cat"], stdin=source, stdout=subprocess.DEVNULL, preexec_fn=join)
+                    os.close(source)
+                    try:
+                        game.wait_for("ready")
+                        os.killpg(game.process.pid, signal.SIGINT)
+                        self.assertEqual(reader.wait(timeout=60), -signal.SIGINT)
+                    finally:
+                        reader.kill()
+                        reader.wait()
+                    game.wait_for("saving")
+                    game.go()
+                    self.assertEqual(game.end(), (-signal.SIGINT, "", ""))
+                    self.assertEqual(game.log(), ["ready"] + ENDED)
+
+    @unittest.skipIf(WINDOWS, "signals")
+    def test_a_reader_that_goes_by_itself_stops_the_game(self):
+        # As with "| head".
+        bodies = {
+            "waits": 'while (true)\n{\nwrite_out("line");\nflush_out();\nwait(1);\n}',
+            "loops": 'while (true)\n{\nwrite_out("line");\nflush_out();\n}',
+            # The module's own thread meets it.
+            "thread": "write_from_thread();\nwait(100000000);",
+            "thread_loop": "write_from_thread();\nwhile (true)\n{\n}",
+        }
+        for kind, start in self.starts():
+            for name, body in bodies.items():
+                with self.subTest(game=kind, body=name):
+                    game = start("%s_%s" % (kind, name), script(body, WRITING_ON_EXIT))
+                    game.wait_for("ready")
+                    self.assertTrue(game.process.stdout.readline())
+                    game.lose_reader()
+                    game.wait_for("saving")
+                    time.sleep(SECOND_STOP + 0.1)
+                    game.go()
+                    self.assertEqual(game.end(), (-signal.SIGPIPE, "", ""))
+                    self.assertEqual(game.log(), ["ready"] + ENDED)
+
+    @unittest.skipIf(WINDOWS, "signals")
+    def test_a_lost_reader_is_no_request_of_anybody_s(self):
+        # So the first Ctrl+C behind it lets the game finish, and the second is the one that does not.
+        for stops, code, log in ((1, -signal.SIGPIPE, ENDED), (2, -signal.SIGINT, ENDED[:2])):
+            with self.subTest(stops=stops):
+                game = self.run_game("asked_%d" % stops, script('hold();\nwrite_out("line");\nflush_out();\nwait(100000000);', WRITING_ON_EXIT.replace("hold();", 'while (!file_exists("save"))\n{\n}', 1)))
+                game.wait_for("ready")
+                game.lose_reader()
+                game.go()
+                game.wait_for("saving")
+                for _ in range(stops):
+                    time.sleep(SECOND_STOP + 0.1)
+                    self.assertIsNone(game.process.poll())
+                    game.stop(signal.SIGINT)
+                time.sleep(0.1)
+                (game.folder / "save").write_bytes(b"")
+                self.assertEqual(game.end()[0], code)
+                self.assertEqual(game.log(), ["ready"] + log)
+
+    @unittest.skipIf(WINDOWS, "signals")
+    def test_a_game_that_ends_by_itself_keeps_its_code_without_a_reader(self):
+        for kind, start in self.starts():
+            with self.subTest(game=kind):
+                game = start("own_end_" + kind, script("", WRITING_ON_EXIT))
+                game.wait_for("saving")
+                game.lose_reader()
+                game.go()
+                self.assertEqual(game.end(), (5, "", ""))
+                self.assertEqual(game.log(), ["ready"] + ENDED)
+
+    @unittest.skipIf(WINDOWS, "signals")
+    def test_a_summary_nobody_reads_does_not_change_the_code(self):
+        crash = 'coroutine(function() { throw("broken"); });\nwait(1);\n'
+        for name, body, code in (("stopped", crash + 'say("waits");\nwait(100000000);', -signal.SIGTERM), ("crashed", 'say("waits");\nhold();\nthrow("broken");', 1)):
+            with self.subTest(game=name):
+                game = self.run_game(name, script(body, WRITING_ON_EXIT))
+                game.wait_for("waits")
+                game.lose_reader()
+                game.stop() if name == "stopped" else game.go()
+                game.wait_for("saving")
+                game.go()
+                self.assertEqual(game.end()[0], code)
+                self.assertEqual(game.log(), ["ready", "waits"] + ENDED)
+
+    @unittest.skipIf(WINDOWS, "signals")
+    def test_a_game_that_ignores_lost_readers_goes_on(self):
+        # systemd starts its services so.
+        game = self.run_game("goes_on", script('write_from_thread();\nwhile (!thread_failed())\n{\nwait(1);\n}\nsay("failed");\nwait(1);', ON_EXIT), ignored=(signal.SIGPIPE,))
+        game.wait_for("ready")
+        game.lose_reader()
+        self.assertEqual(game.end(), (5, "", ""))
+        self.assertEqual(game.log(), ["ready", "failed", "~local", "on_exit", "~global"])
 
 
 if __name__ == "__main__":

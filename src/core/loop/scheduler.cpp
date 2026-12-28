@@ -113,8 +113,6 @@ collection_={};
 phase_=Phase::running;
 exited_=false;
 stopped_=false;
-// One that came before now may have been met by a destructor already.
-if(stop_requested_)asInterruptScripts(interrupted);
 int state=asEXECUTION_SUSPENDED;
 for(;;){
 const std::int64_t now_us=host_.now_us();
