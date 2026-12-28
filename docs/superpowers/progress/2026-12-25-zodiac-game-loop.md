@@ -307,7 +307,7 @@ Fourth review, of b1bb25e..bd7df21: **ready, Task 4 is done.** The race is close
 
 2026-12-26, the owner's decision: no testing under Wine any more; it is not real Windows and cost hours. CI's real Windows checks what is Windows' own, and the owner's PC at the end what CI cannot.
 
-## Memory grows in a long run (being done, before Task 5)
+## Memory grows in a long run (done, before Task 5)
 
 2026-12-26, the owner reported that NVGT leaks memory in games without a window, such as servers on Linux, because garbage is not collected properly there. Measured in Zodiac, `zodiac run` of a Linux release build without a display: it has a leak of this kind too.
 
@@ -447,9 +447,17 @@ Fixed, not yet reviewed: 1a99476, 38e4b85. Reported by the implementer:
 
 CI 52288020466 on 38e4b85 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 649 472 bytes, 512 more. The Windows gate: 47 operations within their limits, geometric mean 0.9998 against main. A 5 ms wait, median of 200, in the debug builds: 5.055 ms on Windows, 5.062 ms on Linux. `test_loop` takes 127 s on Windows in debug instead of 196.
 
-The short review, of 47b6def..38e4b85 by the fifth reviewer, is running. Then `on_exit`.
+Short review, of 47b6def..38e4b85 by the fifth reviewer: **ready.** The memory growth is done. No important point; nothing in use was emptied, destroyed twice or leaked in 250 new seeds of the model. A server with 2000 players that come and go stays level at 141 MB for 170 s and handles 114 800 players in 20 s, against 45 960 on 47b6def and 118 920 on b1c2dd4. The contrived wave is level at 161 MB. 12 of 13 planted faults were caught.
 
-## `on_exit`, and a game stopped from outside (to do behind the memory growth)
+- Minor: the line in `EndSearch` that scales `heldKept` is not covered by a test. The code is right.
+- Nit: without idle time one search runs the destructors of about as many objects as are in use, not of half as many. `loop.md` and `scheduler.hpp` should say so.
+- Nit: the turns of 0.6 to 1 s with 20 objects per destructor are like those of 47b6def, not of b1c2dd4, which took 0.35 s but let such objects pile up. So "earlier versions are about the same" above holds for 47b6def only.
+- Nit, by reading: when a search gives up for want of memory before its count, all that is marked as kept counts as in use until the next one.
+- Against b1c2dd4, replacing old objects is about 7 % slower and rings with destructors about 4 %.
+
+These leftovers go in as the first step of the `on_exit` task and are reviewed with it.
+
+## `on_exit`, and a game stopped from outside (being done)
 
 2026-12-26, the owner's decision: a script may declare `void on_exit()`, the name NVGT uses, and Zodiac calls it when the game ends. As described to the owner:
 
