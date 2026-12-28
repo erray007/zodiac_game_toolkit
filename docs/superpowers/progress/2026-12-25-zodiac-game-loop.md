@@ -474,6 +474,8 @@ These leftovers go in as the first step of the `on_exit` task and are reviewed w
 - Speed: a plain counting loop is level with before (a first version was 12 % slower). A callback from native code, such as a comparison in a sort, costs about 20 ns more per sort of two numbers, about 8 %.
 - Not tested: closing the console on Windows, a real Windows shutdown with `on_exit`, the first process of a container.
 
+CI 52345079803 on e10f746: Linux green. On Windows 55 of 56 tests pass, `test_on_exit` and `stop_e2e` (Ctrl+Break against `zodiac run`) among them. `build_e2e` failed in the new test of a stopped release, before the game ran: `zodiac build` rightly warned that the script looks for a file "go" that is not among the assets, and the test wants no warnings. The test's script no longer has that line where it is not needed. A stop of a real release on Windows is therefore still untested until the next run.
+
 Questions for the owner, none blocking:
 
 1. A wrong signature of `on_exit` is an error. Should it be a warning?

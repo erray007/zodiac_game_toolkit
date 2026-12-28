@@ -19,12 +19,6 @@ SCRIPT = """void say(const string&in text)
 {
 append_file("log.txt", text + "\\n");
 }
-void hold()
-{
-while (!file_exists("go"))
-{
-}
-}
 class thing
 {
 string name;
@@ -42,6 +36,14 @@ thing global("global");
 ON_EXIT = """void on_exit()
 {
 say("on_exit");
+}
+"""
+# Waits until the test has called Game.go(). Not a part of SCRIPT: zodiac build warns that "go" is not among the assets.
+HOLD = """void hold()
+{
+while (!file_exists("go"))
+{
+}
 }
 """
 

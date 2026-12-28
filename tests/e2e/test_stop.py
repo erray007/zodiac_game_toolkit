@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from stopping import FIRST_STOP, ON_EXIT, STOPS, WINDOWS, Game, script
+from stopping import FIRST_STOP, HOLD, ON_EXIT, STOPS, WINDOWS, Game, script
 
 EXE = os.environ["ZODIAC_EXE"]
 STUB_GAME = os.environ.get("ZODIAC_STUB_GAME", "")
@@ -69,7 +69,7 @@ class StopTest(unittest.TestCase):
         self.assertEqual(game.log(), ["ready", "~local", "saving"])
 
     def test_a_stop_while_the_game_ends_leaves_it_its_end_and_its_code(self):
-        on_exit = 'void on_exit()\n{\nsay("saving");\nhold();\nsay("saved");\n}\n'
+        on_exit = HOLD + 'void on_exit()\n{\nsay("saving");\nhold();\nsay("saved");\n}\n'
         game = self.run_game("saves", script("", on_exit))
         game.wait_for("saving")
         game.stop()
@@ -77,7 +77,7 @@ class StopTest(unittest.TestCase):
         self.assertEqual(game.end(), (5, "", ""))
         self.assertEqual(game.log(), ["ready", "~local", "saving", "saved", "~global"])
         # Also once on_exit is over, while the global objects go.
-        last = 'class last\n{\n~last()\n{\nsay("closing");\nhold();\nsay("closed");\n}\n}\nlast g_last;\n'
+        last = HOLD + 'class last\n{\n~last()\n{\nsay("closing");\nhold();\nsay("closed");\n}\n}\nlast g_last;\n'
         game = self.run_game("closes", script("", last))
         game.wait_for("closing")
         game.stop()
@@ -95,7 +95,7 @@ class StopTest(unittest.TestCase):
 
     def test_before_the_game_runs_a_stop_is_the_system_s(self):
         # A global initializer runs while the scripts are built, as in zodiac build.
-        game = self.run_game("early", script("", 'int early()\n{\nsay("early");\nhold();\nreturn 1;\n}\nint g_early = early();\n' + ON_EXIT))
+        game = self.run_game("early", script("", HOLD + 'int early()\n{\nsay("early");\nhold();\nreturn 1;\n}\nint g_early = early();\n' + ON_EXIT))
         game.wait_for("early")
         game.stop()
         self.assertEqual(game.end()[0], STOPS[FIRST_STOP])
@@ -104,7 +104,7 @@ class StopTest(unittest.TestCase):
     @unittest.skipIf(WINDOWS, "signals")
     def test_two_signals_at_once_are_one_stop(self):
         # As a terminal that closes, timeout and systemd send them. Both are there before the game sees either.
-        game = self.run_game("twice", script("wait(100000000);", 'void on_exit()\n{\nsay("saving");\nhold();\nsay("saved");\n}\n'))
+        game = self.run_game("twice", script("wait(100000000);", HOLD + 'void on_exit()\n{\nsay("saving");\nhold();\nsay("saved");\n}\n'))
         game.wait_for("ready")
         game.stop(signal.SIGSTOP)
         game.stop(signal.SIGTERM)
@@ -120,7 +120,7 @@ class StopTest(unittest.TestCase):
         # nohup, and SIGINT for the background jobs of a shell script.
         for number in (signal.SIGHUP, signal.SIGINT):
             with self.subTest(signal=number):
-                game = self.run_game("ignored_%d" % number, script('hold();\nsay("goes on");'), ignored=(number,))
+                game = self.run_game("ignored_%d" % number, script('hold();\nsay("goes on");', HOLD + ON_EXIT), ignored=(number,))
                 game.wait_for("ready")
                 game.stop(number)
                 game.go()
