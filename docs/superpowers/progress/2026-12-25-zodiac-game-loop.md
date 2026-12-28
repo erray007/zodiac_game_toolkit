@@ -476,6 +476,8 @@ These leftovers go in as the first step of the `on_exit` task and are reviewed w
 
 CI 52345079803 on e10f746: Linux green. On Windows 55 of 56 tests pass, `test_on_exit` and `stop_e2e` (Ctrl+Break against `zodiac run`) among them. `build_e2e` failed in the new test of a stopped release, before the game ran: `zodiac build` rightly warned that the script looks for a file "go" that is not among the assets, and the test wants no warnings. The test's script no longer has that line where it is not needed. A stop of a real release on Windows is therefore still untested until the next run.
 
+CI 52348584355 on 1e18d2b, with that test fixed: green on every job, 48 tests on Linux, 56 and 57 on Windows. A release stopped with Ctrl+Break on real Windows runs its `on_exit`. The 47 benchmark operations are within their limits, geometric mean 1.0007 against main. Hello is 4 653 568 bytes, 4 096 more than before the task. A 5 ms wait takes 5.06 to 5.07 ms in the median on Windows. The first review of a1df3a8..1e18d2b has started.
+
 Questions for the owner, none blocking:
 
 1. A wrong signature of `on_exit` is an error. Should it be a warning?
