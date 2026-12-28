@@ -518,7 +518,18 @@ The leak is real. 20 000 calls of a plugin's function with an `array<string>@` k
 
 faaba03 fixes the two nits of the `on_exit` review. cd3d4f1 fixes the leak in the host: it registers such parameters as `T@+`, so the engine releases them after the call. A plugin changes nothing, with one exception below. CI run 52399490888 is the one on cd3d4f1; not reviewed yet. Reported: linux-debug 48 of 48; `test_host` and `test_string_binding` free of leaks, and now in CI's AddressSanitizer step; calls without handles cost the same; nine planted faults caught by tests, a tenth only by AddressSanitizer.
 
-CI 52399490888 on cd3d4f1 is green on every job: 48 tests on Linux, 56 and 57 on Windows. The 47 benchmark operations are within their limits, geometric mean 0.9989 against main. Hello is 4 658 176 bytes, 4 608 more than before. The first review, of 25740e9..cd3d4f1, has started.
+CI 52399490888 on cd3d4f1 is green on every job: 48 tests on Linux, 56 and 57 on Windows. The 47 benchmark operations are within their limits, geometric mean 0.9989 against main. Hello is 4 658 176 bytes, 4 608 more than before. 
+
+First review of 25740e9..cd3d4f1: **not ready**. The signal code of faaba03 is right and the leak is closed for ordinary declarations, but rewriting the declaration is the wrong method. To fix:
+
+- Important: `array<string>@[]@` and other handles followed by `[]` are refused now, and worked before.
+- Important: `void f(array<string>@ ...)` called without arguments crashes; before it only leaked.
+- Important: `plugins.md` tells plugins to return an argument with `ret_object`. For an argument taken by `&in` or `&inout`, or the object of a method on a kit type, that frees the script's array while it is in use. The fault is older, the promise is new.
+- Important: the header does not say that a kit object cannot be kept past the call, and that this is new.
+- Minor: a `(` or `+` in a comment before the parameter list spoils the count; no test notices when `sent_on_` is never cleared; planted faults that no test caught; the text on returning a `thing@+` and on another plugin's types.
+- Nit: the engine's own error message shows the rewritten declaration.
+
+Decided: the host no longer rewrites the parameters. It releases the arguments itself after the plugin's function returns and empties their slots, which the reviewer built as a trial. The two faults listed below as found and not fixed are done in the same round.
 
 For the owner:
 
