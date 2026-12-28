@@ -442,3 +442,5 @@ What was found before it:
 1. The leftovers of Task 4's fourth review and the memory growth above, reviewed like a task of its own. The keyboard waits for that; the owner is in no hurry.
 2. Then `on_exit` and the stop from outside, also a task of its own, before Task 5.
 3. Then the leak of an array handed to a plugin's native function, a small task of its own, before Task 5.
+
+After the whole game loop plan, decided by the owner on 2026-12-28: a small task of its own that adds more checkers to CI, to find memory and undefined behaviour faults early. Static analysis (such as clang-tidy or clang's analyzer), UndefinedBehaviorSanitizer, ThreadSanitizer, and libc++'s hardened mode in the tests. Hardening in shipped games only after its speed has been measured, and the owner decides. Today CI has `-Wall -Wextra` and AddressSanitizer.
