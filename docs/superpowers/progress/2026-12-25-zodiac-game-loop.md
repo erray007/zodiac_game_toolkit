@@ -427,7 +427,16 @@ Fixed, not yet reviewed: 0a91def, 6fd40a3, 3eca4d1, bb07fc4, 9a9e27e, 5eec020, 4
 
 CI 52225308238 on 47b6def is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 648 960 bytes, 1 536 more. The Windows gate: 47 operations within their limits, geometric mean 1.0083 against main, 1.0021 before. A 5 ms wait, median of 200, in the debug builds: 5.070 ms on Windows, 5.061 ms on Linux. `test_loop` takes 196 s on Windows in debug, 62 s before.
 
-The fifth review, of b1c2dd4..47b6def by another reviewer, is running.
+Fifth review, of b1c2dd4..47b6def by another reviewer: **ready**, with five minor points. Nothing in use was found emptied, destroyed twice or leaked, and no growth that a real game or server would meet. The hole of the fourth review is closed: enemies with 20 sparks in rings reached 2560 MB on b1c2dd4 and 15 MB now. Two servers with players that come and go stayed level for 400 s. All 16 planted faults were caught. All figures are the reviewer's own, native on Linux.
+
+- Minor 1, new in this range: objects that destructors made still count as kept after they are gone, so searches run too often. With 100 000 objects alive and 3700 deaths per second that make 5 sparks each, 113 s took 66.5 s of processor time instead of 8.9; at 950 deaths per second 13.0 instead of 4.5. With 20 000 alive the difference was small. A one-line change brings the time back, but then the test of the waves fails, so the wrong count helps to hold the waves today.
+- Minor 2, in b1c2dd4 too: one contrived wave still grows, rings of 50 objects with 300 handles each whose destructors start coroutines, at 200 ms per turn: 2.4 GB in 150 s. The comment in the patch says such objects cannot do that, and the list of what is not bounded leaves it out.
+- Minor 3, in b1c2dd4 too: in an overloaded game whose destructors make objects, one new object can pay for the whole rest of a search. With 100 000 objects alive single turns took 100 to 200 ms. `loop.md` does not say so.
+- Minor 4: "the destructors of a thousand objects may run at about the same time" is too low when much is in use; it is about half of what is in use.
+- Minor 5: `test_loop` can be shortened. It is far from any timeout.
+- Nits: a comment on `madeBefore` that is not true, 440 against 441 MB, and one error line for each object left when a ring made at shutdown is not freed, 9196 lines in one script. The last goes to the owner.
+
+The minor points are being fixed; that fix gets CI and a short review of its own. Then `on_exit`.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
