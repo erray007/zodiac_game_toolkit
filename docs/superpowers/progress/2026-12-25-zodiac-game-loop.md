@@ -487,6 +487,8 @@ First review of a1df3a8..1e18d2b: not ready. No memory, lifetime or lost-stop fa
 
 All fixed in fdb7070 and 81c58aa, not reviewed yet; CI run 52375009258. SIGPIPE stops a game once, never counts as a second stop, and does nothing from then on, until the last line is written. When Ctrl+C is waiting at the same moment, that one decides the code. A game that ends by itself keeps its own code when nobody reads its last lines. `on_exit` does not run when `main()` never began, the example in `loop.md` has a `loaded` variable, and the flush has a test with a module of its own. Seven planted faults, all caught. linux-debug: 48 of 48. Untested: a SIGPIPE from a real network connection.
 
+CI 52375009258 on 81c58aa is green on every job: 48 tests on Linux, 56 and 57 on Windows, geometric mean 0.9973 against main, hello unchanged at 4 653 568 bytes. The second review, of 1e18d2b..81c58aa, has started.
+
 For question 3 below: on Linux, closing the terminal more than a second after Ctrl+C counts as a second stop and can cut off a save. On Windows closing the console never does.
 
 Questions for the owner, none blocking:
