@@ -1,6 +1,6 @@
 // Tests how a game ends: on_exit() (core/script_runtime.hpp) and a stop from outside (Scheduler::request_stop, core/loop/scheduler.hpp), through a
 // ScriptRuntime on the real clock. A stop is asked for on the script's own thread within a native call, as a signal handler does it, or on
-// another thread, as Windows does. tests/e2e/test_cli.py sends real signals to zodiac run and to a built game.
+// another thread, as Windows does. tests/e2e/test_stop.py sends real signals to zodiac run and to a built game.
 // Where a stop from another thread is lost, the test does not end.
 #include "script_fixture.hpp"
 #include <core/diagnostics.hpp>
@@ -64,8 +64,8 @@ std::string noted;
 std::string lines;
 };
 
-// The script gets note(text), stop(), which asks for a stop within the call, stop_soon(), which has another thread do so, abort_context(), and
-// run_apart(function), which runs function on a context of its own and raises its exception again.
+// The script gets note(text), stop(), which asks for a stop within the call, stop_soon(), which has another thread do so, abort_context(),
+// run_apart(function), which runs function on a context of its own and raises its exception again, and stop_and_run_apart(function).
 struct Player{
 Played played;
 zodiac::ScriptRuntime* runtime=nullptr;
@@ -84,6 +84,11 @@ engine->ReturnContext(context);
 function->Release();
 if(!text.empty())zodiac::raise_script_exception(text.c_str());
 }
+void stop_and_run_apart(asIScriptFunction* function)
+{
+stop();
+run_apart(function);
+}
 void prepare(zodiac::ScriptRuntime& target)
 {
 runtime=&target;
@@ -93,6 +98,7 @@ REQUIRE(engine->RegisterGlobalFunction("void stop()",asMETHOD(Player,stop),asCAL
 REQUIRE(engine->RegisterGlobalFunction("void stop_soon()",asMETHOD(Player,stop_soon),asCALL_THISCALL_ASGLOBAL,this)>=0);
 REQUIRE(engine->RegisterGlobalFunction("void abort_context()",asFUNCTION(abort_context),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterGlobalFunction("void run_apart(coroutine_function@ function)",asFUNCTION(run_apart),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void stop_and_run_apart(coroutine_function@ function)",asMETHOD(Player,stop_and_run_apart),asCALL_THISCALL_ASGLOBAL,this)>=0);
 }
 };
 
@@ -283,6 +289,9 @@ for(const std::string body:{
 "array<int> a={3,2,1};a.sort(function(x,y){note(\"in\");stop();note(\"never\");return x<y;});note(\"never\");",
 "run_apart(function(){note(\"in\");stop();note(\"never\");});note(\"never\");",
 "run_apart(function(){run_apart(function(){note(\"in\");stop();note(\"never\");});note(\"never\");});note(\"never\");",
+// Between two scripts: before the one on a context of its own begins, and when it has ended without another statement.
+"note(\"in\");stop_and_run_apart(function(){note(\"never\");});note(\"never\");",
+"note(\"in\");run_apart(stop);note(\"never\");",
 // In destructors.
 "{ender e;}note(\"never\");",
 "run_apart(drop);note(\"never\");",

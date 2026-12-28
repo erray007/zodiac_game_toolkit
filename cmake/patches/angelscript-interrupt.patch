@@ -12,8 +12,10 @@ a destructor on a context of its own. The engine's own ways do not reach that:
 asAbortScripts() is for the callback: the script it interrupts may have been called by others, through native functions that ran it on a context
 of its own, and Abort does not reach those.
 
-The interpreter looks at one flag of its context at each statement already. An interrupt sets it, so nothing is added to that path; what is
-new is a store and a look at the interrupt when an execution begins and when it ends. Everything a signal handler touches is lock free.
+The interpreter looks at one flag of its context at each statement already, and with it at whether there is a line callback. An interrupt sets
+both, and CallLineCallback does the rest, so nothing is added to the interpreter's loop: even a few instructions there that hardly ever run
+made every script about 12 % slower. What is new is a store and a look at the interrupt when an execution begins and when it ends. Everything
+a signal handler touches is lock free.
 
 diff --git a/angelscript/include/angelscript.h b/angelscript/include/angelscript.h
 --- a/angelscript/include/angelscript.h
@@ -44,13 +46,14 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 
  #include "as_config.h"
  #include "as_context.h"
-@@ -170,6 +171,49 @@
+@@ -170,6 +171,50 @@
  static const asPWORD BEHIND_EXCEPTION = asPWORD(1) << (sizeof(asPWORD)*8 - 2);
  static const asPWORD PENDING_BITS     = PENDING_ABORT | BEHIND_EXCEPTION;
 
-+// Zodiac (altered source): asInterruptScripts. A script looks at m_regs.doProcessSuspend at each statement anyway, so an interrupt sets that of
-+// the context that executes, and costs nothing while there is none. The flag belongs to one execution and is cleared at many places, so
-+// each execution that begins, or goes on behind a nested one, looks at whether there is an interrupt.
++// Zodiac (altered source): asInterruptScripts. A script looks at m_regs.doProcessSuspend at each statement and each call anyway, and with it at
++// m_lineCallback. An interrupt sets both for the context that executes, so it costs nothing while there is none, and the interpreter's loop is
++// unchanged. The first flag belongs to one execution and is cleared at many places, so each execution that begins, or goes on behind a nested
++// one, looks at whether there is an interrupt.
 +//
 +// The caller may be a signal handler on the thread of the script, at any moment, or another thread. For the first, the order in which the
 +// script's thread writes is enough: the context that executes, then a look at the interrupt. Another thread may set the flag just as the
@@ -71,7 +74,7 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 +	interrupting.fetch_add(1);
 +	std::atomic_thread_fence(std::memory_order_seq_cst);
 +	if( asCContext *ctx = executingContext.load() )
-+		__atomic_store_n(&ctx->m_regs.doProcessSuspend, true, __ATOMIC_RELAXED);
++		ctx->Interrupt();
 +	interrupting.fetch_sub(1);
 +}
 +
@@ -88,13 +91,13 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 +	executingContext.store(ctx, std::memory_order_release);
 +	std::atomic_signal_fence(std::memory_order_seq_cst);
 +	if( ctx && interruptCallback.load(std::memory_order_relaxed) )
-+		ctx->m_regs.doProcessSuspend = true;
++		ctx->Interrupt();
 +}
 +
  // internal
  asCThreadLocalData *asPushActiveContext(asIScriptContext *ctx)
  {
-@@ -178,6 +222,7 @@
+@@ -178,6 +223,7 @@
  	if( tld == 0 )
  		return 0;
  	tld->activeContexts.PushLast(ctx);
@@ -102,7 +105,7 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  	return tld;
  }
 
-@@ -187,7 +232,12 @@
+@@ -187,7 +233,12 @@
  	UNUSED_VAR(ctx);
  	asASSERT(tld && tld->activeContexts[tld->activeContexts.GetLength() - 1] == ctx);
  	if (tld)
@@ -115,7 +118,15 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  }
 
  asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
-@@ -236,6 +286,9 @@
+@@ -210,6 +261,7 @@
+ 	m_callingSystemFunction     = 0;
+ 	m_initialFunction           = 0;
+ 	m_lineCallback              = false;
++	m_hasLineCallback           = false; // Zodiac (altered source)
+ 	m_exceptionCallback         = false;
+ 	m_regs.doProcessSuspend     = false;
+ 	m_doSuspend                 = false;
+@@ -236,6 +288,9 @@
  asCContext::~asCContext()
  {
  	DetachEngine();
@@ -125,36 +136,69 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
  }
 
  // interface
-@@ -3282,6 +3335,15 @@
-
- 				CallLineCallback();
- 			}
-+// Zodiac (altered source): see asInterruptScripts
-+			if( interruptCallback.load(std::memory_order_relaxed) )
-+			{
-+				m_regs.programPointer    = l_bc;
-+				m_regs.stackPointer      = l_sp;
-+				m_regs.stackFramePointer = l_fp;
-+
-+				CallInterrupt();
-+			}
- 			if( m_doSuspend )
- 			{
- 				l_bc++;
-@@ -6019,6 +6081,13 @@
- 	return r;
+@@ -5983,12 +6038,21 @@
+ 	return m_status;
  }
 
-+// Zodiac (altered source): see asInterruptScripts. It may have been taken back meanwhile.
-+void asCContext::CallInterrupt()
++// Zodiac (altered source): makes the next statement call CallLineCallback. Only this may be called from a signal handler or another thread.
++// internal
++void asCContext::Interrupt()
 +{
-+	if( asINTERRUPTFUNC_t callback = interruptCallback.load() )
-+		callback(this);
++	__atomic_store_n(&m_lineCallback, true, __ATOMIC_RELAXED);
++	__atomic_store_n(&m_regs.doProcessSuspend, true, __ATOMIC_RELAXED);
 +}
 +
+ // interface
+ int asCContext::SetLineCallback(const asSFuncPtr &callback, void *obj, int callConv)
+ {
+ 	// First turn off the line callback to avoid a second thread
+ 	// attempting to call it while the new one is still being set
+ 	m_lineCallback = false;
++	m_hasLineCallback = false; // Zodiac (altered source)
+
+ 	m_lineCallbackObj = obj;
+ 	bool isObj = false;
+@@ -6010,7 +6074,7 @@
+ 	int r = DetectCallingConvention(isObj, callback, callConv, 0, &m_lineCallbackFunc);
+
+ 	// Turn on the line callback after setting both the function pointer and object pointer
+-	if( r >= 0 ) m_lineCallback = true;
++	if( r >= 0 ) m_lineCallback = m_hasLineCallback = true; // Zodiac (altered source): m_hasLineCallback
+
+ 	// The BC_SUSPEND instruction should be processed if either line
+ 	// callback is set or if the application has requested a suspension
+@@ -6021,6 +6085,23 @@
+
  void asCContext::CallLineCallback()
  {
++// Zodiac (altered source): see asInterruptScripts. Without a line callback, an interrupt is what set m_lineCallback, and once that is taken
++// back the script goes on without looks. One that comes just now counts again.
++	if( asINTERRUPTFUNC_t callback = m_status == asEXECUTION_ACTIVE ? interruptCallback.load() : 0 )
++		callback(this);
++	if( !m_hasLineCallback )
++	{
++		if( interruptCallback.load() == 0 )
++		{
++			m_lineCallback          = false;
++			m_regs.doProcessSuspend = m_doSuspend;
++			std::atomic_signal_fence(std::memory_order_seq_cst);
++			if( interruptCallback.load() )
++				Interrupt();
++		}
++		return;
++	}
++
  	if( m_lineCallbackFunc.callConv < ICC_THISCALL )
+ 		m_engine->CallGlobalFunction(this, m_lineCallbackObj, &m_lineCallbackFunc, 0);
+ 	else
+@@ -6081,6 +6162,7 @@
+ void asCContext::ClearLineCallback()
+ {
+ 	m_lineCallback = false;
++	m_hasLineCallback = false; // Zodiac (altered source)
+ 	m_regs.doProcessSuspend = m_doSuspend;
+ }
+
 diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
 --- a/angelscript/source/as_context.h
 +++ b/angelscript/source/as_context.h
@@ -162,7 +206,17 @@ diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
  	friend class asCScriptEngine;
 
  	void CallLineCallback();
-+	__attribute__((noinline)) void CallInterrupt(); // Zodiac (altered source): see asInterruptScripts
++	void Interrupt(); // Zodiac (altered source): see asInterruptScripts
  	void CallExceptionCallback();
 
  	int  CallGeneric(asCScriptFunction *func);
+@@ -245,7 +246,8 @@
+ 	asCScriptFunction* m_argsOnStackCacheFunc;
+
+ 	// callbacks
+-	bool                       m_lineCallback;
++	bool                       m_lineCallback; // Zodiac (altered source): whether to call CallLineCallback, for a line callback or an interrupt
++	bool                       m_hasLineCallback; // Zodiac (altered source)
+ 	asSSystemFunctionInterface m_lineCallbackFunc;
+ 	void *                     m_lineCallbackObj;
+
