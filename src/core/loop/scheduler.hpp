@@ -57,13 +57,15 @@
 //   that is more. So with what is alive there are about two and a half times the objects and the memory in use, or a few thousand objects and
 //   some 50 MB more; with very many objects or handles alive more, as the search then has more to do. Where destructors make objects there may
 //   be M times that more, M being the objects that come of one the script makes, itself included. The worst of 119 random mixes, in which
-//   no destructor makes any, held 440 MB, with 3500 objects and 9 million handles alive that take some 70 MB themselves. PayForObject in the
-//   patch says why this holds. Not counted: what heap::resized leaves out, and the memory of plugins.
+//   no destructor makes any, held about 440 MB, with 3500 objects and 9 million handles alive that take some 70 MB themselves. PayForObject
+//   in the patch says why this holds. Not counted: what heap::resized leaves out, and the memory of plugins.
 // - An object that a destructor keeps, such as the item of a dying enemy, stays whole, with all it holds. In a ring, and for an object that
 //   keeps itself, its own destructor may have run by then; it does not run again. All destructors of the garbage run before any of it is
 //   broken, so one search ends whatever they keep. What they kept or made does not count as left before a search has found it alive, and then
 //   only as far as objects have been added since. Where each one hands on the next, a line of G objects takes G searches, and is garbage as
-//   long. The destructors of a thousand objects may run in one search, so what they make may be there at once.
+//   long. One search runs the destructors of all the garbage it finds, about half as many objects as are in use, or a thousand if that is more,
+//   so what these make may be there at once. An object that waits counts with the bytes destructors made for each before, so the next search
+//   comes sooner. In a loop without idle time one new object may pay for all of these destructors, and a turn take that long.
 // Destructors run there as in the clean-up of an ended coroutine: no coroutine is current, they may start, cancel and exit, and cannot
 // wait. The engine begins no collection within one.
 //
