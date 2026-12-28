@@ -74,8 +74,8 @@ std::atomic<std::int64_t> first_us_{0};
 bool listening_=false;
 static constexpr int count=4;
 pthread_t game_{};
-// The first came on another thread, which has sent it on to the game's.
-std::atomic<bool> sent_on_{false};
+// The first came on another thread, which has sent it on to the game's: its number until it gets there, 0 before and after.
+std::atomic<int> sent_on_{0};
 bool installed_[count]{};
 struct sigaction before_[count]{};
 #endif

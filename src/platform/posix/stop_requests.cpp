@@ -14,7 +14,7 @@ constexpr int signals[]{SIGTERM,SIGINT,SIGHUP,SIGPIPE};
 constinit std::atomic<StopRequests*> listener{nullptr};
 constinit std::atomic<int> handling{0};
 static_assert(std::atomic<StopRequests*>::is_always_lock_free&&std::atomic<void*>::is_always_lock_free&&std::atomic<int>::is_always_lock_free
-&&std::atomic<std::int64_t>::is_always_lock_free&&std::atomic<bool>::is_always_lock_free);
+&&std::atomic<std::int64_t>::is_always_lock_free);
 
 void wait_for_handlers() noexcept
 {
@@ -49,7 +49,8 @@ errno=error;
 static void came(StopRequests& stop,int signal) noexcept
 {
 const bool on_game_thread=::pthread_equal(::pthread_self(),stop.game_)!=0;
-if(on_game_thread&&stop.sent_on_.exchange(false)){
+// Any other signal that comes before the one sent on is a request of its own.
+if(int sent=signal;on_game_thread&&stop.sent_on_.compare_exchange_strong(sent,0)){
 stop.tell();
 return;
 }
@@ -58,7 +59,7 @@ case Kind::first:
 stop.tell();
 // The callback reaches a script that runs just now for certain only from the script's own thread (asInterruptScripts).
 if(!on_game_thread){
-stop.sent_on_.store(true);
+stop.sent_on_.store(signal);
 ::pthread_kill(stop.game_,signal);
 }
 break;
@@ -104,8 +105,8 @@ ours.sa_flags=SA_RESTART|SA_ONSTACK;
 for(const int signal:signals)::sigaddset(&ours.sa_mask,signal);
 for(int i=0;i<count;++i){
 if(::sigaction(signals[i],nullptr,&before_[i])!=0)continue;
-// Ignored, or a plugin's. SIGPIPE may still be ours from an object before this one.
-if((before_[i].sa_flags&SA_SIGINFO)||(before_[i].sa_handler!=SIG_DFL&&before_[i].sa_handler!=Handler::handle))continue;
+// Ignored, or a plugin's. SIGPIPE may also still be ours from an object before this one, and needs nothing then.
+if((before_[i].sa_flags&SA_SIGINFO)||before_[i].sa_handler!=SIG_DFL)continue;
 installed_[i]=::sigaction(signals[i],&ours,nullptr)==0;
 }
 }

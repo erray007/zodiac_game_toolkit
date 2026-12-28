@@ -12,6 +12,8 @@
 #ifndef _WIN32
 #include <pthread.h>
 #include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 #include <atomic>
 #include <chrono>
@@ -477,6 +479,42 @@ REQUIRE(::pthread_sigmask(SIG_BLOCK,&both,&before)==0);
 ::raise(SIGPIPE);
 REQUIRE(::pthread_sigmask(SIG_SETMASK,&before,nullptr)==0);
 CHECK(stops.received()==SIGTERM);
+}
+
+TEST_CASE("a request that reaches the game's thread before the signal sent on to it does is counted")
+{
+const OwnSignals own;
+const pid_t child=::fork();
+REQUIRE(child>=0);
+if(child==0){
+// Exit codes: 1 the first request was taken for the signal sent on, 2 and 3 that signal went astray, 4 the second one did not end the process.
+g_game_calls=0;
+zodiac::platform::StopRequests stops;
+int target=0;
+stops.listen([](void*) noexcept{++g_game_calls;},&target);
+// Blocked, the signal sent on waits, as it does for a moment between the two system calls of the handler that sends it.
+sigset_t pipe;
+::sigemptyset(&pipe);
+::sigaddset(&pipe,SIGPIPE);
+::pthread_sigmask(SIG_BLOCK,&pipe,nullptr);
+std::thread([&pipe]{
+::pthread_sigmask(SIG_UNBLOCK,&pipe,nullptr);
+::raise(SIGPIPE);
+}).join();
+if(g_game_calls!=1||stops.received()!=SIGPIPE)::_exit(2);
+::raise(SIGTERM);
+if(g_game_calls!=1)::_exit(1);
+::pthread_sigmask(SIG_UNBLOCK,&pipe,nullptr);
+if(g_game_calls!=2)::_exit(3);
+std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+::raise(SIGTERM);
+::_exit(4);
+}
+int status=0;
+REQUIRE(::waitpid(child,&status,0)==child);
+CAPTURE(status);
+CHECK(WIFSIGNALED(status));
+CHECK(WTERMSIG(status)==SIGTERM);
 }
 
 TEST_CASE("a SIGPIPE that is ignored or that a plugin takes is left alone")
