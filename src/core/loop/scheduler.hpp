@@ -61,8 +61,9 @@
 //   patch says why this holds. Not counted: what heap::resized leaves out, and the memory of plugins.
 // - An object that a destructor keeps, such as the item of a dying enemy, stays whole, with all it holds. In a ring, and for an object that
 //   keeps itself, its own destructor may have run by then; it does not run again. All destructors of the garbage run before any of it is
-//   broken, so one search ends whatever they keep. What they kept does not count as left before a search has found it alive, and then only as
-//   far as objects have been added since. Where each one hands on the next, a line of G objects takes G searches, and is garbage as long.
+//   broken, so one search ends whatever they keep. What they kept or made does not count as left before a search has found it alive, and then
+//   only as far as objects have been added since. Where each one hands on the next, a line of G objects takes G searches, and is garbage as
+//   long. The destructors of a thousand objects may run in one search, so what they make may be there at once.
 // Destructors run there as in the clean-up of an ended coroutine: no coroutine is current, they may start, cancel and exit, and cannot
 // wait. The engine begins no collection within one.
 //
