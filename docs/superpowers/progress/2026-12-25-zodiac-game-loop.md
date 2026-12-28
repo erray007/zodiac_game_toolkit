@@ -465,6 +465,23 @@ These leftovers go in as the first step of the `on_exit` task and are reviewed w
 - Global variables are still there; the local objects of `main()` are gone. `wait` cannot be used in it. A script without it ends cleanly all the same.
 - To settle in the task, with tests: a stop from outside ends the game as `exit` does, and a second one ends it at once, so that a hanging game can be stopped; its exit code; a crash or an `exit` inside `on_exit`; its place among the clean-up steps in `loop.md`; a wrong signature; a loop that never waits; Ctrl+C and closing the console on Windows. `loop.md` should also advise saving now and then during a long run.
 
+2026-12-28, built: deb6487 (the leftovers of the memory review), 2bc2d44, 39da685 and e10f746. CI run 52345079803 tests e10f746, the first run of the Windows part. Not reviewed yet. The implementer's report, in short:
+
+- After a stop the clean-up finishes, then the same signal is raised again, so a shell sees 143, 130 or 129; 128+n when the signal has no effect. On Windows the code is 0xC000013A. Whatever ends the game first decides the code.
+- Order: coroutines end, the locals of `main()` go, `on_exit` runs, the window closes, globals go, modules shut down.
+- A second stop ends the process at once; two within one second count as one. A loop that never waits is stopped at its next statement; a long native call is not interrupted. Ignored signals stay ignored.
+- linux-debug: 48 of 48 tests. ASan and UBSan: the 8 affected tests pass. Seven faults were planted, all caught in the end; one needed two more cases.
+- Speed: a plain counting loop is level with before (a first version was 12 % slower). A callback from native code, such as a comparison in a sort, costs about 20 ns more per sort of two numbers, about 8 %.
+- Not tested: closing the console on Windows, a real Windows shutdown with `on_exit`, the first process of a container.
+
+Questions for the owner, none blocking:
+
+1. A wrong signature of `on_exit` is an error. Should it be a warning?
+2. A crash in `on_exit` is reported but does not change the exit code. Should it?
+3. Is one second right for counting two stops as one?
+4. `on_exit` also runs when `restart_as_admin` ends the first copy. Is that wanted?
+5. After a stop, `zodiac run` prints its summary but opens no result window. Is that fine?
+
 What was found before it:
 
 2026-12-26, found after a question of the owner. `zodiac run` of a Linux release build, native, without a window; the script loops on `wait(5)` and a global object's destructor writes a file. When `main()` returns, the file is there. After SIGTERM, SIGINT (Ctrl+C) and SIGHUP the process ends at once and the file is missing, one try each. Nothing in the source handles these signals, and SDL is told not to. The time to save in `window.md` is for Windows with a window only. Neither the plan nor the design says anything about this. Not tried: Ctrl+C and closing the console on Windows, a game with a window on Linux.
