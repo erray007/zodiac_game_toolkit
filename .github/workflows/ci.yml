@@ -437,6 +437,7 @@ jobs:
       #   pack's forced open-while-closing and reader-snapshot cases, the seal log, the one-moment lookups and the scan hook.
       # - test_engine_memory, the engine's messages when an allocation fails (cmake/patches/angelscript-long-format.patch).
       # - test_payload, which looks at SecretString's buffers as they are freed, through replaced allocation functions.
+      # - test_host and test_string_binding, which hand arrays and other objects to a plugin's functions and take them back.
       # Zodiac's block caches step aside under the sanitizer (core/types/heap.hpp).
       - name: Test script callbacks, packs and the VFS under AddressSanitizer
         env:
@@ -445,8 +446,8 @@ jobs:
           deps="$PWD/.deps/linux-debug"
           lld=$(command -v ld.lld-18)
           .tools/cmake/bin/cmake --preset linux-debug -B build/asan "-DFETCHCONTENT_SOURCE_DIR_SDL3=$deps/sdl3-src" -DZODIAC_TEST_HOOKS=ON "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
-          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload
-          for test in test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload; do
+          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding
+          for test in test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding; do
             echo "== $test"
             build/asan/tests/$test | tee "asan-$test.txt"
             [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::$test failed under AddressSanitizer"; exit 1; }

@@ -58,15 +58,18 @@ bool by_reference=false;   // primitive passed as &in/&out/&inout, or returned b
 bool handle=false;         // object handle (@)
 Kind element=Kind::other;  // array element kind
 asITypeInfo* type=nullptr; // object type, used to create returned arrays
+bool released=false;       // parameter: the engine releases the handle after the call (see released_after_call)
 };
 // One record per generic registration; its address is the AngelScript auxiliary pointer of the function.
 struct Binding{
 zodiac_generic_fn fn;
 void* user_data;
 const Host* host;
-bool string_result; // returns string by value: the thunk constructs it before the call so ret_string only assigns
-Value result;
-std::vector<Value> params;
+bool string_result=false; // returns string by value: the thunk constructs it before the call so ret_string only assigns
+bool releases_handles=false; // one of params is released
+bool auto_result=false; // returns "T@+": the engine adds the result's reference itself
+Value result{};
+std::vector<Value> params{};
 };
 // Standard-layout wrapper so a zodiac_host* can be converted back to its Host.
 struct Table{
@@ -80,6 +83,12 @@ enum class Target:std::uint8_t{function,method,factory};
 int register_generic(Target target,const char* type_name,const char* declaration,zodiac_generic_fn fn,void* user_data);
 int register_native(const char* declaration,void (*fn)(void));
 int register_ref_type(const char* name,void (*add_ref)(void*),void (*release)(void*));
+// A function gets a reference of its own with each handle ("T@") and is to release it. The table has no entry with which a plugin could do that
+// for the kit's types (arrays, dictionaries and so on), so the engine does it for those, once the function has returned or raised: it does
+// for a parameter declared "T@+", and released_after_call gives declaration with that "+" where it is missing. A type of
+// register_ref_type stays as the plugin declares it: it can be released by the plugin itself.
+std::string released_after_call(std::string_view declaration) const;
+bool is_kit_type(const asITypeInfo* type) const noexcept;
 void describe(Binding& binding,const asIScriptFunction* function) const;
 Value classify(int type_id,bool by_reference) const;
 Table table_;
@@ -88,6 +97,8 @@ std::string current_module_;
 LogHandler log_handler_;
 mutable std::size_t registration_failures_=0;
 std::deque<Binding> bindings_;
+// The types of register_ref_type.
+std::vector<const asITypeInfo*> plugin_types_;
 vfs::Vfs* vfs_=nullptr;
 // The plugins' open files; made with the Host, so a call never has to create it.
 std::unique_ptr<PluginFiles> files_;

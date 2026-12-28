@@ -120,6 +120,172 @@ g_abi->ret_int32(call,counter->value);
 void noop(zodiac_call*)
 {
 }
+void return_first(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->arg_object(call,0));
+}
+void return_both_in_turn(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->arg_object(call,0));
+g_abi->ret_object(call,g_abi->arg_object(call,1));
+}
+void return_first_then_null(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->arg_object(call,0));
+g_abi->ret_object(call,nullptr);
+}
+void release_first_counter(zodiac_call* call)
+{
+counter_release(g_abi->arg_object(call,0));
+}
+void add_counter_type(zodiac_host* host)
+{
+REQUIRE(g_abi->register_ref_type(host,"counter",counter_add_ref,counter_release)==ZODIAC_OK);
+REQUIRE(g_abi->register_factory(host,"counter","counter@ f()",counter_factory,nullptr)==ZODIAC_OK);
+}
+enum class As{function,method,factory};
+struct HandleCase{
+const char* declaration;
+// The global variable "kept", whose references are counted, and the statement that is run ten times.
+const char* kept;
+const char* call;
+zodiac_generic_fn fn=noop;
+As as=As::function;
+};
+// How many references ten calls leave on "kept", which the script itself holds once.
+int left_references(const HandleCase& one)
+{
+ScriptFixture fixture;
+g_abi=fixture.abi();
+add_counter_type(fixture.abi());
+if(one.as==As::function)REQUIRE(g_abi->register_function(fixture.abi(),one.declaration,one.fn,nullptr)==ZODIAC_OK);
+else if(one.as==As::method)REQUIRE(g_abi->register_method(fixture.abi(),"counter",one.declaration,one.fn,nullptr)==ZODIAC_OK);
+else REQUIRE(g_abi->register_factory(fixture.abi(),"counter",one.declaration,one.fn,nullptr)==ZODIAC_OK);
+const std::string script=std::string(one.kept)+"counter g_counter;void main(){for(int i=0;i<10;++i){try{"+one.call+"}catch{}}}";
+REQUIRE(fixture.run(script.c_str(),"void main()")==asEXECUTION_FINISHED);
+asIScriptModule* const module=fixture.engine->GetModule("test");
+const int index=module->GetGlobalVarIndexByName("kept");
+REQUIRE(index>=0);
+int type_id=0;
+REQUIRE(module->GetGlobalVar(static_cast<asUINT>(index),nullptr,nullptr,&type_id)>=0);
+void* const kept=module->GetAddressOfGlobalVar(static_cast<asUINT>(index));
+REQUIRE(kept!=nullptr);
+if(type_id==fixture.engine->GetTypeIdByDecl("counter")){
+const int left=static_cast<const Counter*>(kept)->references-1;
+// They are the plugin's, so nobody else would.
+for(int i=0;i<left;++i)counter_release(kept);
+return left;
+}
+return static_cast<const zodiac::ScriptArray*>(kept)->ref_count()-1;
+}
+constexpr const char* kept_strings="array<string> kept={\"a\",\"b\"};";
+constexpr const char* kept_counter="counter kept;";
+}
+
+TEST_CASE("an array passed by handle keeps no reference of the call")
+{
+for(const HandleCase& one:{
+HandleCase{"void f(array<string>@)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@ names)",kept_strings,"f(kept);"},
+HandleCase{"void f( array < string > @names )",kept_strings,"f(kept);"},
+HandleCase{"void f(array<int>@)","array<int> kept={1};","f(kept);"},
+HandleCase{"void f(array<double>@)","array<double> kept={1.5};","f(kept);"},
+HandleCase{"void f(array<counter@>@)","array<counter@> kept={g_counter};","f(kept);"},
+HandleCase{"void f(array<array<int>@>@)","array<array<int>@> kept(1);","f(kept);"},
+HandleCase{"void f(int[]@)","array<int> kept={1};","f(kept);"},
+HandleCase{"void f(const array<string>@)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@ const names)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@,array<string>@)",kept_strings,"f(kept,kept);"},
+HandleCase{"void f(array<string>@,array<string>@)",kept_strings,"f(kept,null);"},
+// The host leaves it to the engine where the declaration already does.
+HandleCase{"void f(array<string>@+)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@ const + names)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@+,array<string>@)",kept_strings,"f(kept,kept);"},
+// No handles: there is nothing to release.
+HandleCase{"void f(const array<string> &in)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string> &in)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@ &in)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@ const &in)",kept_strings,"f(kept);"},
+// What stands behind a default value is a parameter again, and what stands in it is none.
+HandleCase{"void f(int n=(1,2),array<string>@ names=null)",kept_strings,"f(1,kept);"},
+HandleCase{"void f(string s=\"@,(\\\"\",string t='@,)',array<string>@ names=null)",kept_strings,"f(\"\",\"\",kept);"},
+HandleCase{"void f(array<string>@ names=null,array<string>@ more=array<string>())",kept_strings,"f(kept);f(kept,kept);"},
+HandleCase{"void f(array<string>@=null,array<string>@ const=null)",kept_strings,"f(kept);f(kept,kept);"},
+HandleCase{"void f(/*@,(*/array<string>/*)*/@/*+*/names)",kept_strings,"f(kept);"},
+// The function or something before it raises a script exception.
+HandleCase{"void f(array<string>@)",kept_strings,"f(kept);",fail},
+HandleCase{"void f(array<string>@,int)",kept_strings,"int zero=0;f(kept,1/zero);"},
+HandleCase{"void f(int,array<string>@)",kept_strings,"int zero=0;f(1/zero,kept);"},
+HandleCase{"void f(array<string>@)",kept_strings,"g_counter.f(kept);",noop,As::method},
+HandleCase{"void f(array<string>@)",kept_strings,"g_counter.f(kept);",fail,As::method},
+HandleCase{"counter@ f(array<string>@)",kept_strings,"counter made(kept);",counter_factory,As::factory},
+}){
+CAPTURE(std::string(one.declaration));
+CAPTURE(std::string(one.call));
+CHECK(left_references(one)==0);
+}
+}
+
+TEST_CASE("what a refused registration with an array handle reports is the plugin's declaration")
+{
+ScriptFixture fixture;
+g_abi=fixture.abi();
+REQUIRE(g_abi->register_function(fixture.abi(),"void f(array<string>@)",noop,nullptr)==ZODIAC_OK);
+CHECK(g_abi->register_function(fixture.abi(),"void f(array<string>@)",noop,nullptr)==ZODIAC_E_ALREADY_REGISTERED);
+CHECK(g_abi->register_function(fixture.abi(),"void g(array<string>@,array<missing>@)",noop,nullptr)==ZODIAC_E_DECLARATION);
+REQUIRE(fixture.logs.size()==2);
+CHECK(fixture.logs[0].message=="module test: cannot register \"void f(array<string>@)\": already registered");
+CHECK(fixture.logs[1].message=="module test: cannot register \"void g(array<string>@,array<missing>@)\": invalid declaration");
+}
+
+TEST_CASE("an argument that is returned by ret_object is given back once")
+{
+for(const HandleCase& one:{
+HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@ f(array<string>@)",kept_strings,"array<string>@ got=f(kept);@got=f(got);",return_first},
+HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(null);",return_first},
+HandleCase{"array<string>@ f(array<string>@+)",kept_strings,"f(kept);",return_first},
+// Here the engine itself adds the reference of the result.
+HandleCase{"array<string>@+ f(array<string>@+)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@+ f(array<string>@)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(kept);",return_first_then_null},
+HandleCase{"array<string>@ f(array<string>@,array<string>@)",kept_strings,"f(kept,kept);",return_first},
+HandleCase{"array<string>@ f(array<string>@,array<string>@)",kept_strings,"f(kept,kept);",return_both_in_turn},
+HandleCase{"array<string>@ f(array<string>@,array<string>@)",kept_strings,"f(kept,array<string>());f(array<string>(),kept);",return_both_in_turn},
+// Not a handle: the call is refused, and the argument is still released only once.
+HandleCase{"const array<string> &f(array<string>@)",kept_strings,"f(kept);",return_first},
+}){
+CAPTURE(std::string(one.declaration));
+CAPTURE(std::string(one.call));
+CHECK(left_references(one)==0);
+}
+}
+
+TEST_CASE("a handle of a plugin's own type is the function's to release unless the declaration says otherwise")
+{
+CHECK(left_references({"void f(counter@)",kept_counter,"f(kept);"})==10);
+CHECK(left_references({"void f(counter@)",kept_counter,"f(kept);",release_first_counter})==0);
+CHECK(left_references({"void f(counter@+)",kept_counter,"f(kept);"})==0);
+CHECK(left_references({"void f(counter@+)",kept_counter,"f(kept);",fail})==0);
+CHECK(left_references({"counter@ f(counter@)",kept_counter,"f(kept);",return_first})==0);
+CHECK(left_references({"void f(counter@,array<string>@)",kept_strings,"f(g_counter,kept);",release_first_counter})==0);
+CHECK(left_references({"void f(array<string>@,counter@)",kept_counter,"f(array<string>(),kept);"})==10);
+CHECK(left_references({"void f(const counter &in)",kept_counter,"f(kept);"})==0);
+}
+
+TEST_CASE("the kit's other objects passed by handle go when the script lets go of them")
+{
+g_live_counters=0;
+ScriptFixture fixture;
+g_abi=fixture.abi();
+add_counter_type(fixture.abi());
+REQUIRE(fixture.engine->RegisterFuncdef("void callback()")>=0);
+REQUIRE(g_abi->register_function(fixture.abi(),"void take_dictionary(dictionary@)",noop,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"void take_array(array<counter@>@)",noop,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"void take_callback(callback@)",noop,nullptr)==ZODIAC_OK);
+REQUIRE(fixture.run("class held{counter c;void call(){}}\nvoid main(){for(int i=0;i<10;++i){take_dictionary(dictionary={{\"c\",counter()}});array<counter@> list={counter()};take_array(list);held h;take_callback(callback(h.call));take_callback(null);}}","void main()")==asEXECUTION_FINISHED);
+fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
+CHECK(g_live_counters==0);
 }
 
 TEST_CASE("host table carries version and size")

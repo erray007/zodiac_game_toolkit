@@ -103,7 +103,7 @@ double (*arg_double)(zodiac_call*,uint32_t index);
 int (*arg_bool)(zodiac_call*,uint32_t index);
 const char* (*arg_string)(zodiac_call*,uint32_t index,size_t* length); /* UTF-8, valid until the call returns */
 void* (*arg_object)(zodiac_call*,uint32_t index);
-zodiac_array* (*arg_array)(zodiac_call*,uint32_t index);
+zodiac_array* (*arg_array)(zodiac_call*,uint32_t index); /* valid until the call returns; the host releases it */
 void (*ret_int32)(zodiac_call*,int32_t);
 void (*ret_int64)(zodiac_call*,int64_t);
 void (*ret_float)(zodiac_call*,float);

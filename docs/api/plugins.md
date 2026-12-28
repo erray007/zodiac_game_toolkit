@@ -16,6 +16,7 @@ A plugin, or module, is a library of native code that adds functions and types t
   - [Registering functions](#registering-functions)
   - [Registering types](#registering-types)
   - [Reading arguments](#reading-arguments)
+  - [Who releases an argument](#who-releases-an-argument)
   - [Returning results](#returning-results)
   - [Arrays across the ABI](#arrays-across-the-abi)
   - [Exceptions and logging](#exceptions-and-logging)
@@ -247,7 +248,18 @@ void* (*arg_object)(zodiac_call*,uint32_t index);
 zodiac_array* (*arg_array)(zodiac_call*,uint32_t index);
 ```
 
-Each reads argument `index` (from 0) of a generic call. `arg_string` gives UTF-8 bytes and their length, valid until the call returns.
+Each reads argument `index` (from 0) of a generic call. `arg_string` gives UTF-8 bytes and their length, valid until the call returns. `arg_array` and `arg_object` give `NULL` for a null handle.
+
+[Back to contents](#contents)
+
+### Who releases an argument
+
+- An array, declared `array<string>@` or `const array<string> &in`: the host. The function has nothing to release, also when it raises an exception. The pointer from `arg_array` is valid until the function returns. Do not keep it for later; copy the elements you need.
+- Any other object of the kit, such as a `dictionary@`: the host, just as for an array.
+- An object of a type from `register_ref_type`, passed by handle: this depends on the declaration. Written `thing@+`, the host releases the handle after the call, and a function that keeps the object calls its own `add_ref` first. Written `thing@`, the function gets a reference of its own and must release it with the type's `release`, or the object is never freed. `thing@+` is the simpler choice, as in `"void play(thing@+)"`.
+- An object passed as `const thing &in`: the function gets no reference and has nothing to release.
+
+To return an array the function was given, pass what `arg_object` gives for it to `ret_object`; the host adds the reference the result needs.
 
 [Back to contents](#contents)
 
@@ -281,6 +293,9 @@ void (*array_push_double)(zodiac_array*,double);
 ```
 
 Read an array argument (`arg_array`) or fill a result array (`ret_array`) of strings, ints or doubles.
+
+- Both pointers are valid until the function returns. After that the arrays belong to the script alone.
+- The bytes from `array_get_string` are valid until the array changes or the function returns.
 
 [Back to contents](#contents)
 

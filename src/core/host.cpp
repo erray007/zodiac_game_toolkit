@@ -472,6 +472,15 @@ void** slot=static_cast<void**>(gen->GetAddressOfReturnLocation());
 if(*slot)gen->GetEngine()->ReleaseScriptObject(*slot,result.type);
 *slot=object;
 }
+// Whether the engine is to release a handle to object after this call, as an argument.
+static bool is_released_argument(asIScriptGeneric* gen,const Binding& bound,const void* object) noexcept
+{
+if(!bound.releases_handles||!object)return false;
+for(std::size_t index=0;index<bound.params.size();++index){
+if(bound.params[index].released&&gen->GetArgObject(static_cast<asUINT>(index))==object)return true;
+}
+return false;
+}
 static int register_function(zodiac_host* host,const char* declaration,zodiac_generic_fn fn,void* user_data) noexcept
 {
 Host* self=owner(host);
@@ -588,9 +597,11 @@ asIScriptGeneric* gen=generic(call);
 const Binding& bound=binding(gen);
 if(!bound.result.handle){
 misuse(gen,bound,"ret_object");
-if(object&&bound.result.type&&!(bound.result.type->GetFlags()&asOBJ_VALUE))gen->GetEngine()->ReleaseScriptObject(object,bound.result.type);
+if(object&&bound.result.type&&!(bound.result.type->GetFlags()&asOBJ_VALUE)&&!is_released_argument(gen,bound,object))gen->GetEngine()->ReleaseScriptObject(object,bound.result.type);
 return;
 }
+// The reference the plugin hands over is the argument's own, which the engine takes, so the result gets another.
+if(!bound.auto_result&&is_released_argument(gen,bound,object))gen->GetEngine()->AddRefScriptObject(object,bound.result.type);
 return_handle(gen,bound.result,object);
 }
 static zodiac_array* ret_array(zodiac_call* call,const char* element_type,uint32_t reserve) noexcept
@@ -936,8 +947,77 @@ for(asUINT index=0;index<count;++index){
 int type_id=0;
 flags=0;
 function->GetParam(index,&type_id,&flags);
-binding.params.push_back(classify(type_id,(flags&asTM_INOUTREF)!=0));
+Value& param=binding.params.emplace_back(classify(type_id,(flags&asTM_INOUTREF)!=0));
+param.released=param.handle&&!param.by_reference&&is_kit_type(param.type);
+binding.releases_handles|=param.released;
 }
+}
+
+bool Host::is_kit_type(const asITypeInfo* type) const noexcept
+{
+return type&&!(type->GetFlags()&asOBJ_NOCOUNT)&&std::ranges::find(plugin_types_,type)==plugin_types_.end();
+}
+
+std::string Host::released_after_call(std::string_view declaration) const
+{
+std::string result;
+// What of declaration is in result already.
+std::size_t copied=0;
+const std::size_t open=declaration.find('(');
+if(open!=std::string_view::npos&&declaration.find('@',open)!=std::string_view::npos){
+// The parameter's first character, and the end of its type with the "@" and of a "const" behind that; 0 while no such type is there.
+std::size_t start=open+1;
+std::size_t type_end=0;
+std::size_t plus_at=0;
+// How deep the cursor is in the <> of a type: the engine's parser reads behind the end of a type that is cut off there.
+int angles=0;
+// How deep it is in the () and {} of a default value, which ends where that parser ends it.
+int groups=0;
+bool in_value=false;
+for(std::size_t at=start;at<declaration.size();){
+asUINT length=0;
+const asETokenClass token=engine_->ParseToken(declaration.data()+at,declaration.size()-at,&length);
+if(length==0)break;
+const std::string_view text=declaration.substr(at,length);
+at+=length;
+if(token==asTC_WHITESPACE||token==asTC_COMMENT||token==asTC_VALUE)continue;
+if(in_value){
+if(text=="("||text=="{")++groups;
+else if(groups>0){
+if(text==")"||text=="}")--groups;
+}
+else if(text==")")break;
+else if(text==","){
+in_value=false;
+start=at;
+}
+continue;
+}
+if(type_end!=0){
+if(text=="const"){
+plus_at=at;
+continue;
+}
+if(text!="&"&&text!="+"){
+const int type_id=engine_->GetTypeIdByDecl(std::string(declaration.substr(start,type_end-start)).c_str());
+if(type_id>=0&&(type_id&asTYPEID_OBJHANDLE)&&is_kit_type(engine_->GetTypeInfoById(type_id))){
+// The space keeps a "=" that follows from making it a "+=".
+result.append(declaration.substr(copied,plus_at-copied)).append("+ ");
+copied=plus_at;
+}
+}
+type_end=0;
+}
+if(text=="<")++angles;
+else if(text.starts_with('>'))angles-=static_cast<int>(length);
+else if(angles>0)continue;
+else if(text=="@")type_end=plus_at=at;
+else if(text=="=")in_value=true;
+else if(text==",")start=at;
+else if(text==")")break;
+}
+}
+return result.append(declaration.substr(copied));
 }
 
 int Host::register_generic(Target target,const char* type_name,const char* declaration,zodiac_generic_fn fn,void* user_data)
@@ -952,11 +1032,14 @@ if(!type)return fail(ZODIAC_E_UNKNOWN_TYPE,shown,"unknown type \""+std::string(t
 // Look duplicates up first: a failed AngelScript registration marks the whole engine configuration as invalid.
 const asIScriptFunction* existing=target==Target::function?engine_->GetGlobalFunctionByDecl(declaration):target==Target::method?type->GetMethodByDecl(declaration,false):type->GetFactoryByDecl(declaration);
 if(existing)return fail(ZODIAC_E_ALREADY_REGISTERED,shown,reason_already_registered);
-Binding& binding=bindings_.emplace_back(Binding{fn,user_data,this,false,{},{}});
+const std::string registered=released_after_call(declaration);
+Binding& binding=bindings_.emplace_back(Binding{.fn=fn,.user_data=user_data,.host=this});
+// Before the parameters, only the type of the result can have a "+".
+binding.auto_result=shown.substr(0,shown.find('(')).contains('+');
 int result=0;
-if(target==Target::function)result=engine_->RegisterGlobalFunction(declaration,asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
-else if(target==Target::method)result=engine_->RegisterObjectMethod(type_name,declaration,asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
-else result=engine_->RegisterObjectBehaviour(type_name,asBEHAVE_FACTORY,declaration,asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
+if(target==Target::function)result=engine_->RegisterGlobalFunction(registered.c_str(),asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
+else if(target==Target::method)result=engine_->RegisterObjectMethod(type_name,registered.c_str(),asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
+else result=engine_->RegisterObjectBehaviour(type_name,asBEHAVE_FACTORY,registered.c_str(),asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
 const asIScriptFunction* function=result>=0?engine_->GetFunctionById(result):nullptr;
 if(!function){
 bindings_.pop_back();
@@ -987,6 +1070,7 @@ const std::string_view shown=name?name:"";
 if(shown.empty()||(add_ref==nullptr)!=(release==nullptr))return fail(ZODIAC_E_INVALID_ARGUMENT,shown,reason_invalid_argument);
 if(engine_->GetTypeInfoByName(name))return fail(ZODIAC_E_ALREADY_REGISTERED,shown,reason_already_registered);
 int result=engine_->RegisterObjectType(name,0,add_ref?asOBJ_REF:asOBJ_REF|asOBJ_NOCOUNT);
+if(result>=0)plugin_types_.push_back(engine_->GetTypeInfoById(result));
 if(result>=0&&add_ref){
 result=engine_->RegisterObjectBehaviour(name,asBEHAVE_ADDREF,"void f()",asFUNCTION(add_ref),asCALL_CDECL_OBJLAST);
 if(result>=0)result=engine_->RegisterObjectBehaviour(name,asBEHAVE_RELEASE,"void f()",asFUNCTION(release),asCALL_CDECL_OBJLAST);
