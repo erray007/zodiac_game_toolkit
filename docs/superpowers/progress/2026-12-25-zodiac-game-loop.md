@@ -415,7 +415,17 @@ Fourth review, of 40fcff6..b1c2dd4 by another reviewer: **not ready**, one hole 
 - Nits: the 420 MB in `scheduler.hpp` was measured on an older version; leaving out the scaling of `heldLeft` is caught by no test, and no cost of the scaling was found.
 - 17 kinds of faults were planted, 14 caught; the other three are named above. About 150 random mixes and 240 seeds of a step by step model found nothing emptied and nothing destroyed twice. One contrived mix, in which each death makes 20 objects that hold the dead ring, stood at 2.2 GB and was not run with the trial.
 
-The implementer is fixing all of it. Then CI and a fifth review.
+Fixed, not yet reviewed: 0a91def, 6fd40a3, 3eca4d1, bb07fc4, 9a9e27e, 5eec020, 47b6def. Reported by the implementer:
+
+- Each object that a destructor makes leaves a debt of 10 looks, which the next objects of the script pay in parts; the rest is carried over. The reviewer's trial was not taken, as one object could have paid for everything. The six scripts of the finding stay at 7 MB; b1c2dd4 reached 241 to 1975 MB on them in the same runs.
+- Two more holes were found and closed: lines of objects whose destructors each hand on the next one, and waves of destructors that each start a coroutine holding their object. On the second, a plain loop with `yield` took b1c2dd4 to 4.9 GB in 40 s.
+- The bound: where M objects come of one that the script makes, there may be M times as much garbage. Not bounded: a destructor that always makes another object of its own kind, what one destructor makes before it returns, and large arrays made by some thousand destructors in one search. `loop.md` says so.
+- The mix with 20 objects per death peaks at 2245 MB and then stays level at 1831 MB, which is M = 21 times some 150 MB in use.
+- Speed against b1c2dd4: `bench_types` 0.998 in the median. In loops that do nothing but make objects, single ones cost 1.0 % more instructions, rings 5.6 %, replacing old objects 3.7 %. The turns at the 99th percentile take 0.34 ms instead of 0.26. When 60 000 objects die at once, the loop takes 2.9 to 3.2 s instead of 2.5.
+- The scaling of `heldLeft` has a purpose and is tested now. The figure in `scheduler.hpp` was measured again, 441 MB. The messages at the end of a game are documented; whether to change them is a question for the owner.
+- 46 of 46 on the Linux preset, AddressSanitizer on five tests and UBSan on three without a new report, 41 kinds of planted faults all noticed, two of them on an earlier build of this round. The Windows cross-build is complete; it was not run.
+
+CI 52225308238 runs on 47b6def. The fifth review comes after it.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
