@@ -518,6 +518,8 @@ The leak is real. 20 000 calls of a plugin's function with an `array<string>@` k
 
 faaba03 fixes the two nits of the `on_exit` review. cd3d4f1 fixes the leak in the host: it registers such parameters as `T@+`, so the engine releases them after the call. A plugin changes nothing, with one exception below. CI run 52399490888 is the one on cd3d4f1; not reviewed yet. Reported: linux-debug 48 of 48; `test_host` and `test_string_binding` free of leaks, and now in CI's AddressSanitizer step; calls without handles cost the same; nine planted faults caught by tests, a tenth only by AddressSanitizer.
 
+CI 52399490888 on cd3d4f1 is green on every job: 48 tests on Linux, 56 and 57 on Windows. The 47 benchmark operations are within their limits, geometric mean 0.9989 against main. Hello is 4 658 176 bytes, 4 608 more than before. The first review, of 25740e9..cd3d4f1, has started.
+
 For the owner:
 
 1. A plugin's own type declared `thing@` is unchanged: the function must release it, or it leaks. Recommended: keep it and document `thing@+` as the simple way. If the host always released it, a plugin that does it right today would crash.
