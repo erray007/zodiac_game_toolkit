@@ -445,7 +445,9 @@ Fixed, not yet reviewed: 1a99476, 38e4b85. Reported by the implementer:
 - 46 of 46 on the Linux preset, AddressSanitizer on five tests and UBSan on three without a new report, 27 planted faults all caught, the Windows cross-build complete and not run. Not repeated on the final version: 19 older planted faults in code that was not touched, 118 of the 119 random mixes.
 - What stays: when destructors suddenly begin to make much more than before, all that one search's destructors make can be there at once, the first time. `loop.md` says so.
 
-CI 52288020466 runs on 38e4b85. A short review follows, then `on_exit`.
+CI 52288020466 on 38e4b85 is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 649 472 bytes, 512 more. The Windows gate: 47 operations within their limits, geometric mean 0.9998 against main. A 5 ms wait, median of 200, in the debug builds: 5.055 ms on Windows, 5.062 ms on Linux. `test_loop` takes 127 s on Windows in debug instead of 196.
+
+The short review, of 47b6def..38e4b85 by the fifth reviewer, is running. Then `on_exit`.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
