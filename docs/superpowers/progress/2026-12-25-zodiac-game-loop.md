@@ -436,7 +436,16 @@ Fifth review, of b1c2dd4..47b6def by another reviewer: **ready**, with five mino
 - Minor 5: `test_loop` can be shortened. It is far from any timeout.
 - Nits: a comment on `madeBefore` that is not true, 440 against 441 MB, and one error line for each object left when a ring made at shutdown is not freed, 9196 lines in one script. The last goes to the owner.
 
-The minor points are being fixed; that fix gets CI and a short review of its own. Then `on_exit`.
+Fixed, not yet reviewed: 1a99476, 38e4b85. Reported by the implementer:
+
+- Minor 1: an object carries a mark that a destructor made or kept it, and a search counts only the marked ones it finds alive. With 100 000 alive and 60 deaths per turn, 40 s take 2.6 s of processor time, against 18.1 on 47b6def and 2.0 on b1c2dd4. The waves are held by the bytes that destructors recently made for each object that went. An older mistake went with it: the number of handles that bounds a search was overwritten while the search still ran.
+- Minor 2 fell out of that: the contrived wave stays at 164 to 178 MB for 140 s, on an earlier build with the same logic.
+- Minor 3: single turns of 100 to 200 ms with up to 5 objects per destructor, but 0.6 to 1 s with 20; earlier versions are about the same. `loop.md` says both. Minor 4 is worded as the review asked. Minor 5: the two tests of lines use fewer rounds, one with a lower limit, and four tests are new.
+- Slower than 47b6def: objects made in destructors that hold much data, 8.9 s instead of 5.7 with 100 000 alive, for 707 MB instead of 897. `bench_types` 0.991 of b1c2dd4 in the median, worst 1.005.
+- 46 of 46 on the Linux preset, AddressSanitizer on five tests and UBSan on three without a new report, 27 planted faults all caught, the Windows cross-build complete and not run. Not repeated on the final version: 19 older planted faults in code that was not touched, 118 of the 119 random mixes.
+- What stays: when destructors suddenly begin to make much more than before, all that one search's destructors make can be there at once, the first time. `loop.md` says so.
+
+CI 52288020466 runs on 38e4b85. A short review follows, then `on_exit`.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
