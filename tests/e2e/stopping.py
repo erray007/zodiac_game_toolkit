@@ -62,10 +62,10 @@ def own_console():
 
 
 class Game:
-    """A game that runs, started with command, its folder and the signals it is to ignore. Stopped for good when the test ends. With stdout, its
-    output goes there instead of to end(). With own_group, it leads a process group, which others can join."""
+    """A game that runs, started with command, its folder and the signals it is to ignore. Stopped for good when the test ends. With output, all it
+    writes goes there instead of to end(). With own_group, it leads a process group, which others can join."""
 
-    def __init__(self, test, command, folder, env=None, ignored=(), stdout=subprocess.PIPE, own_group=False):
+    def __init__(self, test, command, folder, env=None, ignored=(), output=None, own_group=False):
         self.test = test
         self.folder = Path(folder)
         options = {}
@@ -81,7 +81,8 @@ class Game:
                     os.setpgid(0, 0)
             options["preexec_fn"] = prepare
             options["restore_signals"] = False
-        self.process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, env=env, **options)
+        streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if output is None else {"stdout": output, "stderr": subprocess.STDOUT}
+        self.process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, env=env, **streams, **options)
         test.addCleanup(self.close)
 
     def close(self):
@@ -115,4 +116,4 @@ class Game:
     def end(self):
         """The exit code, standard output and standard error, once the game has ended."""
         out, err = self.process.communicate(timeout=PATIENCE)
-        return self.process.returncode, (out or b"").decode("utf-8"), err.decode("utf-8")
+        return self.process.returncode, (out or b"").decode("utf-8"), (err or b"").decode("utf-8")

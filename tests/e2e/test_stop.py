@@ -165,12 +165,14 @@ class StopTest(unittest.TestCase):
 
     @unittest.skipIf(WINDOWS, "signals")
     def test_a_reader_that_goes_with_the_stop_changes_nothing(self):
-        # Ctrl+C in a pipeline reaches the game and its reader alike, here while the game writes without a pause.
+        # Ctrl+C in "zodiac run game 2>&1 | tee log" reaches the game and its reader alike, here while the game writes without a pause. The
+        # error at the end of on_exit and the summary behind it have no reader either.
+        on_exit = WRITING_ON_EXIT.replace('say("saved");', 'say("saved");\nthrow("broken");')
         for kind, start in self.starts():
             for turn in range(5):
                 with self.subTest(game=kind, turn=turn):
                     source, sink = os.pipe()
-                    game = start("pipeline_%s_%d" % (kind, turn), script('while (true)\n{\nwrite_out("line");\nflush_out();\n}', WRITING_ON_EXIT), stdout=sink, own_group=True)
+                    game = start("pipeline_%s_%d" % (kind, turn), script('while (true)\n{\nwrite_out("line");\nflush_out();\n}', on_exit), output=sink, own_group=True)
                     os.close(sink)
 
                     def join():
