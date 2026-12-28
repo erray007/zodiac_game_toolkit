@@ -457,7 +457,7 @@ Short review, of 47b6def..38e4b85 by the fifth reviewer: **ready.** The memory g
 
 These leftovers go in as the first step of the `on_exit` task and are reviewed with it.
 
-## `on_exit`, and a game stopped from outside (being done)
+## `on_exit`, and a game stopped from outside (done, before Task 5)
 
 2026-12-26, the owner's decision: a script may declare `void on_exit()`, the name NVGT uses, and Zodiac calls it when the game ends. As described to the owner:
 
@@ -487,7 +487,12 @@ First review of a1df3a8..1e18d2b: not ready. No memory, lifetime or lost-stop fa
 
 All fixed in fdb7070 and 81c58aa, not reviewed yet; CI run 52375009258. SIGPIPE stops a game once, never counts as a second stop, and does nothing from then on, until the last line is written. When Ctrl+C is waiting at the same moment, that one decides the code. A game that ends by itself keeps its own code when nobody reads its last lines. `on_exit` does not run when `main()` never began, the example in `loop.md` has a `loaded` variable, and the flush has a test with a module of its own. Seven planted faults, all caught. linux-debug: 48 of 48. Untested: a SIGPIPE from a real network connection.
 
-CI 52375009258 on 81c58aa is green on every job: 48 tests on Linux, 56 and 57 on Windows, geometric mean 0.9973 against main, hello unchanged at 4 653 568 bytes. The second review, of 1e18d2b..81c58aa, has started.
+CI 52375009258 on 81c58aa is green on every job: 48 tests on Linux, 56 and 57 on Windows, geometric mean 0.9973 against main, hello unchanged at 4 653 568 bytes. Second review, of 1e18d2b..81c58aa: **ready**. All five earlier findings are closed; 20 000 rounds of signals from three threads at once, no fault. Two nits, to be done as the first step of the next task and reviewed with it:
+
+- `sent_on_` in `posix/stop_requests.cpp` does not say which signal was sent on to the game's thread. A Ctrl+C that arrives within those few instructions is taken for it and not counted. The game still stops and saves, but one that hangs then needs another Ctrl+C. Keep the signal's number instead.
+- The test for our own handler in `listen` has no effect that a test could show.
+
+`on_exit` and the stop from outside are done. Next: the array handed to a plugin's native function, first with a probe that shows whether it leaks.
 
 For question 3 below: on Linux, closing the terminal more than a second after Ctrl+C counts as a second stop and can cut off a save. On Windows closing the console never does.
 
