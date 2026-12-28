@@ -485,6 +485,8 @@ First review of a1df3a8..1e18d2b: not ready. No memory, lifetime or lost-stop fa
 - Nit: the line `if(stop_requested_)asInterruptScripts(interrupted);` in `run_main` does nothing that could be found.
 - Nit: no test needs `std::fflush(nullptr)` in `end_stopped_process`, though the call is needed.
 
+All fixed in fdb7070 and 81c58aa, not reviewed yet; CI run 52375009258. SIGPIPE stops a game once, never counts as a second stop, and does nothing from then on, until the last line is written. When Ctrl+C is waiting at the same moment, that one decides the code. A game that ends by itself keeps its own code when nobody reads its last lines. `on_exit` does not run when `main()` never began, the example in `loop.md` has a `loaded` variable, and the flush has a test with a module of its own. Seven planted faults, all caught. linux-debug: 48 of 48. Untested: a SIGPIPE from a real network connection.
+
 For question 3 below: on Linux, closing the terminal more than a second after Ctrl+C counts as a second stop and can cut off a save. On Windows closing the console never does.
 
 Questions for the owner, none blocking:
