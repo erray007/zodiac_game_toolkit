@@ -512,4 +512,20 @@ What was found before it:
 2. Then `on_exit` and the stop from outside, also a task of its own, before Task 5.
 3. Then the leak of an array handed to a plugin's native function, a small task of its own, before Task 5.
 
+## An array handed to a plugin's function by handle (being done, before Task 5)
+
+The leak is real. 20 000 calls of a plugin's function with an `array<string>@` keep 20 000 references: 240 bytes per call for a small array made for the call. The same for the kit's other types (`dictionary@` about 1 668 bytes, `file@` 144), also when the function raises. `@+` and `&in` do not leak.
+
+faaba03 fixes the two nits of the `on_exit` review. cd3d4f1 fixes the leak in the host: it registers such parameters as `T@+`, so the engine releases them after the call. A plugin changes nothing, with one exception below. CI run 52399490888 is the one on cd3d4f1; not reviewed yet. Reported: linux-debug 48 of 48; `test_host` and `test_string_binding` free of leaks, and now in CI's AddressSanitizer step; calls without handles cost the same; nine planted faults caught by tests, a tenth only by AddressSanitizer.
+
+For the owner:
+
+1. A plugin's own type declared `thing@` is unchanged: the function must release it, or it leaks. Recommended: keep it and document `thing@+` as the simple way. If the host always released it, a plugin that does it right today would crash.
+2. The pointer from `arg_array` is valid only until the function returns. Nothing said so before, and a plugin that kept it got away with it because of the leak. Recommended: keep the rule.
+
+Found, not fixed, different causes:
+
+- A function that sets its result with `ret_array` or `ret_object` and then raises leaks the result when the script catches the exception; a debug engine stops on an assertion.
+- `array<string>@ &in` can be registered, but the plugin gets the address of the handle instead of the array and reads wrong memory.
+
 After the whole game loop plan, decided by the owner on 2026-12-28: a small task of its own that adds more checkers to CI, to find memory and undefined behaviour faults early. Static analysis (such as clang-tidy or clang's analyzer), UndefinedBehaviorSanitizer, ThreadSanitizer, and libc++'s hardened mode in the tests. Hardening in shipped games only after its speed has been measured, and the owner decides. Today CI has `-Wall -Wextra` and AddressSanitizer.
