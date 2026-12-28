@@ -2485,12 +2485,19 @@ CHECK(loop.host.sleeps.size()==50);
 
 namespace {
 // A native object of the engine's garbage collection that counts how often it is looked at. It holds nothing, but tells of as many references as
-// a test wants, to something the collection does not know.
+// a test wants, to something the collection does not know, and of as many bytes. counted is how often the collection asked who holds one.
 struct Watched{
 int references=1;
 bool flag=false;
 static inline int looks=0;
 static inline int told=0;
+static inline int counted=0;
+static inline std::int64_t holds=0;
+const std::int64_t bytes=holds;
+Watched(){asAddHeldMemory(bytes);}
+~Watched(){asAddHeldMemory(-bytes);}
+Watched(const Watched&)=delete;
+Watched& operator=(const Watched&)=delete;
 void add_ref()
 {
 ++references;
@@ -2501,7 +2508,11 @@ void release()
 flag=false;
 if(--references==0)delete this;
 }
-int count() const{return references;}
+int count() const
+{
+++counted;
+return references;
+}
 void set_flag(){flag=true;}
 bool get_flag() const{return flag;}
 void enumerate(asIScriptEngine* engine)
@@ -2521,6 +2532,7 @@ static void add_to(asIScriptEngine* engine)
 {
 looks=0;
 told=0;
+holds=0;
 REQUIRE(engine->RegisterGlobalFunction("void forget_looks()",asFUNCTION(+[]{looks=0;}),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterObjectType("watched",0,asOBJ_REF|asOBJ_GC)>=0);
 REQUIRE(engine->RegisterObjectBehaviour("watched",asBEHAVE_FACTORY,"watched@ f()",asFUNCTION(make),asCALL_CDECL)>=0);
@@ -2905,6 +2917,352 @@ CHECK(loop.most<5000);
 }
 }
 
+TEST_CASE("objects that destructors make do not pile up, in rings or not, however many each makes")
+{
+struct Case{
+std::string what;
+// The destructor of an enemy, which is in a ring with another one.
+std::string destructor;
+// The objects that come from one enemy, itself included.
+int each;
+};
+const Case cases[]={
+{"5 sparks","for(int i=0;i<5;++i)spark();",6},
+{"20 sparks","for(int i=0;i<20;++i)spark();",21},
+{"5 sparks in rings","for(int i=0;i<5;++i){spark s;@s.next=s;}",6},
+{"20 sparks in rings","for(int i=0;i<20;++i){spark s;@s.next=s;}",21},
+{"a line of 5 behind each other","if(depth>0){enemy e(depth-1);@e.target=e;}",6},
+{"two each time, four times","if(depth>1)for(int i=0;i<2;++i)enemy(depth-1);",31}};
+for(const Case& one:cases){
+for(const char* turn:{"","yield();","wait(1);advance(3);"}){
+CAPTURE(one.what);
+CAPTURE(turn);
+GarbageFixture loop;
+CHECK(loop.run((std::string("int g_made=0;int g_gone=0;\n"
+"class spark{spark@ next;spark(){++g_made;}~spark(){++g_gone;}}\n"
+"class enemy{enemy@ target;int depth;enemy(int d){depth=d;++g_made;}~enemy(){++g_gone;")+one.destructor+"}}\n"
+"void main(){for(int i=0;i<10000;++i){{enemy a(5);enemy b(5);@a.target=b;@b.target=a;}measure();"+turn+"}\n"
+"for(int i=0;i<4000;++i)wait(5);}\n").c_str())==MainEnd::finished);
+CHECK(loop.noted=="");
+CHECK(loop.number("g_made")==20000*one.each);
+CHECK(loop.number("g_gone")==loop.number("g_made"));
+// Half as much again as is alive, 1024 at least, is added before a search begins, and as much twice more before it has ended.
+CHECK(loop.most<static_cast<asUINT>(3*1024*one.each));
+CHECK(loop.known()<100);
+}
+}
+}
+
+TEST_CASE("no single object pays for all that a destructor has made, and the next ones pay the rest")
+{
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+static int most=0;
+static int before=0;
+most=0;
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void forget_counted()",asFUNCTION(+[]{before=Watched::counted;}),asCALL_CDECL)>=0);
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void note_counted()",asFUNCTION(+[]{most=std::max(most,Watched::counted-before);}),asCALL_CDECL)>=0);
+CHECK(loop.run("array<watched@> g_all;int g_new=0;class maker{maker@ me;~maker(){for(int i=0;i<50000;++i)g_all.insert_last(watched());}}\n"
+"class small{small@ me;}\nvoid make(){maker m;}\n"
+"void main(){make();for(int i=0;i<200;++i){forget_counted();small s;note_counted();}}\n")==MainEnd::finished);
+CHECK(most>1000);
+// As much at the most for the new objects as for the search among the old ones
+CHECK(most<=2*8192);
+// Each has been looked at four times and is one of the old objects now.
+asUINT young=0;
+loop.script.engine->GetGCStatistics(nullptr,nullptr,nullptr,&young);
+CHECK(young<100);
+}
+
+TEST_CASE("lines of objects whose destructors hand on the next one do not pile up")
+{
+// The next one is held for a moment, so a search that comes then finds the rest of the line alive. If that counted as in use at once, half as
+// much could be added before the next search, and half as much again at each link.
+for(const int length:{10,25}){
+for(const std::string turn:{"wait(1);","yield();advance(1);","wait(1);advance(3);"}){
+CAPTURE(length);
+CAPTURE(turn);
+GarbageFixture loop;
+CHECK(loop.run(("void holder(dictionary@ held){enemy@ e;held.get(\"next\",@e);wait(3);}\nclass item{enemy@ owner;}\n"
+"class enemy{enemy@ next;item@ carries=item();enemy(enemy@ after){@next=after;@carries.owner=this;}~enemy(){if(next !is null)coroutine(holder,{{\"next\",@next}});}}\n"
+"void main(){for(int i=0;i<1500;++i){for(int line=0;line<"+std::to_string(50/length)+";++line){enemy@ e;for(int k=0;k<"+std::to_string(length)+";++k)@e=enemy(e);}measure();"+turn+"}\n"
+"for(int i=0;i<10000;++i)wait(5);}\n").c_str())==MainEnd::finished);
+// Each link needs a search of its own, and these come at the least number of objects, as little is in use.
+CHECK(loop.most<static_cast<asUINT>(1024*length));
+CHECK(loop.known()<100);
+}
+}
+}
+
+TEST_CASE("objects whose destructors start a coroutine for them do not pile up in ever larger waves")
+{
+// One search runs the destructors of a whole wave, whose coroutines hold it for some turns, each with its arguments. If the next search took any
+// of that for in use, or if others could take the place of a wave that goes, the wave after it could be larger.
+struct Case{
+int walls;
+int each_turn;
+int held_turns;
+int bytes;
+int argument_bytes;
+int turns;
+int most;
+};
+const Case cases[]={
+{0,1000,1,0,0,300,4000},
+{0,1000,3,0,0,300,8000},
+{0,20,10,200000,200000,3000,1800},
+{0,20,10,0,200000,3000,4500},
+{20000,50,2,0,100000,3000,4000},
+};
+for(const Case& wave:cases){
+CAPTURE(wave.walls);
+CAPTURE(wave.each_turn);
+CAPTURE(wave.held_turns);
+CAPTURE(wave.argument_bytes);
+std::string hold;
+for(int i=0;i<wave.held_turns;++i)hold+="yield();";
+GarbageFixture loop;
+CHECK(loop.run(("int g_waiting=0;int g_running=0;int g_most=0;class wall{wall@ me;wall(){@me=this;}}\n"
+"void holder(dictionary@ held){++g_running;enemy@ e;held.get(\"enemy\",@e);"+hold+"--g_running;}\n"
+"class enemy{enemy@ me;array<uint8> data;enemy(){data.resize("+std::to_string(wave.bytes)+");++g_waiting;@me=this;}\n"
+"~enemy(){--g_waiting;coroutine(holder,{{\"enemy\",@me},{\"more\",array<uint8>("+std::to_string(wave.argument_bytes)+")}});}}\n"
+"void main(){array<wall@> walls;for(int i=0;i<"+std::to_string(wave.walls)+";++i)walls.insert_last(wall());\n"
+"for(int i=0;i<"+std::to_string(wave.turns)+";++i){for(int k=0;k<"+std::to_string(wave.each_turn)+";++k)enemy();\n"
+// The walls were new objects themselves, which allow more for the first ones
+"if(i>"+std::to_string(wave.turns/3)+"&&g_waiting+g_running>g_most)g_most=g_waiting+g_running;yield();}\n"
+"walls.resize(0);for(int i=0;i<10000;++i)wait(5);}\n").c_str())==MainEnd::finished);
+CHECK(loop.number("g_most")>200);
+CHECK(loop.number("g_most")<wave.most);
+CHECK(loop.known()<100);
+}
+}
+
+TEST_CASE("sparks that went with their enemy do not make the searches look at all that is in use more often")
+{
+// What destructors made does not count as in use at first, but for what is gone already. Or each few enemies would begin a search.
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+CHECK(loop.run("class item{watched@ w=watched();}\nclass spark{spark@ next;}\nclass enemy{enemy@ me;enemy(){@me=this;}~enemy(){for(int i=0;i<20;++i)spark();}}\n"
+"void main(){array<item@> all;for(int i=0;i<10000;++i)all.insert_last(item());for(int i=0;i<10000;++i)enemy();\n"
+"forget_looks();for(int i=0;i<50000;++i)enemy();}\n")==MainEnd::finished);
+CHECK(Watched::looks<12*10000);
+}
+
+TEST_CASE("objects that take the place of others that went do not make the searches look at all that is in use more often")
+{
+// Twenty thousand shots are there all the time, in no ring. What went makes room for as many others, which need not hurry a search on.
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+CHECK(loop.run("class item{watched@ w=watched();}\nclass shot{shot@ next;}\n"
+"void main(){array<item@> all;for(int i=0;i<10000;++i)all.insert_last(item());array<shot@> shots(20000);for(int i=0;i<60000;++i)@shots[i%20000]=shot();\n"
+"forget_looks();for(int i=0;i<300000;++i)@shots[i%20000]=shot();}\n")==MainEnd::finished);
+CHECK(Watched::looks<20*10000);
+}
+
+TEST_CASE("lines that are handed on do not pile up in a loop that never waits either, also when their objects have many handles")
+{
+// Nothing but what the objects pay ends the searches here.
+for(const int handles:{0,64}){
+CAPTURE(handles);
+GarbageFixture loop;
+CHECK(loop.run(("array<enemy@> g_held;bool g_over=false;array<enemy@> g_others("+std::to_string(handles)+");\n"
+"class enemy{enemy@ next;enemy@ me;array<enemy@> others=g_others;enemy(enemy@ after){@next=after;@me=this;}~enemy(){if(!g_over&&next !is null)g_held.insert_last(next);}}\n"
+"void main(){for(int i=0;i<g_others.length();++i)@g_others[i]=enemy(null);\n"
+"for(int i=0;i<8000;++i){enemy@ e;for(int k=0;k<20;++k)@e=enemy(e);if(i%10==0)g_held.clear();measure();}g_over=true;}\n").c_str())==MainEnd::finished);
+CHECK(loop.most<40000);
+}
+}
+
+TEST_CASE("few objects that hold much and are handed on do not pile up either")
+{
+for(const int bytes:{200000,4000000}){
+CAPTURE(bytes);
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+Watched::holds=bytes;
+const std::int64_t before=asAddHeldMemory(0);
+CHECK(loop.run("void holder(dictionary@ held){enemy@ e;held.get(\"next\",@e);wait(3);}\n"
+"class enemy{enemy@ next;enemy@ me;watched@ w=watched();enemy(enemy@ after){@next=after;@me=this;}~enemy(){if(next !is null)coroutine(holder,{{\"next\",@next}});}}\n"
+"void main(){for(int i=0;i<1500;++i){enemy@ e;for(int k=0;k<20;++k)@e=enemy(e);measure();wait(1);}for(int i=0;i<10000;++i)wait(5);}\n")==MainEnd::finished);
+Watched::holds=0;
+// What is added between two searches, 32 MB or two turns, once for each link.
+CHECK(loop.most_bytes-before<20*std::max<std::int64_t>(32*1048576LL,2*20*bytes));
+CHECK(loop.known()<100);
+}
+}
+
+TEST_CASE("the bytes that destructors kept for good count as in use after some searches as well")
+{
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+static asUINT looks;
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void note_looks()",asFUNCTION(+[]{looks=Watched::looks;}),asCALL_CDECL)>=0);
+Watched::holds=100000;
+CHECK(loop.run("class item{watched@ w=watched();}\nclass enemy{enemy@ me;item@ carries=item();enemy(){@me=this;}~enemy(){if(!g_over)g_ground.insert_last(carries);}}\n"
+"class spark{spark@ me;watched@ w=watched();}\nbool g_over=false;array<item@> g_ground;\n"
+"void main(){for(int i=0;i<4000;++i)enemy();while(g_ground.length()<4000){spark s;@s.me=s;}\n"
+"forget_looks();for(int i=0;i<40000;++i){spark s;@s.me=s;}note_looks();g_over=true;}\n")==MainEnd::finished);
+Watched::holds=0;
+// The sparks take about two looks each, and some ten searches look at all the items.
+CHECK(looks<2*40000+20*4000);
+}
+
+TEST_CASE("what destructors kept for good counts as in use after some searches, so these do not go on looking at it all the time")
+{
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+static asUINT looks;
+REQUIRE(loop.script.engine->RegisterGlobalFunction("void note_looks()",asFUNCTION(+[]{looks=Watched::looks;}),asCALL_CDECL)>=0);
+CHECK(loop.run("class item{watched@ w=watched();}\nclass enemy{enemy@ me;item@ carries=item();enemy(){@me=this;}~enemy(){if(!g_over)g_ground.insert_last(carries);}}\n"
+"class spark{spark@ me;}\nbool g_over=false;array<item@> g_ground;\n"
+"void main(){for(int i=0;i<30000;++i)enemy();while(g_ground.length()<30000){spark s;@s.me=s;}\n"
+"forget_looks();for(int i=0;i<300000;++i){spark s;@s.me=s;}note_looks();g_over=true;}\n")==MainEnd::finished);
+// About ten searches look at all of it, and each looks twice at the most.
+CHECK(looks<20*30000);
+}
+
+TEST_CASE("no single object pays for all the destructors that are to run, when these make objects")
+{
+// Many enemies die at once: not long ago made and in no ring, and old and in rings.
+for(const char* before:{"","@e.target=e;"}){
+for(const char* rest:{"","for(int i=0;i<2000;++i)wait(5);"}){
+CAPTURE(before);
+CAPTURE(rest);
+GarbageFixture loop;
+CHECK(loop.run((std::string("int g_made=0;int g_dead=0;int g_most=0;array<enemy@> g_all;\n"
+"class spark{spark@ next;}\nclass enemy{enemy@ target;~enemy(){++g_dead;for(int i=0;i<20;++i){spark();++g_made;}}}\n"
+"void main(){for(int i=0;i<4000;++i){enemy e;")+before+"g_all.insert_last(e);}"+rest+"g_all.clear();\n"
+"for(int i=0;i<20000;++i){int before=g_made;spark s;@s.next=s;if(g_made-before>g_most)g_most=g_made-before;}}\n").c_str())==MainEnd::finished);
+CHECK(loop.number("g_dead")==4000);
+CHECK(loop.number("g_most")>500);
+// Each object made counts as eight steps of the 8192 that one object pays at the most, for the new objects as for the search among the old
+// ones, and the last destructor makes all of its own.
+CHECK(loop.number("g_most")<=2*(8192/8+20));
+}
+}
+// Many that one destructor has made, so they are new when they die.
+GarbageFixture loop;
+CHECK(loop.run("int g_made=0;int g_dead=0;int g_most=0;\n"
+"class spark{spark@ next;}\nclass enemy{enemy@ target;~enemy(){++g_dead;for(int i=0;i<20;++i){spark();++g_made;}}}\n"
+"class nest{nest@ next;~nest(){for(int i=0;i<4000;++i)enemy();}}\n"
+"void main(){{nest n;}for(int i=0;i<20000;++i){int before=g_made;spark s;@s.next=s;if(g_made-before>g_most)g_most=g_made-before;}}\n")==MainEnd::finished);
+CHECK(loop.number("g_dead")==4000);
+CHECK(loop.number("g_most")>500);
+CHECK(loop.number("g_most")<=2*(8192/8+20));
+}
+
+TEST_CASE("objects do not pile up behind destructors that each make very many")
+{
+GarbageFixture loop;
+CHECK(loop.run("class spark{spark@ next;}\nclass maker{maker@ next;~maker(){for(int i=0;i<20000;++i)spark();}}\n"
+"void main(){for(int i=0;i<60;++i){{maker m;}measure();}}\n")==MainEnd::finished);
+CHECK(loop.most>=20000);
+CHECK(loop.most<10*20000);
+}
+
+TEST_CASE("what destructors make does not pile up either when it is few objects that hold much")
+{
+struct Case{
+std::string what;
+std::string classes;
+int turns;
+int bytes;
+std::int64_t limit;
+};
+const Case cases[]={
+// Each enemy brings a hundred megabytes with the last of its sparks, which are gone before the next ones have brought as much again.
+{"many from one","class spark{watched@ w=watched();}\nclass enemy{enemy@ me;~enemy(){for(int i=0;i<10000;++i)watched();}}\n",300,10000,600*1048576LL},
+// The new one holds the old one, so that what the search leaves is garbage of many bytes.
+{"handed on","class enemy{enemy@ me;enemy@ held;int depth=3;watched@ w=watched();~enemy(){if(depth>0){enemy e;e.depth=depth-1;@e.me=e;@e.held=this;}}}\n",1500,500000,400*1048576LL}};
+for(const Case& one:cases){
+CAPTURE(one.what);
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+Watched::holds=one.bytes;
+const std::int64_t before=asAddHeldMemory(0);
+CHECK(loop.run((one.classes+"void main(){for(int i=0;i<"+std::to_string(one.turns)+";++i){{enemy e;@e.me=e;}measure();yield();}for(int i=0;i<4000;++i)wait(5);}\n").c_str())==MainEnd::finished);
+Watched::holds=0;
+CHECK(loop.most_bytes-before<one.limit);
+CHECK(loop.known()<100);
+}
+}
+
+TEST_CASE("a class in a ring that only inherits its destructor still has its handles when that runs")
+{
+GarbageFixture loop;
+CHECK(loop.run("int g_runs=0;int g_wrong=0;array<string> g_names;\n"
+"class being{being@ friend;string name=\"a being\";dictionary facts;~being(){++g_runs;int n=0;if(friend is null||friend.name!=\"a being\"||!friend.facts.get(\"n\",n)||n!=7)++g_wrong;}}\n"
+"class orc:being{int strength=1;}\nclass chief:orc{orc@ servant;}\n"
+"void main(){for(int i=0;i<300;++i){orc a;chief b;@a.friend=b;@b.friend=a;@b.servant=a;a.facts.set(\"n\",7);b.facts.set(\"n\",7);}\n"
+"for(int i=0;i<1000;++i)wait(5);}\n")==MainEnd::finished);
+CHECK(loop.noted=="");
+CHECK(loop.number("g_runs")==600);
+CHECK(loop.number("g_wrong")==0);
+CHECK(loop.known()<100);
+}
+
+TEST_CASE("what is held only for a while by one destructor after the other waits for the next round, and stays whole till its own has run")
+{
+// Each destructor keeps what its object holds until the next of its kind does the same. So the bags are free again only behind the round of
+// the enemies, and the boxes behind that of the bags.
+GarbageFixture loop;
+CHECK(loop.run("bag@ g_bag;box@ g_box;gem@ g_gem;array<enemy@> g_all;int g_enemies=0;int g_bags=0;int g_boxes=0;int g_gems=0;int g_wrong=0;int g_early=0;\n"
+"class gem{gem@ me;string name=\"a gem\";gem(){@me=this;}~gem(){++g_gems;if(name!=\"a gem\"||me !is this)++g_wrong;}}\n"
+"class box{box@ me;gem@ holds=gem();box(){@me=this;}~box(){++g_boxes;if(g_box is this)++g_early;if(!whole(holds))++g_wrong;@g_gem=holds;}}\n"
+"class bag{bag@ me;box@ holds=box();bag(){@me=this;}~bag(){++g_bags;if(g_bag is this)++g_early;if(!whole(holds))++g_wrong;@g_box=holds;}}\n"
+"class enemy{enemy@ me;bag@ holds=bag();enemy(){@me=this;}~enemy(){++g_enemies;if(!whole(holds))++g_wrong;@g_bag=holds;}}\n"
+"bool whole(gem@ g){return g !is null&&g.me is g&&g.name==\"a gem\";}\nbool whole(box@ b){return b !is null&&b.me is b&&whole(b.holds);}\nbool whole(bag@ b){return b !is null&&b.me is b&&whole(b.holds);}\n"
+"void turns(int count){for(int i=0;i<count;++i)wait(5);}\n"
+"void main(){for(int i=0;i<200;++i)g_all.insert_last(enemy());turns(400);g_all.clear();turns(1200);\n"
+"if(!whole(g_bag)||!whole(g_box)||!whole(g_gem))++g_wrong;@g_bag=null;turns(400);@g_box=null;turns(400);@g_gem=null;turns(400);}\n")==MainEnd::finished);
+CHECK(loop.noted=="");
+CHECK(loop.number("g_enemies")==200);
+CHECK(loop.number("g_bags")==200);
+CHECK(loop.number("g_boxes")==200);
+CHECK(loop.number("g_gems")==200);
+CHECK(loop.number("g_wrong")==0);
+CHECK(loop.number("g_early")==0);
+CHECK(loop.known()<100);
+}
+
+TEST_CASE("one search goes three rounds of destructors, also for what they touched and let go of again")
+{
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","bag@ g_bag;box@ g_box;int g_enemies=0;int g_bags=0;int g_boxes=0;\n"
+"class box{box@ me;box(){@me=this;}~box(){++g_boxes;}}\n"
+"class bag{bag@ me;box@ holds=box();bag(){@me=this;}~bag(){++g_bags;@g_box=holds;}}\n"
+"class enemy{enemy@ me;bag@ holds=bag();enemy(){@me=this;}~enemy(){++g_enemies;@g_bag=holds;}}\n"
+"void make(){for(int i=0;i<200;++i)enemy();}\nvoid end(){@g_bag=null;@g_box=null;}\n")>=0);
+REQUIRE(module->Build()>=0);
+const auto call=[&](const char* name){
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByName(name))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+};
+const auto number=[&](const char* name){return *static_cast<int*>(module->GetAddressOfGlobalVar(module->GetGlobalVarIndexByName(name)));};
+// The engine's own steps would begin the search before all are there.
+engine->SetEngineProperty(asEP_AUTO_GARBAGE_COLLECT,0);
+call("make");
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+CHECK(number("g_enemies")==200);
+// One bag is still held, and so is the box of the last bag that went.
+CHECK(number("g_bags")==199);
+CHECK(number("g_boxes")==198);
+call("end");
+for(int search=0;search<4;++search)while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+call("end");
+while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,64)==1){}
+CHECK(number("g_bags")==200);
+CHECK(number("g_boxes")==200);
+asUINT left=0;
+engine->GetGCStatistics(&left);
+CHECK(left==0);
+}
+
 TEST_CASE("garbage that destructors hand on from one new object to the next does not allow more garbage")
 {
 zodiac_test::ScriptFixture fixture;
@@ -2933,6 +3291,43 @@ CHECK(*gone>(2000-85)*22);
 CHECK(searches<20);
 }
 
+TEST_CASE("what a new object of a destructor holds does not look alive for that")
+{
+// Each destructor makes objects that hold a part of its ring. The next search has to know them, or it takes that part for alive.
+GarbageFixture loop;
+CHECK(loop.run("int g_alive=0;int g_most=0;\n"
+"class foe{foe@ next;foe@ held;int depth;array<uint8> data;foe(int d){depth=d;++g_alive;}~foe(){--g_alive;if(depth>0)for(int i=0;i<3;++i){foe f(depth-1);@f.held=next;}}}\n"
+"void main(){for(int i=0;i<150000;++i){{foe a(2);foe b(0);@a.next=b;@b.next=a;}if(g_alive>g_most)g_most=g_alive;}}\n")==MainEnd::finished);
+CHECK(loop.number("g_most")>1000);
+CHECK(loop.number("g_most")<6000);
+}
+
+TEST_CASE("nor do the bytes of garbage that destructors hand on")
+{
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+Watched::add_to(engine);
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","class cargo{cargo@ me;watched@ w=watched();cargo(){@me=this;}}\n"
+"class foe{cargo@ held;foe@ me;int depth;foe(int d,cargo@ c){depth=d;@held=c;@me=this;}~foe(){if(depth>0){foe f(depth-1,held);}}}\n"
+"void make(){for(int i=0;i<40;++i){foe f(10,cargo());}}\n")>=0);
+REQUIRE(module->Build()>=0);
+const std::int64_t before=asAddHeldMemory(0);
+Watched::holds=2*1048576;
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void make()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+Watched::holds=0;
+CHECK(asAddHeldMemory(0)-before>40*2*1048576LL);
+// The objects are too few to begin a search, and nothing is added any more.
+for(int search=0;search<20;++search){
+for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}
+while(engine->GarbageCollect(asGC_OLD_OBJECTS,64)==1){}
+}
+CHECK(asAddHeldMemory(0)-before<17*1048576LL);
+}
+
 TEST_CASE("what the search does for destructors is shared among the new objects")
 {
 GarbageFixture loop;
@@ -2941,10 +3336,11 @@ static int most=0;
 most=0;
 REQUIRE(loop.script.engine->RegisterGlobalFunction("void note_looks()",asFUNCTION(+[]{most=std::max(most,Watched::looks);}),asCALL_CDECL)>=0);
 // Lines of 50 rings of two, of which each keeps the next until another line does the same, so it takes all three rounds.
-CHECK(loop.run("class enemy{enemy@ next;enemy@ m;watched@ w;enemy(int i,enemy@ b){@next=b;@w=watched();if(i>=0){@m=enemy(-1,null);@m.m=this;}}~enemy(){if(!g_over&&next !is null)@g_last=next;}}\n"
-"bool g_over=false;enemy@ g_last;array<enemy@> g_all;\n"
-"void main(){for(int i=0;i<600;++i){enemy@ e;for(int k=0;k<50;++k)@e=enemy(k,e);g_all.insert_last(e);}for(int i=0;i<3000;++i)wait(5);g_all.clear();\n"
-"for(int i=0;i<150000;++i){forget_looks();enemy e(0,null);note_looks();}\n"
+// An enemy is four objects, each of which pays, so the looks are noted behind each.
+CHECK(loop.run("class enemy{enemy@ next;enemy@ m;watched@ w;enemy(int i,enemy@ b){paid();@next=b;@w=watched();paid();if(i>=0){@m=enemy(-1,null);@m.m=this;}}~enemy(){if(!g_over&&next !is null)@g_last=next;}}\n"
+"void paid(){if(g_dropped)note_looks();forget_looks();}\nbool g_dropped=false;bool g_over=false;enemy@ g_last;array<enemy@> g_all;\n"
+"void main(){for(int i=0;i<1500;++i){enemy@ e;for(int k=0;k<50;++k)@e=enemy(k,e);g_all.insert_last(e);}for(int i=0;i<3000;++i)wait(5);g_all.clear();\n"
+"forget_looks();g_dropped=true;for(int i=0;i<300000;++i){enemy e(0,null);}\n"
 // A destructor that puts something into a global while the game shuts down leaves it there.
 "g_over=true;@g_last=null;}\n")==MainEnd::finished);
 // The most one object pays, and the last step.
