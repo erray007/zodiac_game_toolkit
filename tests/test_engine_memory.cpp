@@ -174,6 +174,49 @@ call("end");
 }
 }
 
+TEST_CASE("a search for garbage that does not get its memory puts off no later one")
+{
+// All that is in use was kept by destructors, which does not count at once, so a thousand new objects are enough to begin a search. One that
+// gives up has not looked at any of it and must leave that as it is.
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+asIScriptModule* const module=engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("test","int g_gone=0;int g_made=0;bool g_over=false;array<item@> g_items;\n"
+"class item{item@ next;}\nclass enemy{enemy@ me;item@ carries=item();enemy(){@me=this;}~enemy(){if(!g_over)g_items.insert_last(carries);}}\n"
+"class ring{ring@ me;ring(){@me=this;}~ring(){++g_gone;}}\n"
+"array<item@> g_junk;\nvoid make_junk(){for(int i=0;i<200000;++i)g_junk.insert_last(item());}\n"
+"void make(){g_items.reserve(40000);for(int i=0;i<30000;++i)enemy();g_junk.clear();}\nvoid add(){for(int i=0;i<100;++i)g_items.insert_last(item());}\nvoid until_one_goes(){while(g_gone==0){ring();++g_made;}}\nvoid end(){g_over=true;}\n")>=0);
+REQUIRE(module->Build()>=0);
+const auto call=[&](const char* name){
+asIScriptContext* const context=engine->RequestContext();
+REQUIRE(context->Prepare(module->GetFunctionByName(name))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+engine->ReturnContext(context);
+};
+const auto search=[&]{while(engine->GarbageCollect(asGC_OLD_OBJECTS|asGC_START_SEARCH,1000000)==1){}};
+const auto look_at_new=[&]{for(int look=0;look<8;++look)while(engine->GarbageCollect(asGC_NEW_OBJECTS,64)==1){}};
+call("make_junk");
+look_at_new();
+search();
+call("make");
+look_at_new();
+// The first runs the destructors, and the second finds the items alive. It gives back the lists of the first, which were for much more, so
+// that they have just the room for what there is now.
+search();
+search();
+call("add");
+look_at_new();
+{
+const LimitScope scope(10000);
+search();
+CHECK(refused>0);
+}
+call("until_one_goes");
+const int made=*static_cast<int*>(module->GetAddressOfGlobalVar(module->GetGlobalVarIndexByName("g_made")));
+CHECK(made<8000);
+call("end");
+}
+
 TEST_CASE("a failed global initializer reports its exception's text when the engine had to cut the message")
 {
 constexpr std::string_view before="Exception '";

@@ -3085,6 +3085,22 @@ CHECK(loop.run("class item{watched@ w=watched();}\narray<enemy@> g_held;bool g_o
 CHECK(Watched::looks<18*20000);
 }
 
+TEST_CASE("lines that held much, were handed on and went do not make the searches look at all that is in use more often either")
+{
+// The same for the bytes: 20000 items hold 320 MB, and the 5000 enemies held 80. A destructor kept nearly all of them several times.
+GarbageFixture loop;
+Watched::add_to(loop.script.engine);
+Watched::holds=16384;
+CHECK(loop.run("class item{watched@ w=watched();}\narray<enemy@> g_held;bool g_over=false;\n"
+"class enemy{enemy@ next;enemy@ me;watched@ w=watched();enemy(enemy@ after){@next=after;@me=this;}~enemy(){if(!g_over&&next !is null)g_held.insert_last(next);}}\n"
+"void turn(){g_held.clear();wait(5);}\n"
+"void main(){array<item@> all;for(int i=0;i<20000;++i)all.insert_last(item());for(int i=0;i<100;++i)wait(5);\n"
+"for(int i=0;i<500;++i){enemy@ e;for(int k=0;k<10;++k)@e=enemy(e);}for(int i=0;i<24;++i){turn();for(int k=0;k<60;++k)wait(100);}\n"
+"forget_looks();for(int i=0;i<20000;++i){enemy(null);if(i%50==0)turn();}g_over=true;}\n")==MainEnd::finished);
+Watched::holds=0;
+CHECK(Watched::looks<12*20000);
+}
+
 TEST_CASE("sparks that hold much and went do not make the searches look at all that is in use more often")
 {
 // The same for the bytes: 20000 items hold 320 MB, and the 32 KB of the sparks of each enemy are soon gone.

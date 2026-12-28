@@ -661,7 +661,7 @@ diff --git a/angelscript/source/as_gc.cpp b/angelscript/source/as_gc.cpp
 +	const asUINT were = spared + madeBefore;
 +	if( were )
 +		heldKept += asINT64((heldSpared + heldMadeBefore)*(keptNew < were ? double(keptNew)/were : 1));
-+	if( kept > keptAlive )
++	if( kept > keptAlive && alive != asUINT(-1) ) // or the search gave up before it knew
 +	{
 +		heldKept = asINT64(double(heldKept)*keptAlive/kept);
 +		kept     = keptAlive;

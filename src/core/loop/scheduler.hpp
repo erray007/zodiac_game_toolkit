@@ -63,8 +63,8 @@
 //   keeps itself, its own destructor may have run by then; it does not run again. All destructors of the garbage run before any of it is
 //   broken, so one search ends whatever they keep. What they kept or made does not count as left before a search has found it alive, and then
 //   only as far as objects have been added since. Where each one hands on the next, a line of G objects takes G searches, and is garbage as
-//   long. One search runs the destructors of all the garbage it finds, about half as many objects as are in use, or a thousand if that is more,
-//   so what these make may be there at once. An object that waits counts with the bytes destructors made for each before, so the next search
+//   long. One search runs the destructors of all the garbage it finds, about half as many objects as are in use, or about as many where the loop
+//   never has idle time, or a thousand if that is more, so what these make may be there at once. An object that waits counts with the bytes destructors made for each before, so the next search
 //   comes sooner. In a loop without idle time one new object may pay for all of these destructors, and a turn take that long.
 // Destructors run there as in the clean-up of an ended coroutine: no coroutine is current, they may start, cancel and exit, and cannot
 // wait. The engine begins no collection within one.
