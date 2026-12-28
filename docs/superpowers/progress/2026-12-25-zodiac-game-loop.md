@@ -425,7 +425,9 @@ Fixed, not yet reviewed: 0a91def, 6fd40a3, 3eca4d1, bb07fc4, 9a9e27e, 5eec020, 4
 - The scaling of `heldLeft` has a purpose and is tested now. The figure in `scheduler.hpp` was measured again, 441 MB. The messages at the end of a game are documented; whether to change them is a question for the owner.
 - 46 of 46 on the Linux preset, AddressSanitizer on five tests and UBSan on three without a new report, 41 kinds of planted faults all noticed, two of them on an earlier build of this round. The Windows cross-build is complete; it was not run.
 
-CI 52225308238 runs on 47b6def. The fifth review comes after it.
+CI 52225308238 on 47b6def is green on every job: 46 tests on Linux, 54 on Windows in debug and 55 in release. Hello is 4 648 960 bytes, 1 536 more. The Windows gate: 47 operations within their limits, geometric mean 1.0083 against main, 1.0021 before. A 5 ms wait, median of 200, in the debug builds: 5.070 ms on Windows, 5.061 ms on Linux. `test_loop` takes 196 s on Windows in debug, 62 s before.
+
+The fifth review, of b1c2dd4..47b6def by another reviewer, is running.
 
 ## `on_exit`, and a game stopped from outside (to do behind the memory growth)
 
