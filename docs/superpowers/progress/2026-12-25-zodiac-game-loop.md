@@ -629,7 +629,9 @@ All of it is done in 6a90484, 57c9942, 8d86080 and 0a332ea, not reviewed yet; CI
 
 CI 52533213100 on 0a332ea: Linux green. On Windows 57 of 58 tests pass; `test_window` failed in one new check. The test was wrong, not the window: when Windows has input methods on and the window has the focus, SDL keeps the press an input method takes from the game, so the first message behind it is the press (read in SDL's source). 28570f8 expects both ways, and in CI run 52539437189 all 58 tests pass on Windows and all 50 on Linux. That run failed later, in the new step that shows whether the typed text test ran: its filter held a comma, which doctest takes for the end of a filter, so no test was found. The commit after it corrects the filter. The test of typed text did run on real Windows, with the focus, and passed; the log shows it now.
 
-CI 52545614453 on e5e6373 is green on every job: 50 tests on Linux in debug and in release, 59 on Windows in release; geometric mean 0.9994 against main, hello 4 682 240 bytes. The new step found its test, which had the focus. The fixes 72866e3..e5e6373 are being reviewed.
+CI 52545614453 on e5e6373 is green on every job: 50 tests on Linux in debug and in release, 59 on Windows in release; geometric mean 0.9994 against main, hello 4 682 240 bytes. The new step found its test, which had the focus.
+
+Review of 72866e3..e5e6373: **ready**. All 11 earlier findings are settled, but for the one documented case that the messages cannot tell apart; 13 new planted faults were all caught, and about 600 000 simulated key messages with twin keys and focus changes lost only presses of that case. Two nits, both in comments (what the key origins assume of Windows, and that `get_characters()` keeps its text without memory), are corrected in the commit that adds this line. Not checked: a real keyboard on Windows, NVDA, real input methods, dead keys, AltGr, Wayland. Task 5 is done; task 6, the watchdog, is next.
 
 For the owner, all built as recommended:
 

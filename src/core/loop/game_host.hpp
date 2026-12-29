@@ -19,8 +19,9 @@
 // - key_pressed, key_repeating, key_released, key_down, get_characters and clear_input are InputState's functions, and the lists keys_pressed,
 //   keys_repeating, keys_released and keys_down hold the numbers of the keys, lowest first. A list leaves behind what asking the function of
 //   the same name for each of its keys leaves, so it uses up what it returns, and keys_down uses up nothing; a list that gets no memory uses
-//   up nothing either. Without an open window, also before main() starts, every key is up and nothing is unread. Closing the window lets go
-//   of all keys and drops what is unread. A number that is no key is never down. Keys are int, as in NVGT.
+//   up nothing either, and get_characters then keeps its text. Without an open window, also before main() starts, every key is up and
+//   nothing is unread. Closing the window lets go of all keys and drops what is unread. A number that is no key is never down. Keys are int,
+//   as in NVGT.
 //
 // end_game() closes the window: a game's window does not outlive its run, however it ends. When Windows is shutting down, the part
 // keeps it waiting until the host is destroyed (window_part.hpp), so the host goes behind everything a game may still save in.

@@ -10,6 +10,8 @@
 // - otherwise held over. This is wrong in one case, which the messages cannot tell apart: a key is held as the focus comes and does not
 //   repeat, because another was pressed behind it or because the pause before the first repeat is not over, and the second key of its code is
 //   pressed. That press and its repeats are lost; the key counts when it is pressed again.
+// Both rules take it that a code counts as down for Windows as long as one of its keys is held. Should Windows drop the mark when the first
+// of two held keys is let go, the other one's next message would say that it was up, and a key held over would count as a press.
 //
 // A key whose release went to another window stays known until forget(). Threads: the window's.
 #pragma once
