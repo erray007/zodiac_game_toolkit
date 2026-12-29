@@ -58,18 +58,19 @@ bool by_reference=false;   // passed as &in/&out/&inout, or returned by referenc
 bool handle=false;         // object handle (@)
 Kind element=Kind::other;  // array element kind
 asITypeInfo* type=nullptr; // object type, used to create returned arrays
-bool template_type=false;  // the "T" of a template function: only a call knows which type it is
-bool released=false;       // parameter: the host releases the handle after the call (see HostAbi::release_arguments); a template_type when it is the kit's
+bool template_type=false;  // the "T" of a template function, or an "array<T>" of it: only a call knows what it is (see HostAbi::with_param)
+bool released=false;       // parameter: the host releases the handle after the call (see HostAbi::release_arguments); a template_type when it is a handle of the kit's
 };
 // One record per generic registration; its address is the AngelScript auxiliary pointer of the function.
 struct Binding{
 zodiac_generic_fn fn;
 void* user_data;
 const Host* host;
-bool owns=false;             // the thunk has more to do than to call fn: one of the next three
+bool owns=false;             // the thunk has more to do than to call fn: one of the next two
 bool string_result=false;    // returns string by value: the thunk constructs it before the call so ret_string only assigns
-bool handle_result=false;    // returns "T@"
 bool releases_handles=false; // one of params is released
+bool handle_result=false;    // returns "T@"
+bool unreturnable_result=false; // returns what no entry of the table can give, so it is refused
 bool adds_reference=false;   // the function gives ret_object no reference with the object, so the host adds the result's
 bool variadic=false;         // the last of params stands for any number of arguments
 Value result{};
@@ -90,6 +91,7 @@ int register_ref_type(const char* name,void (*add_ref)(void*),void (*release)(vo
 // What stands behind a "T@" of a declaration that the engine alone would not get right, found with the engine's own tokenizer.
 struct HandleMarks{
 std::size_t auto_result=std::string_view::npos; // where the "+" of a "T@+" result is
+std::string_view auto_result_type;              // the last token of its "T", which is the name of a type that is no template
 bool auto_variadic=false;                       // a "T@+ ..."
 bool written_reference=false;                   // a parameter "T@ &out", "T@ &inout" or "T@ &"
 };

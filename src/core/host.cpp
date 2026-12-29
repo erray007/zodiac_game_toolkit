@@ -392,15 +392,20 @@ bound.fn(reinterpret_cast<zodiac_call*>(gen));
 }
 catch(...){
 // A plugin must not let one out, but the engine makes a script exception of it, only once this has returned.
-drop_result(gen,bound);
 release_arguments(gen,bound);
+if(bound.string_result)*static_cast<String*>(gen->GetAddressOfReturnLocation())=String();
 throw;
 }
-if(holds_result(gen,bound)&&is_raised())drop_result(gen,bound);
 release_arguments(gen,bound);
+// The engine forgets the string of a function that raised, which releasing an argument may do too. An empty one needs no destructor, and neither
+// does any other without a heap block. A handle the engine releases itself (cmake/patches/angelscript-null-object.patch).
+if(bound.string_result){
+String& result=*static_cast<String*>(gen->GetAddressOfReturnLocation());
+if(!result.is_inline()&&is_raised())result=String();
 }
-// A function gets a reference of its own with each handle ("T@") and is to release it, which a plugin cannot do for the kit's types. Taken out of
-// its slot, a handle is released only once: for a "T@+" the engine then finds none.
+}
+// A function gets a reference of its own with each handle ("T@", or a "T" that is one) and is to release it, which a plugin cannot do for the
+// kit's types. Taken out of its slot, a handle is released only once: for a "T@+" the engine then finds none.
 static void release_arguments(asIScriptGeneric* gen,const Binding& bound) noexcept
 {
 if(!bound.releases_handles)return;
@@ -410,8 +415,10 @@ for(std::size_t index=0;index<count;++index){
 const Value& value=bound.params[std::min(index,bound.params.size()-1)];
 if(!value.released)continue;
 const asITypeInfo* type=value.type;
-if(value.template_type){
-type=gen->GetEngine()->GetTypeInfoById(gen->GetArgTypeId(static_cast<asUINT>(index)));
+if(value.template_type)[[unlikely]]{
+const int type_id=gen->GetArgTypeId(static_cast<asUINT>(index));
+if(!(type_id&asTYPEID_OBJHANDLE))continue;
+type=gen->GetEngine()->GetTypeInfoById(type_id);
 if(!bound.host->is_kit_type(type))continue;
 }
 void** const slot=static_cast<void**>(gen->GetAddressOfArg(static_cast<asUINT>(index)));
@@ -422,30 +429,10 @@ if(value.kind==Kind::array)static_cast<const ScriptArray*>(object)->release();
 else gen->GetEngine()->ReleaseScriptObject(object,type);
 }
 }
-static const asITypeInfo* result_type(asIScriptGeneric* gen,const Binding& bound) noexcept
-{
-return bound.result.template_type?gen->GetEngine()->GetTypeInfoById(gen->GetFunction()->GetReturnTypeId()):bound.result.type;
-}
-// Whether the call has set a result that somebody must free: a string without a heap block needs nobody.
-static bool holds_result(asIScriptGeneric* gen,const Binding& bound) noexcept
-{
-if(bound.handle_result)return *static_cast<void**>(gen->GetAddressOfReturnLocation())!=nullptr;
-return bound.string_result&&!static_cast<const String*>(gen->GetAddressOfReturnLocation())->is_inline();
-}
 static bool is_raised() noexcept
 {
 const asIScriptContext* const context=asGetActiveContext();
 return context&&context->GetState()==asEXECUTION_EXCEPTION;
-}
-// The engine forgets the result of a generic function that raised as soon as a script catches the exception, and releases a handle only when none
-// does. What this leaves is right for both: no handle, or an empty string, which needs no destructor.
-static void drop_result(asIScriptGeneric* gen,const Binding& bound) noexcept
-{
-void* const location=gen->GetAddressOfReturnLocation();
-if(bound.handle_result){
-if(void* const object=std::exchange(*static_cast<void**>(location),nullptr))gen->GetEngine()->ReleaseScriptObject(object,result_type(gen,bound));
-}
-else if(bound.string_result)*static_cast<String*>(location)=String();
 }
 // Raises a script exception for an allocation failure inside a call-time accessor; never throws itself.
 static void out_of_memory() noexcept
@@ -480,8 +467,7 @@ return self->fail(ZODIAC_E_INVALID_ARGUMENT,declaration?declaration:"","out of m
 }
 template<class T> static T read_number(zodiac_call* call,uint32_t index) noexcept
 {
-asIScriptGeneric* gen=generic(call);
-const Value* const value=param(gen,index);
+return with_param(generic(call),index,[=](asIScriptGeneric* gen,const Value* value)noexcept->T{
 if(!value)return T();
 const void* address=gen->GetAddressOfArg(index);
 if(value->by_reference)address=*static_cast<void* const*>(address);
@@ -499,6 +485,7 @@ case Kind::float32:return static_cast<T>(load<float>(address));
 case Kind::float64:return static_cast<T>(load<double>(address));
 default:return T();
 }
+});
 }
 template<class T> static void write_number(zodiac_call* call,T value,std::string_view accessor) noexcept
 {
@@ -526,6 +513,24 @@ static const Value* param(asIScriptGeneric* gen,uint32_t index) noexcept
 const Binding& bound=binding(gen);
 if(bound.variadic)return index<static_cast<uint32_t>(gen->GetArgCount())?&bound.params[std::min<std::size_t>(index,bound.params.size()-1)]:nullptr;
 return index<bound.params.size()?&bound.params[index]:nullptr;
+}
+// What read gives for what argument index is, which is null when there is none. The "T" of a template function is what the call says it is; that
+// is worked out in a function of its own, so that every other call does not even make room for it.
+template<class Read> static auto with_param(asIScriptGeneric* gen,uint32_t index,Read read) noexcept
+{
+const Value* const value=param(gen,index);
+if(value&&value->template_type)[[unlikely]]return with_called_param(gen,index,value->by_reference,read);
+return read(gen,value);
+}
+template<class Read> [[gnu::noinline]] static auto with_called_param(asIScriptGeneric* gen,uint32_t index,bool by_reference,Read read) noexcept
+{
+const Value called=binding(gen).host->classify(gen->GetArgTypeId(index),by_reference);
+return read(gen,&called);
+}
+// What the result is, a "T" again as the call says.
+static Value result(asIScriptGeneric* gen,const Binding& bound) noexcept
+{
+return bound.result.template_type?bound.host->classify(gen->GetFunction()->GetReturnTypeId(),bound.result.by_reference):bound.result;
 }
 // The object behind an argument. For a handle by reference the argument is the address of a handle.
 static void* object_of(asIScriptGeneric* gen,const Value& value,uint32_t index) noexcept
@@ -595,23 +600,23 @@ return read_number<bool>(call,index)?1:0;
 }
 static const char* arg_string(zodiac_call* call,uint32_t index,size_t* length) noexcept
 {
-asIScriptGeneric* gen=generic(call);
-const Value* value=param(gen,index);
+return with_param(generic(call),index,[=](asIScriptGeneric* gen,const Value* value)noexcept->const char*{
 const String* text=value&&value->kind==Kind::string?static_cast<const String*>(gen->GetArgObject(index)):nullptr;
 if(length)*length=text?static_cast<size_t>(text->byte_length()):0;
 return text?text->data():nullptr;
+});
 }
 static void* arg_object(zodiac_call* call,uint32_t index) noexcept
 {
-asIScriptGeneric* gen=generic(call);
-const Value* value=param(gen,index);
+return with_param(generic(call),index,[=](asIScriptGeneric* gen,const Value* value)noexcept->void*{
 return value&&(value->kind==Kind::object||value->kind==Kind::array)?object_of(gen,*value,index):nullptr;
+});
 }
 static zodiac_array* arg_array(zodiac_call* call,uint32_t index) noexcept
 {
-asIScriptGeneric* gen=generic(call);
-const Value* value=param(gen,index);
+return with_param(generic(call),index,[=](asIScriptGeneric* gen,const Value* value)noexcept->zodiac_array*{
 return value&&value->kind==Kind::array?static_cast<zodiac_array*>(object_of(gen,*value,index)):nullptr;
+});
 }
 static void ret_int32(zodiac_call* call,int32_t value) noexcept
 {
@@ -654,17 +659,17 @@ static void ret_object(zodiac_call* call,void* object) noexcept
 {
 asIScriptGeneric* gen=generic(call);
 const Binding& bound=binding(gen);
+const Value given=result(gen,bound);
 if(!bound.handle_result){
 misuse(gen,bound,"ret_object");
 // The reference that came with it, if one did.
-if(object&&!bound.adds_reference&&bound.result.type&&!(bound.result.type->GetFlags()&asOBJ_VALUE))gen->GetEngine()->ReleaseScriptObject(object,bound.result.type);
+if(object&&given.type&&!bound.host->is_kit_type(given.type))gen->GetEngine()->ReleaseScriptObject(object,given.type);
 return;
 }
 // The reference first, before the old result goes: both may be the same object.
-const asITypeInfo* const type=result_type(gen,bound);
-if(object&&bound.result.kind==Kind::array)static_cast<const ScriptArray*>(object)->add_ref();
-else if(object&&(bound.adds_reference||(bound.result.template_type&&bound.host->is_kit_type(type))))gen->GetEngine()->AddRefScriptObject(object,type);
-return_handle(gen,type,object);
+if(object&&given.kind==Kind::array)static_cast<const ScriptArray*>(object)->add_ref();
+else if(object&&(bound.adds_reference||(bound.result.template_type&&bound.host->is_kit_type(given.type))))gen->GetEngine()->AddRefScriptObject(object,given.type);
+return_handle(gen,given.type,object);
 }
 static zodiac_array* ret_array(zodiac_call* call,const char* element_type,uint32_t reserve) noexcept
 {
@@ -682,16 +687,16 @@ catch(...){
 }
 return nullptr;
 }
-const Value& result=bound.result;
-if(result.kind!=Kind::array||!bound.handle_result||result.element!=kind){
+const Value given=result(gen,bound);
+if(given.kind!=Kind::array||!bound.handle_result||given.element!=kind){
 misuse(gen,bound,"ret_array");
 return nullptr;
 }
-ScriptArray* array=ScriptArray::create(result.type);
+ScriptArray* array=ScriptArray::create(given.type);
 if(!array)return nullptr;
 // The hint is only a capacity: when it cannot be had it is ignored, and pushes grow geometrically as needed.
 if(reserve)static_cast<void>(array->try_reserve(static_cast<int>(std::min<uint32_t>(reserve,static_cast<uint32_t>(std::numeric_limits<int>::max())))));
-return_handle(gen,result.type,array);
+return_handle(gen,given.type,array);
 return reinterpret_cast<zodiac_array*>(array);
 }
 static uint32_t array_length(zodiac_array* array) noexcept
@@ -980,7 +985,11 @@ return value;
 }
 asITypeInfo* type=engine_->GetTypeInfoById(type_id);
 value.type=type;
-if(!type||(type->GetFlags()&asOBJ_FUNCDEF))return value;
+if(!type)return value;
+if(type->GetFlags()&asOBJ_FUNCDEF){
+if(value.handle)value.kind=Kind::object;
+return value;
+}
 value.template_type=(type->GetFlags()&asOBJ_TEMPLATE_SUBTYPE)!=0;
 if(is_script_string(type)){
 if(!value.handle)value.kind=Kind::string;
@@ -992,6 +1001,7 @@ const int element_id=type->GetSubTypeId(0);
 if(element_id==asTYPEID_INT32)value.element=Kind::int32;
 else if(element_id==asTYPEID_DOUBLE)value.element=Kind::float64;
 else if(is_script_string(type->GetSubType(0)))value.element=Kind::string;
+else value.template_type=classify(element_id,false).template_type;
 return value;
 }
 value.kind=Kind::object;
@@ -1005,6 +1015,7 @@ const int return_id=function->GetReturnTypeId(&flags);
 binding.result=classify(return_id,(flags&asTM_INOUTREF)!=0);
 binding.string_result=binding.result.kind==Kind::string&&!binding.result.by_reference;
 binding.handle_result=binding.result.handle&&!binding.result.by_reference;
+binding.unreturnable_result=binding.result.type&&(binding.result.by_reference?binding.result.handle:!binding.result.handle&&!binding.string_result);
 binding.adds_reference|=is_kit_type(binding.result.type);
 binding.variadic=function->IsVariadic();
 const asUINT count=function->GetParamCount();
@@ -1014,10 +1025,10 @@ int type_id=0;
 flags=0;
 function->GetParam(index,&type_id,&flags);
 Value& param=binding.params.emplace_back(classify(type_id,(flags&asTM_INOUTREF)!=0));
-param.released=param.handle&&!param.by_reference&&(param.template_type||is_kit_type(param.type));
+param.released=!param.by_reference&&(param.template_type||(param.handle&&is_kit_type(param.type)));
 binding.releases_handles|=param.released;
 }
-binding.owns=binding.string_result||binding.handle_result||binding.releases_handles;
+binding.owns=binding.string_result||binding.releases_handles;
 }
 
 bool Host::is_kit_type(const asITypeInfo* type) const noexcept
@@ -1047,6 +1058,7 @@ text=declaration.substr(text_at,length);
 const bool behind_handle=before_last=="@"||(before_last=="const"&&before=="@");
 // "T@+ name" or "T@ const+ name". Everything else with a "+" there is wrong, which the engine is to say.
 if(in_result&&behind_handle&&last=="+"&&token==asTC_IDENTIFIER)found.auto_result=last_at;
+if(in_result&&text=="@")found.auto_result_type=last;
 if(!in_result&&behind_handle&&last=="&"&&text!="in")found.written_reference=true;
 if(last=="+"&&text=="...")found.auto_variadic=true;
 if(text=="(")in_result=false;
@@ -1070,8 +1082,13 @@ if(existing)return fail(ZODIAC_E_ALREADY_REGISTERED,shown,reason_already_registe
 const HandleMarks marks=find_handle_marks(shown);
 // The table has no entry with which a function could set the script's handle.
 if(marks.written_reference)return fail(ZODIAC_E_DECLARATION,shown,"a handle can be passed as \"@\", \"@+\" or \"@ &in\" only");
-// After the call the engine releases the first argument of a "T@+ ..." and no other, also when there is none and something else is in its place.
+// The unpatched engine releases one argument of a "T@+ ...", however many there are (cmake/patches/angelscript-null-object.patch), and "T@ ..." says
+// all that is needed for the kit's types.
 if(marks.auto_variadic)return fail(ZODIAC_E_DECLARATION,shown,"\"@+\" cannot be used with \"...\"; write \"@\"");
+if(marks.auto_result!=std::string_view::npos){
+const asITypeInfo* const result=engine_->GetTypeInfoByName(std::string(marks.auto_result_type).c_str());
+if(result&&(result->GetFlags()&asOBJ_NOCOUNT))return fail(ZODIAC_E_DECLARATION,shown,"\"@+\" cannot be used for a type without reference counting");
+}
 Binding& binding=bindings_.emplace_back(Binding{.fn=fn,.user_data=user_data,.host=this});
 const auto attempt=[&](const char* text){
 if(target==Target::function)return engine_->RegisterGlobalFunction(text,asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
@@ -1101,7 +1118,9 @@ bindings_.pop_back();
 return fail_engine(result<0?result:asERROR,shown);
 }
 describe(binding,function);
-if(marks.auto_result!=std::string_view::npos&&(binding.result.type->GetFlags()&asOBJ_NOCOUNT))return fail(ZODIAC_E_DECLARATION,shown,"\"@+\" cannot be used for a type without reference counting");
+// The table has no entry that could give such a result, and the script would go on with what was in its place. The engine keeps the function, but a
+// module with a refused registration does not start.
+if(binding.unreturnable_result)return fail(ZODIAC_E_DECLARATION,shown,binding.result.by_reference?"a handle can be returned as \"@\" or \"@+\" only":"a function can return a number, a bool, an enum, a \"string\" or a handle (\"@\") only");
 return ZODIAC_OK;
 }
 

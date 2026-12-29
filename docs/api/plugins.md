@@ -197,7 +197,7 @@ Write it once, after the module info, at file scope and without a semicolon.
 Every registration and VFS entry returns `ZODIAC_OK` (0) or a negative code:
 
 - `ZODIAC_E_INVALID_ARGUMENT` (-1): a NULL pointer where one is needed, a bad seek, or a handle that is not open.
-- `ZODIAC_E_DECLARATION` (-2): the script declaration does not parse.
+- `ZODIAC_E_DECLARATION` (-2): the script declaration does not parse, or it passes or returns something in a way a plugin cannot.
 - `ZODIAC_E_NOT_PRIMITIVE` (-3): `register_native_function` was given a type that is not a primitive.
 - `ZODIAC_E_ALREADY_REGISTERED` (-4): the name or type exists already.
 - `ZODIAC_E_UNKNOWN_TYPE` (-5): the declaration names a type nobody registered.
@@ -248,7 +248,7 @@ void* (*arg_object)(zodiac_call*,uint32_t index);
 zodiac_array* (*arg_array)(zodiac_call*,uint32_t index);
 ```
 
-Each reads argument `index` (from 0) of a generic call. `arg_string` gives UTF-8 bytes and their length, valid until the call returns. `arg_array` and `arg_object` give `NULL` for a null handle. A declaration that ends with `...` takes any number of arguments of its last type; behind the last one given, each of these gives 0 or `NULL`.
+Each reads argument `index` (from 0) of a generic call. `arg_string` gives UTF-8 bytes and their length, valid until the call returns. `arg_array` and `arg_object` give `NULL` for a null handle. For a function handle (`callback@`) `arg_object` gives a pointer that can only be handed on with `ret_object`. A declaration that ends with `...` takes any number of arguments of its last type; behind the last one given, each of these gives 0 or `NULL`.
 
 [Back to contents](#contents)
 
@@ -256,10 +256,12 @@ Each reads argument `index` (from 0) of a generic call. `arg_string` gives UTF-8
 
 - An array, declared `array<string>@`, `const array<string> &in` or `array<string>@ ...`: the host. The function has nothing to release, also when it raises an exception.
 - Any other object of the kit, such as a `dictionary@`: the host, just as for an array.
-- An object of a type from `register_ref_type`, passed by handle: this depends on the declaration. Written `thing@+`, the host releases the handle after the call, and a function that keeps the object calls its own `add_ref` first. Written `thing@`, the function gets a reference of its own and must release it with the type's `release`, or the object is never freed. `thing@+` is the simpler choice, as in `"void play(thing@+)"`. A function that takes a type of another plugin must use it, because it has no `release` for that type.
+- An object of a type from `register_ref_type`, passed by handle: this depends on the declaration. Written `thing@+`, the host releases the handle after the call, and a function that keeps the object calls its own `add_ref` first. Written `thing@`, the function gets a reference of its own and must release it with the type's `release`, or the object is never freed. `thing@+` is the simpler choice, as in `"void play(thing@+)"`.
 - An object passed as `const thing &in` or `thing@ &in`: the function gets no reference and has nothing to release.
+- An object of a type of another plugin: declare it `thing@+`, `const thing &in` or `thing@ &in`. A function that takes it as `thing@` would have to release it, and has no `release` for that type.
+- An object of a type registered without `add_ref` and `release`: declare it `thing@`. Nothing is counted, so there is nothing to release, and `thing@+` is refused.
 
-Keeping the pointer to an array or another object of the kit after the function has returned is not allowed, whether it came from `arg_array`, `arg_object` or `call_object`: the object may be gone. Copy the elements you need.
+Keeping the pointer to an array or another object of the kit after the function has returned is not allowed, whether it came from `arg_array`, `arg_object`, `call_object` or `ret_array`: the object may be gone. Copy the elements you need.
 
 To return an object the function was given, pass it to `ret_object`:
 
@@ -284,6 +286,8 @@ zodiac_array* (*ret_array)(zodiac_call*,const char* element_type,uint32_t reserv
 ```
 
 Each sets the result of a generic call. `ret_string` copies the bytes. `ret_object` takes over one reference of an object of your own type; see [Who releases an argument](#who-releases-an-argument) for objects the function was given. `ret_array` makes the result array, of element type `"string"`, `"int"` or `"double"`, with room for `reserve` elements, and returns it for the `array_push_*` functions.
+
+A function can return numbers, `bool`, enums, `string` and handles (`@` or `@+`), or nothing (`void`). Any other value, such as a `date_time`, and a reference to a handle (`@ &`) are refused with `ZODIAC_E_DECLARATION`.
 
 [Back to contents](#contents)
 

@@ -30,8 +30,11 @@ Ownership rules (functions, methods and factories; "kit objects" are arrays, dic
 - ret_object with a kit object adds the reference the result needs, so a function may return any kit object it was given, and has nothing to do for it.
 - "thing@": the function gets a reference of its own and must release it with the type's release, or hand it on with ret_object. "thing@+" is the simple way: the host releases the reference after the call. "const thing &in" and "thing@ &in" give no reference.
 - ret_object with a thing takes over one reference: a new object's first one, or that of a "thing@" argument. To return a thing the function has no reference of its own to ("thing@+", "&in", call_object), call its add_ref first. When the result is declared "thing@+", ret_object takes no reference and the host adds one.
-- A function that takes another plugin's type cannot release it, so it must declare the parameter "thing@+", never "thing@".
+- A function that takes a counted type of another plugin cannot release it, so it must declare the parameter "thing@+", "const thing &in" or "thing@ &in", never "thing@".
+- A type registered without add_ref and release is not counted: nothing is added or released for it. Its handles are declared "thing@", as a parameter and as a result; "thing@+" is refused (ZODIAC_E_DECLARATION).
+- A function handle ("callback@" of a funcdef) is a kit object too. arg_object gives a pointer that can only be handed on with ret_object.
 - After set_exception the script gets no result; the host releases what ret_object, ret_array or ret_string had set.
+- A function can return void, numbers, bool, enums, "string" and handles ("@" or "@+"). Other values, such as "date_time", and references to handles ("@ &") are refused (ZODIAC_E_DECLARATION), as is the plain "T" of a template function ("T@" and "array<T>@" are not).
 - Handles are passed as "@", "@+" or "@ &in". "@ &out" and "@ &inout" are refused (ZODIAC_E_DECLARATION), as is "@+" before "...". The accessors reach every argument given for a "..."; behind the last one they give 0 or NULL.
 
 Build rules (ZODIAC_DEFINE_MODULE):
