@@ -531,7 +531,9 @@ First review of 25740e9..cd3d4f1: **not ready**. The signal code of faaba03 is r
 
 Decided: the host no longer rewrites the parameters. It releases the arguments itself after the plugin's function returns and empties their slots, which the reviewer built as a trial. The two faults listed below as found and not fixed are done in the same round.
 
-All of it is done in 5a61755 and eaec80a, not reviewed yet; CI run 52416468846. The host releases the arguments itself, `ret_object` adds a reference for every object of the kit, and a result set before an exception is released. Only the `+` of a `T@+` result is still kept from the engine, found with the engine's tokenizer. Reported: linux-debug 48 of 48, AddressSanitizer clean for the four affected tests, 36 planted faults caught. In a release build a call without objects costs the same (two ints 49 to 50 ns); `array<int>@` 54 ns (51 with the first fix, 46 while it leaked); a function that returns an array 69 ns, 11 more than before, mostly for the check for an exception.
+All of it is done in 5a61755 and eaec80a; CI run 52416468846. The host releases the arguments itself, `ret_object` adds a reference for every object of the kit, and a result set before an exception is released. Only the `+` of a `T@+` result is still kept from the engine, found with the engine's tokenizer. Reported: linux-debug 48 of 48, AddressSanitizer clean for the four affected tests, 36 planted faults caught. In a release build a call without objects costs the same (two ints 49 to 50 ns); `array<int>@` 54 ns (51 with the first fix, 46 while it leaked); a function that returns an array 69 ns, 11 more than before, mostly for the check for an exception.
+
+CI 52416468846 on eaec80a is green on every job: 48 tests on Linux, 56 and 57 on Windows, geometric mean 0.9984 against main, hello 4 660 224 bytes. The second review, of cd3d4f1..eaec80a, by a new reviewer, has started.
 
 Two declarations that registered before are refused now, for the owner to know: `T@ &out`, which no function could set properly, and `T@+ ...`, which crashed when called without arguments.
 
