@@ -418,14 +418,16 @@ project.toml(
 "[files]\nhost_paths = false\n"
 "[pack]\nenabled = true\nexternal = true\nwritable = false\nexclude = [\"a.txt\"]\n"
 "[release]\nrun_as_admin = true\n"
+"[runtime]\nwatchdog_ms = 400\n"
 "[workers]\nscripts = [\"worker.zs\"]\n");
 const auto result=zodiac::load_project(project.dir());
 INFO(result.error_or(""));
 REQUIRE(result.has_value());
 CHECK(result->warnings.empty());
 // The file above sets every listed key: one more key in the list, or one less, fails here.
-CHECK(std::size(zodiac::project_file_keys)==19);
+CHECK(std::size(zodiac::project_file_keys)==20);
 CHECK(result->release.run_as_admin);
+CHECK(result->watchdog_ms==400);
 CHECK_FALSE(result->files.host_paths);
 CHECK(result->data_folder=="Studio/g");
 CHECK(result->build.strip_debug_info);
@@ -472,6 +474,31 @@ CHECK(error_of(project)=="zodiac.toml: error: [pack] exclude \""+shown+"\" must 
 }
 project.toml("pack = 1\n[game]\nmain = \"main.zs\"\n");
 CHECK(error_of(project)=="zodiac.toml: error: [pack] must be a table");
+}
+
+TEST_CASE("runtime section reads watchdog_ms")
+{
+TempProject project;
+project.main_script();
+project.toml(minimal);
+const auto defaults=zodiac::load_project(project.dir());
+REQUIRE(defaults.has_value());
+CHECK(defaults->watchdog_ms==250);
+for(const auto& [text,value]:{std::pair{"0",0},{"1",1},{"1000",1000},{"2147483647",2147483647}}){
+CAPTURE(text);
+project.toml(std::string("[game]\nmain = \"main.zs\"\n[runtime]\nwatchdog_ms = ")+text+"\n");
+const auto result=zodiac::load_project(project.dir());
+REQUIRE(result.has_value());
+CHECK(result->warnings.empty());
+CHECK(result->watchdog_ms==value);
+}
+for(const char* text:{"-1","-9223372036854775808","2147483648","9223372036854775807","250.0","\"250\"","true","[250]"}){
+CAPTURE(text);
+project.toml(std::string("[game]\nmain = \"main.zs\"\n[runtime]\nwatchdog_ms = ")+text+"\n");
+CHECK(error_of(project)=="zodiac.toml: error: [runtime] watchdog_ms must be a whole number from 0 to 2147483647");
+}
+project.toml("runtime = 250\n[game]\nmain = \"main.zs\"\n");
+CHECK(error_of(project)=="zodiac.toml: error: [runtime] must be a table");
 }
 
 TEST_CASE("release section reads run_as_admin")

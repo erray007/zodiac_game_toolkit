@@ -1,4 +1,4 @@
-// zodiac::load_project reads and validates <dir>/zodiac.toml (load_project_file any project file): the game name and main script, the modules a game uses, core parts to exclude, diagnostics output, build settings (assets, debug info, signing), file access ([files] host_paths), the release pack ([pack] enabled, external, writable, exclude), the executable's settings ([release] run_as_admin) and worker scripts.
+// zodiac::load_project reads and validates <dir>/zodiac.toml (load_project_file any project file): the game name and main script, the modules a game uses, core parts to exclude, diagnostics output, build settings (assets, debug info, signing), file access ([files] host_paths), the release pack ([pack] enabled, external, writable, exclude), the executable's settings ([release] run_as_admin), the limit of zodiac run's watchdog ([runtime] watchdog_ms) and worker scripts.
 // toml++ is only included by project_file.cpp, so it never leaks into other translation units. Every error is one plain-text line; the ones about a project file's content start with that file's name ("zodiac.toml").
 // A key or section the kit does not know (project_file_keys) does nothing, but is reported in Project::warnings, so a misspelt
 // [pack] writeable, which leaves writable false, is seen: `zodiac.toml: warning: unknown key "[pack] writeable"`, `zodiac.toml: warning:
@@ -42,6 +42,7 @@ inline constexpr ProjectKey project_file_keys[]={
 {"pack","writable"},
 {"pack","exclude"},
 {"release","run_as_admin"},
+{"runtime","watchdog_ms"},
 {"workers","scripts"},
 };
 enum class OutputMode{automatic,always,never};
@@ -107,6 +108,9 @@ BuildConfig build;
 FilesConfig files;
 PackConfig pack;
 ReleaseConfig release;
+// [runtime] watchdog_ms: zodiac run warns where a script works for longer than this many milliseconds without waiting (core/loop/watchdog.hpp).
+// 0 is off. Releases have no watchdog.
+int watchdog_ms=250;
 // [workers] scripts: absolute, normalized, inside root, existing .zs regular files, without duplicates, in file order.
 std::vector<std::filesystem::path> workers;
 // The unknown-key and unknown-section warnings (see the top of this file), sorted by section, then key; the caller reports them.

@@ -126,6 +126,19 @@ class CliTest(unittest.TestCase):
         code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
         self.assertEqual((code, out, err.splitlines()), (0, "", ['zodiac.toml: warning: unknown key "[pack] writeable"']))
 
+    def test_run_watchdog_can_be_turned_off_and_its_limit_is_checked(self):
+        # test_stop.py has the warning itself.
+        project = self.root / "slow"
+        self.make_project(project, [], "void main()\n{\nconst int64 start = ticks();\nwhile (ticks() - start < 600)\n{\n}\n}\n")
+        toml = project / "zodiac.toml"
+        text = toml.read_text(encoding="utf-8")
+        write(toml, text + "\n[runtime]\nwatchdog_ms = 0\n")
+        self.assertEqual(zodiac("run", str(project), "--module-dir", MODULE_DIR), (0, "", ""))
+        write(toml, text + "\n[runtime]\nwatchdog_ms = -1\n")
+        code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual((code, out.splitlines()), (2, ["Run failed: 1 error"]))
+        self.assertEqual(err.splitlines(), ["zodiac.toml: error: [runtime] watchdog_ms must be a whole number from 0 to 2147483647"])
+
     def test_run_defaults_to_current_directory(self):
         project = self.root / "game"
         self.make_project(project, ["example"], 'void main()\n{\nexample_print("here");\n}\n')

@@ -169,6 +169,15 @@ In `zodiac run` only: when a coroutine runs longer than 250 ms without waiting, 
 - It must never change what the script does. AngelScript's `Suspend` request is one way to find the line, but a request that lands inside a function called by native code would make `ScriptCalls` (`src/core/types/script_calls.hpp`) fail that call. The builder must avoid this.
 - Releases contain none of it.
 
+Decided while building it (the contract is in `src/core/loop/watchdog.hpp`):
+
+- Finding the line: not `Suspend`, but the interrupt that a stop from outside uses (`asInterruptScripts`, `cmake/patches/angelscript-interrupt.patch`). It calls back at the script's next statement, also in a nested call, and the script goes on as if nothing had happened. The stop and the watchdog share one callback, which looks at what both want, and the stop comes first.
+- Measuring: a thread of its own looks at the script eight times within the limit, at least every 100 ms. The game's thread only counts when scripts begin and end, so a script that is never slow pays next to nothing. The report comes between one time and about one and a quarter times the limit.
+- What counts: each turn of `main()` and of a coroutine, and each round of the garbage collection between turns. Not the global initializers, `on_exit` and the clean-up at the end, which cannot wait. Time in which the whole process stood still, in a debugger or while the computer slept, does not count.
+- The same place: from the second look on, each one notes the call stack. The place is the innermost function that was on it every time, with the lines seen there, so a slow loop is one place whichever of its lines it is met at. A place that overlaps a reported one, or lies within or around it, is not reported again in this run.
+- A long native call is reported when it is done, with the line of the next statement. Naming the line of the call itself would need a change in AngelScript's interpreter loop, which releases would pay for too.
+- Only `zodiac run` turns it on (`ScriptRuntime::set_watchdog`), so tests and other tools get no lines that depend on the machine's speed.
+
 ## 10. Known limits, to be documented
 
 - While the player holds the title bar with the mouse, Windows keeps the game's thread and the loop pauses. This is accepted: it needs a mouse on the title bar.

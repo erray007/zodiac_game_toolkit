@@ -256,6 +256,7 @@ info.create=create_project_action(project->root,project->name,project->main_scri
 }
 return code;
 }
+runtime.set_watchdog(project->watchdog_ms);
 const int result=runtime.run(&stops);
 if(runtime.stopped())info.stopped=stops.received();
 return exit_code_of(result,diagnostics);

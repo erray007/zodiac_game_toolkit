@@ -7,11 +7,12 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
-from stopping import FIRST_STOP, HOLD, ON_EXIT, STOPS, WINDOWS, Game, script
+from stopping import FIRST_STOP, HOLD, ON_EXIT, PATIENCE, STOPS, WINDOWS, Game, script
 
 EXE = os.environ["ZODIAC_EXE"]
 STUB_GAME = os.environ.get("ZODIAC_STUB_GAME", "")
@@ -30,23 +31,27 @@ class StopTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.env = dict(os.environ, ZODIAC_FORCE_NO_DESKTOP="1", APPDATA=temp.name, XDG_DATA_HOME=temp.name)
 
-    def project(self, name, text):
+    def project(self, name, text, watchdog=0):
+        """The watchdog is off unless a test asks for it: how fast the machine is would decide whether these games get a warning. None leaves the
+        project file without the key."""
         folder = self.root / name
         folder.mkdir()
         modules = ""
         if "write_" in text:
             shutil.copy(WRITER, folder)
             modules = '[modules]\ndynamic = ["writer"]\n'
+        if watchdog is not None:
+            modules += "[runtime]\nwatchdog_ms = %d\n" % watchdog
         (folder / "zodiac.toml").write_text('[game]\nname = "%s"\nmain = "main.zs"\n%s' % (name, modules), encoding="utf-8")
         (folder / "main.zs").write_text(text, encoding="utf-8")
         return folder
 
-    def run_game(self, name, text, **options):
-        folder = self.project(name, text)
+    def run_game(self, name, text, watchdog=0, **options):
+        folder = self.project(name, text, watchdog)
         return Game(self, [EXE, "run", folder, "--module-dir", folder], folder, self.env, **options)
 
-    def built_game(self, name, text, **options):
-        folder = self.project(name, text)
+    def built_game(self, name, text, watchdog=0, **options):
+        folder = self.project(name, text, watchdog)
         subprocess.run([STUB_GAME, "make", str(folder), str(folder / "game")], check=True, env=self.env, timeout=60)
         return Game(self, [STUB_GAME, "run", folder / "game"], folder, self.env, **options)
 
@@ -67,6 +72,30 @@ class StopTest(unittest.TestCase):
                             game.stop(number)
                             self.assertEqual(game.end(), (code, "", ""))
                             self.assertEqual(game.log(), ["ready", "~local"] + last + ["~global"])
+
+    def test_a_loop_that_never_ends_is_reported_while_it_runs_and_can_still_be_stopped(self):
+        for limit, shown in ((None, 250), (20, 20)):
+            for number, code in STOPS.items():
+                with self.subTest(limit=limit, signal=number):
+                    text = script("while (true)\n{\n}")
+                    game = self.run_game("endless_%d_%d" % (shown, number), text, watchdog=limit)
+                    # Only a failing test waits so long.
+                    timer = threading.Timer(PATIENCE, game.process.kill)
+                    timer.start()
+                    self.addCleanup(timer.cancel)
+                    line = game.process.stderr.readline().decode("utf-8").rstrip("\r\n")
+                    # Any line of the loop.
+                    first = text.split("\n").index("while (true)") + 1
+                    self.assertIn(line, ["main.zs:%d: warning: the script ran for more than %d ms without wait()" % (first + more, shown) for more in range(3)])
+                    self.assertIsNone(game.process.poll())
+                    game.stop(number)
+                    self.assertEqual(game.end(), (code, "", ""))
+                    self.assertEqual(game.log(), ["ready", "~local", "on_exit", "~global"])
+
+    @unittest.skipUnless(STUB_GAME, "no releases here")
+    def test_a_release_has_no_watchdog(self):
+        game = self.built_game("silent", script("const int64 start = ticks();\nwhile (ticks() - start < 300)\n{\n}"), watchdog=1)
+        self.assertEqual(game.end(), (5, "", ""))
 
     def test_a_second_stop_ends_a_game_that_hangs_in_on_exit(self):
         game = self.run_game("hangs", script("wait(100000000);", 'void on_exit()\n{\nsay("saving");\nwhile (true)\n{\n}\n}\n'))
@@ -166,13 +195,14 @@ class StopTest(unittest.TestCase):
     @unittest.skipIf(WINDOWS, "signals")
     def test_a_reader_that_goes_with_the_stop_changes_nothing(self):
         # Ctrl+C in "zodiac run game 2>&1 | tee log" reaches the game and its reader alike, here while the game writes without a pause. The
-        # error at the end of on_exit and the summary behind it have no reader either.
+        # error at the end of on_exit and the summary behind it have no reader either. With the watchdog, whose thread must not take the signal
+        # while the game's thread deals with the lost reader.
         on_exit = WRITING_ON_EXIT.replace('say("saved");', 'say("saved");\nthrow("broken");')
         for kind, start in self.starts():
             for turn in range(5):
                 with self.subTest(game=kind, turn=turn):
                     source, sink = os.pipe()
-                    game = start("pipeline_%s_%d" % (kind, turn), script('while (true)\n{\nwrite_out("line");\nflush_out();\n}', on_exit), output=sink, own_group=True)
+                    game = start("pipeline_%s_%d" % (kind, turn), script('while (true)\n{\nwrite_out("line");\nflush_out();\n}', on_exit), watchdog=1, output=sink, own_group=True)
                     os.close(sink)
 
                     def join():

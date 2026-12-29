@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <system_error>
@@ -321,6 +322,14 @@ if(auto result=pattern_array(*pack,"pack","exclude",project.pack.exclude);!resul
 const auto release=section(root,"release");
 if(!release)return fail(std::move(release.error()));
 if(auto result=boolean(*release,"release","run_as_admin",project.release.run_as_admin);!result)return fail(std::move(result.error()));
+const auto runtime=section(root,"runtime");
+if(!runtime)return fail(std::move(runtime.error()));
+if(const toml::node* watchdog_node=*runtime?(*runtime)->get("watchdog_ms"):nullptr)
+{
+const toml::value<std::int64_t>* watchdog_value=watchdog_node->as_integer();
+if(!watchdog_value||watchdog_value->get()<0||watchdog_value->get()>std::numeric_limits<int>::max())return fail_line("[runtime] watchdog_ms must be a whole number from 0 to 2147483647");
+project.watchdog_ms=static_cast<int>(watchdog_value->get());
+}
 const auto workers=section(root,"workers");
 if(!workers)return fail(std::move(workers.error()));
 std::vector<std::string> worker_names;

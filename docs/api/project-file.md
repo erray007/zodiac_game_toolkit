@@ -34,6 +34,8 @@
   - [[pack] exclude](#pack-exclude)
 - [[release] section](#release-section)
   - [[release] run_as_admin](#release-run_as_admin)
+- [[runtime] section](#runtime-section)
+  - [[runtime] watchdog_ms](#runtime-watchdog_ms)
 - [[workers] section](#workers-section)
   - [[workers] scripts](#workers-scripts)
 
@@ -78,6 +80,9 @@ exclude = ["readme.txt"]
 
 [release]
 run_as_admin = false
+
+[runtime]
+watchdog_ms = 250
 ```
 
 [Back to contents](#contents)
@@ -90,6 +95,7 @@ Every error is one line. Errors about the file's content start with its name, `z
 - `zodiac.toml: error: [<section>] must be a table`
 - `zodiac.toml: error: [<section>] <key> must be a boolean`
 - `zodiac.toml: error: [<section>] <key> must be an array of strings`
+- `zodiac.toml: error: [<section>] <key> must be a whole number from 0 to 2147483647`
 - `zodiac.toml: error: no zodiac.toml in "<folder>"`; `zodiac.toml: error: cannot read "<file>"`; `zodiac.toml: error: invalid project directory "<folder>"`
 - `error: config file "<file>" does not exist` for a `--config` file.
 - The unknown-key warnings of [About the project file](#about-the-project-file), which never stop the game.
@@ -409,6 +415,27 @@ Settings of the built executable itself.
 ```toml
 [release]
 run_as_admin = true
+```
+
+[Back to contents](#contents)
+
+## [runtime] section
+
+Settings for running the game while you work on it.
+
+[Back to contents](#contents)
+
+### [runtime] watchdog_ms
+
+- Type: whole number from 0 to 2147483647, in milliseconds.
+- Default: 250.
+- `zodiac run` warns where a script works for longer than this without waiting, so that the rest of the game stands still: `<file>:<line>: warning: the script ran for more than <n> ms without wait()`. 0 turns the warning off. What it means and how to fix what it finds: [The warning about a missing wait](loop.md#the-warning-about-a-missing-wait).
+- A release has no such warning, whatever this key says.
+- Errors: `zodiac.toml: error: [runtime] watchdog_ms must be a whole number from 0 to 2147483647`.
+
+```toml
+[runtime]
+watchdog_ms = 1000
 ```
 
 [Back to contents](#contents)
