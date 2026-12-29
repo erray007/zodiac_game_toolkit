@@ -671,7 +671,13 @@ All of it is done in the three commits before the one that adds this line, not r
 - Reported: 52 of 52 in linux-debug and linux-release; about 50 planted faults all caught in the end; 16 000 random scripts the same with and without looks; 3213 real stops, none lost; clean under AddressSanitizer; no measurable cost for scripts that are never slow, and an endless loop runs at full speed outside the traced time. The Windows cross-build has no warnings and was not run. Most of the new tests were written after the code; the planted faults are the check on them.
 - For the owner, both recommended as built: the three lines for an endless loop; and that slow work of over 2.5 s takes up to about a second longer while it is traced, once per place and only in `zodiac run`.
 
-CI 52618392126 on 0cb0a56 is green on every job: 52 tests on Linux in debug and in release, 60 and 61 on Windows; geometric mean 1.0031 against main; hello unchanged. The fixes d13324a..0cb0a56 are being reviewed.
+CI 52618392126 on 0cb0a56 is green on every job: 52 tests on Linux in debug and in release, 60 and 61 on Windows; geometric mean 1.0031 against main; hello unchanged.
+
+Review of d13324a..0cb0a56: **not ready**, for one important point. The earlier findings are settled for ordinary programs: in 900 random programs with one endless loop the line at 2.5 s was right every time; no memory error, no lost stop in 1869, no change in what 6000 random scripts do. Being fixed now:
+
+- Important: a loop with a body of about 300 statements or more, or around a recursion 100 deep, is never recognised, and all its warnings name a wrong line. That is the main loop of a big game.
+- Minor: slow work in a called function is traced again in every turn, up to about a second each, so "once per place" above is not true yet; a loop whose round takes longer than a second is never named; the section in `loop.md` is too long.
+- Nits: a tiny loop behind slow native calls can be named; five planted faults are not caught by `test_watchdog`.
 
 Found again on the way, older: the leak of locals behind a caught exception (see "two AngelScript bugs" above) needs less than was thought. One `try` that catches is enough when a block before it in the same function had a local variable of the same type: 2000 calls destroyed 2000 of 4000 objects. That matters for servers. Recommended: fix it; the owner is being asked.
 
