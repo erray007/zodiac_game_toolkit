@@ -621,6 +621,12 @@ Review of c8e5460..72866e3 by a new reviewer: **ready**, with five minor points 
 - Not known: how the Windows part behaves with a real keyboard and NVDA, and whether the test of typed text ever ran on CI, since it skips itself without the focus.
 - For the owner: should `get_key_name` and the other missing functions come later? A game that lets the player choose keys needs a key's spoken name.
 
+All of it is done in 6a90484, 57c9942, 8d86080 and 0a332ea, not reviewed yet; CI run 52533213100.
+
+- Text over the limit stays shut out until all kept text is read or old, so there is no hole. No event counts as older than the last look for events. Keys are told apart by their place on the keyboard (`src/window/key_origins.hpp`), which settles two keys with one Windows code and input methods, but for one case the messages cannot tell apart: a key held as the focus comes that has not repeated yet, and then the second key of its code; that press counts only when made again.
+- CI now shows whether the test of typed text had the focus on Windows.
+- Reported: 50 of 50 in linux-debug and linux-release, `test_input`, `test_window` and `test_loop` clean under AddressSanitizer, 25 planted faults all caught in the end, the Windows cross-build complete and not run. A turn with an open window costs 199 ns instead of 166, for one more look at the clock.
+
 For the owner, all built as recommended:
 
 1. A key held when the window gets the focus counts for nothing until it is pressed again. On X11 this cannot be told once the key repeats.
