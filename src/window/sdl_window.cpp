@@ -15,21 +15,23 @@
 // key that has no place on the keyboard (SDL_SCANCODE_UNKNOWN), such as one another program makes up, is not told.
 //
 // A key held while the focus comes, such as the Enter that started the game, is no press. On Windows SDL takes its first repeat for one, but
-// the message says that the key was down before (key_carried_over below). X11 does not say it, so there the first repeat is a press; and
+// the message says that the key was down before (key_origins.hpp). X11 does not say it, so there the first repeat is a press; and
 // on X11 and Wayland, Shift, Ctrl, Alt and the Windows key held as the focus comes are told as pressed.
 #include <window/window_part.hpp>
 #include <platform/clock.hpp>
 #include <platform/sleeper.hpp>
 #include <SDL3/SDL.h>
 #ifdef _WIN32
+#include <window/key_origins.hpp>
 #include <window/session_guard.hpp>
 #include <windows.h>
 #else
 #include <window/wayland_content.hpp>
 #include <X11/Xlib.h>
 #endif
+#include <algorithm>
 #include <atomic>
-#include <bitset>
+#include <cstdint>
 #include <cstdlib>
 #include <utility>
 
@@ -163,12 +165,13 @@ return window_&&SDL_SetClipboardText(text.c_str());
 void poll(std::vector<InputEvent>& out) override
 {
 if(!window_)return;
+const std::int64_t earliest_us=std::exchange(earliest_us_,platform::monotonic_us());
 SDL_PumpEvents();
 // SDL's clock counts nanoseconds from its start.
 const std::int64_t clock_us=platform::monotonic_us()-static_cast<std::int64_t>(SDL_GetTicksNS()/1000);
 SDL_Event event;
 while(SDL_PeepEvents(&event,1,SDL_GETEVENT,SDL_EVENT_FIRST,SDL_EVENT_LAST)>0){
-const std::int64_t time_us=clock_us+static_cast<std::int64_t>(event.common.timestamp/1000);
+const std::int64_t time_us=std::max(earliest_us,clock_us+static_cast<std::int64_t>(event.common.timestamp/1000));
 switch(event.type){
 case SDL_EVENT_KEY_DOWN:
 case SDL_EVENT_KEY_UP:
@@ -203,7 +206,10 @@ if(window_){
 SDL_PumpEvents();
 if(close_request_.load()||SDL_HasEvents(SDL_EVENT_FIRST,SDL_EVENT_LAST))return;
 }
+const std::int64_t begun_us=platform::monotonic_us();
 sleeper_.sleep_until(deadline_us,sleep_events_);
+// Nothing was there as the sleep began, and an event ends it at once.
+earliest_us_=std::max(begun_us,platform::monotonic_us()-wake_us);
 }
 
 void wake() noexcept override{sleeper_.wake();}
@@ -271,30 +277,22 @@ static LRESULT CALLBACK window_procedure(HWND window,UINT message,WPARAM wparam,
 if(message==WM_QUERYENDSESSION)hooked_window->session_guard_.asked();
 if(message==WM_ENDSESSION&&!wparam)hooked_window->session_guard_.called_off();
 if(message==WM_SYSKEYDOWN&&wparam==VK_F4&&(lparam&alt_down)&&!(lparam&was_down))hooked_window->close_request_.store(true);
-if(message==WM_KEYDOWN||message==WM_SYSKEYDOWN)hooked_window->key_goes_down(wparam,(lparam&was_down)!=0);
-if(message==WM_KEYUP||message==WM_SYSKEYUP)hooked_window->key_comes_up(wparam);
+const KeyOrigins::Key key{LOBYTE(wparam),LOBYTE(HIWORD(lparam)),(lparam&extended)!=0};
+if(message==WM_KEYDOWN||message==WM_SYSKEYDOWN)hooked_window->key_held_over_=hooked_window->key_origins_.goes_down(key,(lparam&was_down)!=0);
+if(message==WM_KEYUP||message==WM_SYSKEYUP){
+hooked_window->key_origins_.comes_up(key);
+hooked_window->key_held_over_=false;
+}
 return CallWindowProcW(hooked_window->procedure_,window,message,wparam,lparam);
 }
+static constexpr LPARAM extended=LPARAM{1}<<24;
 static constexpr LPARAM alt_down=LPARAM{1}<<29;
 static constexpr LPARAM was_down=LPARAM{1}<<30;
 
-// Windows keeps one state for each virtual key, which two keys can share (both Enter keys, both Shift keys). So a message with was_down is
-// the repeat of a key pressed elsewhere only if no key of that code went down in this window; otherwise it may be the second key's press.
-void key_goes_down(WPARAM code,bool was_down_before) noexcept
-{
-const std::size_t key=code&0xFF;
-key_carried_over_=was_down_before&&!pressed_here_[key];
-if(!key_carried_over_)pressed_here_.set(key);
-}
-void key_comes_up(WPARAM code) noexcept
-{
-pressed_here_.reset(code&0xFF);
-key_carried_over_=false;
-}
 void forget_keys() noexcept
 {
-pressed_here_.reset();
-key_carried_over_=false;
+key_origins_.forget();
+key_held_over_=false;
 }
 // SDL adds a key's event while the window takes in the key's message, and the text of the key while it takes in the next. An event that is
 // not wanted is dropped, and SDL counts the key as held from then on.
@@ -309,15 +307,14 @@ window.forget_keys();
 return true;
 case SDL_EVENT_KEY_DOWN:
 case SDL_EVENT_TEXT_INPUT:
-return !window.key_carried_over_;
+return !window.key_held_over_;
 default:
 return true;
 }
 }
-// By virtual key: a key of this code has gone down in this window, and none has come up since.
-std::bitset<256> pressed_here_;
-// The last key message that went down was the repeat of a key pressed elsewhere.
-bool key_carried_over_=false;
+KeyOrigins key_origins_;
+// The last key message was the repeat of a key held since before the focus came.
+bool key_held_over_=false;
 // SDL has one window procedure for all its windows, and there is one window.
 static inline SdlWindow* hooked_window=nullptr;
 WNDPROC procedure_=nullptr;
@@ -330,6 +327,13 @@ SDL_ThreadID thread_=0;
 // Since the start of show() that close() has to undo.
 bool started_=false;
 bool active_=false;
+// No event the next poll() takes in happened before this. On Windows SDL adds a fixed offset to the time in a message, which comes from
+// another clock, and corrects it only when the sum lies in the future. While that clock falls behind, events seem older and older, and after
+// some hours a key press would be too old to count as soon as it comes. The start of the last poll is a safe bound, as that took in all
+// there was; an event of a long turn keeps its own time.
+std::int64_t earliest_us_=0;
+// More than a thread takes to wake up when its sleep ends.
+static constexpr std::int64_t wake_us=20000;
 // Asked for by something else than an SDL event, from any thread.
 std::atomic<bool> close_request_{false};
 platform::Sleeper sleeper_;

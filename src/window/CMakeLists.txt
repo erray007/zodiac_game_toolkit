@@ -5,7 +5,7 @@ add_library(zodiac_window STATIC window_part.hpp sdl_window.cpp release_window.c
 target_link_libraries(zodiac_window PUBLIC zodiac_core)
 target_link_libraries(zodiac_window PRIVATE SDL3::SDL3-static)
 if(WIN32)
-target_sources(zodiac_window PRIVATE session_guard.cpp session_guard.hpp)
+target_sources(zodiac_window PRIVATE key_origins.hpp session_guard.cpp session_guard.hpp)
 else()
 target_sources(zodiac_window PRIVATE wayland_content.cpp wayland_content.hpp)
 endif()

@@ -8,6 +8,7 @@
 #include <core/project_file.hpp>
 #include <core/script_runtime.hpp>
 #include <platform/clock.hpp>
+#include <window/key_origins.hpp>
 #include <window/window_part.hpp>
 #include <SDL3/SDL.h>
 #ifdef _WIN32
@@ -172,10 +173,11 @@ SDL_Event event{};
 event.type=type;
 CHECK(SDL_PushEvent(&event));
 }
-// A key's event as SDL's drivers make it.
-void push_key(int scancode,bool down,bool repeat)
+// A key's event as SDL's drivers make it. timestamp is on SDL's clock; 0 is now.
+void push_key(int scancode,bool down,bool repeat,std::uint64_t timestamp=0)
 {
 SDL_Event event{};
+event.common.timestamp=timestamp;
 event.type=down?SDL_EVENT_KEY_DOWN:SDL_EVENT_KEY_UP;
 event.key.scancode=static_cast<SDL_Scancode>(scancode);
 event.key.down=down;
@@ -577,6 +579,140 @@ REQUIRE(window.part->show("again").has_value());
 CHECK(SDL_TextInputActive(sdl_window()));
 window.poll();
 CHECK(told(window.events)=="gained");
+}
+
+// On Windows, SDL works out an event's time from the message's own clock, which drifts away from SDL's (WIN_GetEventTimestamp).
+TEST_CASE("an event is never told as older than it can be, however old SDL says it is")
+{
+DummyWindow window;
+const auto pause=[](int ms){std::this_thread::sleep_for(std::chrono::milliseconds(ms));};
+const auto now_us=zodiac::platform::monotonic_us;
+// So that the start of SDL's clock is long ago.
+pause(200);
+SUBCASE("it came behind the start of the poll before")
+{
+const std::int64_t before_us=now_us();
+window.poll();
+pause(50);
+push_key(SDL_SCANCODE_A,true,false,1);
+window.poll();
+REQUIRE(told(window.events)=="down 4");
+CHECK(window.events[0].time_us>=before_us);
+CHECK(window.events[0].time_us<=now_us()-49000);
+}
+SUBCASE("what came during a slow turn keeps its time, also when a sleep finds it first")
+{
+for(const bool sleeps:{false,true}){
+CAPTURE(sleeps);
+window.poll();
+pause(100);
+const std::int64_t happened_us=now_us();
+const std::uint64_t timestamp=SDL_GetTicksNS();
+pause(100);
+push_key(SDL_SCANCODE_A,true,false,timestamp);
+if(sleeps)window.part->sleep_until(now_us()+60000000);
+window.poll();
+REQUIRE(told(window.events)=="down 4");
+CHECK(window.events[0].time_us>=happened_us-1000);
+CHECK(window.events[0].time_us<=now_us()-99000);
+}
+}
+SUBCASE("what ends a long sleep is new")
+{
+window.poll();
+std::atomic<std::int64_t> pushed_us{0};
+std::thread other([&]{
+pause(700);
+pushed_us.store(now_us());
+push_key(SDL_SCANCODE_A,true,false,1);
+});
+window.part->sleep_until(now_us()+60000000);
+other.join();
+window.poll();
+REQUIRE(told(window.events)=="down 4");
+CHECK(window.events[0].time_us>=pushed_us.load()-100000);
+CHECK(window.events[0].time_us<=now_us());
+}
+}
+
+TEST_CASE("the first messages of a key tell whether it is held since before the focus came")
+{
+using Key=zodiac::window::KeyOrigins::Key;
+zodiac::window::KeyOrigins keys;
+constexpr Key enter{0x0D,0x1C,false};
+constexpr Key numpad_enter{0x0D,0x1C,true};
+constexpr Key a{'A',0x1E,false};
+SUBCASE("one key")
+{
+CHECK(keys.goes_down(enter,true));
+CHECK(keys.goes_down(enter,true));
+keys.comes_up(enter);
+CHECK_FALSE(keys.goes_down(enter,false));
+CHECK_FALSE(keys.goes_down(enter,true));
+CHECK(keys.goes_down(a,true));
+// Let go and pressed again where its messages went elsewhere.
+CHECK_FALSE(keys.goes_down(a,false));
+CHECK_FALSE(keys.goes_down(a,true));
+keys.forget();
+CHECK(keys.goes_down(enter,true));
+}
+SUBCASE("the second key of a code counts as down before when it is pressed")
+{
+CHECK_FALSE(keys.goes_down(enter,false));
+CHECK_FALSE(keys.goes_down(numpad_enter,true));
+SUBCASE("and goes on repeating when the first is let go")
+{
+keys.comes_up(enter);
+CHECK_FALSE(keys.goes_down(numpad_enter,true));
+}
+SUBCASE("and the first when the second is let go")
+{
+keys.comes_up(numpad_enter);
+CHECK_FALSE(keys.goes_down(enter,true));
+}
+keys.comes_up(enter);
+keys.comes_up(numpad_enter);
+CHECK(keys.goes_down(enter,true));
+}
+SUBCASE("a key of the same code as one held over is pressed, once that one has repeated")
+{
+CHECK(keys.goes_down(enter,true));
+CHECK_FALSE(keys.goes_down(numpad_enter,true));
+CHECK_FALSE(keys.goes_down(numpad_enter,true));
+CHECK(keys.goes_down(enter,true));
+// Held over no longer, and pressed behind the other one.
+SUBCASE("let go")
+{
+keys.comes_up(enter);
+}
+SUBCASE("or forgotten")
+{
+keys.forget();
+CHECK_FALSE(keys.goes_down(numpad_enter,false));
+}
+CHECK_FALSE(keys.goes_down(enter,true));
+}
+SUBCASE("an input method takes the press, and the key goes on under its own code")
+{
+constexpr std::uint8_t taken=0xE5;
+CHECK_FALSE(keys.goes_down({taken,a.scan_code,false},false));
+CHECK_FALSE(keys.goes_down(a,true));
+keys.comes_up(a);
+CHECK(keys.goes_down({taken,0x30,false},true));
+}
+SUBCASE("messages without a scan code are told apart by their codes")
+{
+CHECK_FALSE(keys.goes_down({0xAF,0,false},false));
+CHECK(keys.goes_down({0xAE,0,false},true));
+CHECK_FALSE(keys.goes_down({0xAF,0,false},true));
+}
+SUBCASE("the on-screen keyboard may set the high bit of a scan code")
+{
+CHECK_FALSE(keys.goes_down(a,false));
+CHECK_FALSE(keys.goes_down({'A',0x9E,false},true));
+keys.comes_up({'A',0x9E,false});
+CHECK(keys.goes_down(a,true));
+}
 }
 
 namespace {
@@ -1029,6 +1165,25 @@ key(WM_KEYDOWN,VK_RETURN,0x1C,extended|was_down);
 key(WM_KEYUP,VK_RETURN,0x1C,extended|released);
 key(WM_KEYUP,VK_RETURN,0x1C,released);
 CHECK(became()=="down 40 down 88 up 88 up 40");
+// The first Ctrl let go, the second still repeats.
+key(WM_KEYDOWN,VK_CONTROL,0x1D);
+key(WM_KEYDOWN,VK_CONTROL,0x1D,extended|was_down);
+key(WM_KEYUP,VK_CONTROL,0x1D,released);
+key(WM_KEYDOWN,VK_CONTROL,0x1D,extended|was_down);
+key(WM_KEYUP,VK_CONTROL,0x1D,extended|released);
+CHECK(became()=="down 224 down 228 up 224 repeat 228 up 228");
+// The first Enter is held since before the focus came.
+key(WM_KEYDOWN,VK_RETURN,0x1C,was_down);
+key(WM_KEYDOWN,VK_RETURN,0x1C,extended|was_down);
+key(WM_KEYDOWN,VK_RETURN,0x1C,extended|was_down);
+CHECK(became()=="down 88 repeat 88");
+}
+SUBCASE("a press that an input method takes goes on under the key's own code")
+{
+key(WM_KEYDOWN,VK_PROCESSKEY,0x1E);
+key(WM_KEYDOWN,'A',0x1E,was_down);
+key(WM_KEYUP,'A',0x1E,released);
+CHECK(became()=="down 4 repeat 4 up 4");
 }
 SUBCASE("a key without a place on the keyboard")
 {
@@ -1038,8 +1193,12 @@ CHECK(became()=="");
 }
 SUBCASE("typed text, which needs the focus")
 {
-MESSAGE("the test window has the focus: ",part->is_active());
-if(!part->is_active())return;
+// CI shows one of these two lines (ci.yml).
+if(!part->is_active()){
+MESSAGE("typed text checks left out: the test window did not get the focus");
+return;
+}
+MESSAGE("typed text checks ran: the test window has the focus");
 texts=true;
 const auto character=[&](WPARAM code){PostMessageW(window,WM_CHAR,code,1);};
 for(const wchar_t letter:std::wstring_view(L"ğüşıöçİ"))character(letter);
