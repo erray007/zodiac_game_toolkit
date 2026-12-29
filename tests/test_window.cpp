@@ -1181,9 +1181,13 @@ CHECK(became()=="down 88 repeat 88");
 SUBCASE("a press that an input method takes goes on under the key's own code")
 {
 key(WM_KEYDOWN,VK_PROCESSKEY,0x1E);
-key(WM_KEYDOWN,'A',0x1E,was_down);
+for(int i=0;i<2;++i)key(WM_KEYDOWN,'A',0x1E,was_down);
 key(WM_KEYUP,'A',0x1E,released);
-CHECK(became()=="down 4 repeat 4 up 4");
+// Where Windows has input methods on and the window has the focus, SDL keeps the press they take from the game (WIN_HandleIMEMessage), and
+// the first message behind it is the press. A machine without them tells the press at once. The repeats go on in both.
+const std::string events=became();
+CAPTURE(events);
+CHECK((events=="down 4 repeat 4 up 4"||events=="down 4 repeat 4 repeat 4 up 4"));
 }
 SUBCASE("a key without a place on the keyboard")
 {
