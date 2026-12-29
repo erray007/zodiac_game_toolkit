@@ -535,6 +535,16 @@ All of it is done in 5a61755 and eaec80a; CI run 52416468846. The host releases 
 
 CI 52416468846 on eaec80a is green on every job: 48 tests on Linux, 56 and 57 on Windows, geometric mean 0.9984 against main, hello 4 660 224 bytes. The second review, of cd3d4f1..eaec80a, by a new reviewer, has started.
 
+Second review: **not ready**, but close. Every finding of the first review is closed and the method is sound. All of the following is to be fixed:
+
+- Important: a template function called with a handle, `f<array<string>@>(...)`, still leaks and still gets the address of the handle. Older than this branch.
+- Minor: a result leaks when releasing an argument raises (new): release the arguments first, then look for the exception.
+- Minor: a script that calls a plugin's method on a null handle and catches the exception leaks the arguments. A fault of the engine, older than this branch; it needs an engine patch.
+- Minor: the 11 ns for a returned handle can be saved with one line in the engine, which joins the same patch.
+- Minor: the texts are wrong for types registered without `add_ref` and `release`.
+- Not checked by the review: a function that returns another value type than a string, such as `dictionary_value f()`, seems to register although the host never constructs its result.
+- Nits: `ret_array` missing in a list in `plugins.md`, function handles, two missing tests.
+
 Two declarations that registered before are refused now, for the owner to know: `T@ &out`, which no function could set properly, and `T@+ ...`, which crashed when called without arguments.
 
 For the owner:
