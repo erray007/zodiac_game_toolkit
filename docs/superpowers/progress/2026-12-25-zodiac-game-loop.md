@@ -606,7 +606,11 @@ Found, older: the case "a recursive delete racing writes into its folder" of `te
 
 CI 52494352602 on fbd8628: Windows failed on one test of 58, `build_e2e`. A game without the window must not contain the text `SDL_`, and the key name `KEY_SDL_PRIOR` brings it in; no SDL code is in the game. The test now leaves that one name out of its search. `test_input` and `test_window` passed on real Windows.
 
-2026-12-29, checked after a question of the owner how existing games use keys: existing NVGT code keeps keys in `int` and takes `int[]` from the lists, neither of which compiles here, and calls `keys_pressed()` and `keys_released()` only to throw away what is unread, which does nothing here because the lists use nothing up. NVGT declares `bool key_pressed(int key)` and `int[]@ keys_pressed()`, and its lists use up what they return. Recommended to the owner: do as NVGT in both. Point 3 below is replaced by that; not decided yet.
+2026-12-29, checked after a question of the owner how existing games use keys: existing NVGT code keeps keys in `int` and takes `int[]` from the lists, neither of which compiles here, and calls `keys_pressed()` and `keys_released()` only to throw away what is unread, which does nothing here because the lists use nothing up. NVGT declares `bool key_pressed(int key)` and `int[]@ keys_pressed()`, and its lists use up what they return. 2026-12-29, decided by the owner: as in NVGT in both. Done in 72866e3, on 7ab9343, whose CI run 52501170735 was green on Windows and Linux when the new push ended it; point 3 below no longer holds.
+
+- `keys_repeating`, which NVGT does not have, takes the press and the repeats, as `key_repeating` does. A list that gets no memory uses nothing up. `keyboard.md` has a section "Coming from NVGT".
+- Reported: 50 of 50 in linux-debug; in linux-release 49, then 50 of 50, again only `test_pack_mount`; the three input and loop tests clean under AddressSanitizer in the final state; 14 of 15 new planted faults caught, the other changes nothing. `key_pressed` costs the same, `keys_pressed()` about 445 ns.
+- Seen on the way, older, for the owner: `length()` of an array is `int` here and `uint` in NVGT, so `for(uint i=0;i<keys.length();i++)` warns "Signed/Unsigned mismatch". It works. To be decided separately, since it touches every script. And there is no `install_keyhook`, so a game that calls it does not compile until the call is taken out.
 
 For the owner, all built as recommended:
 
