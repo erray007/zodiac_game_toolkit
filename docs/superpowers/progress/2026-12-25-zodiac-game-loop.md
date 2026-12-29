@@ -592,4 +592,30 @@ Found, not fixed, different causes:
 - A function that sets its result with `ret_array` or `ret_object` and then raises leaks the result when the script catches the exception; a debug engine stops on an assertion.
 - `array<string>@ &in` can be registered, but the plugin gets the address of the handle instead of the array and reads wrong memory.
 
+## Task 5, the keyboard (written, waiting for CI and its review)
+
+6826d58, the nits of the last review: CI 52482809976 is green on every job.
+
+The keyboard is done in 132fd79, fc6ac61 and fbd8628; CI run 52494352602. `InputState` holds the two rules, `key_code` has NVGT's 234 names, `exclude = ["keyboard"]` leaves it out, `docs/api/keyboard.md` describes it. On Windows a key that was held before the window got the focus is no press until it is pressed again.
+
+- Reported: 50 of 50 in linux-debug; in linux-release 49 of 50 in the first run and 50 of 50 in the second (`test_pack_mount`, see below). `test_input`, `test_window` and `test_loop` clean under AddressSanitizer, `test_loop` one line before the final state. 47 planted faults caught. Real X11 tried with Xvfb. The Windows code has only been compiled so far.
+- Measured in release: `key_pressed` 31 ns; a turn with an open window 3 ns more, without a window 4 ns more; the start of any game 0.28 ms more, for the 234 names. 10 minutes without a window stayed at 7 204 KB.
+- Not tested: Wayland, dead keys, input methods, anything with NVDA.
+
+Found, older: the case "a recursive delete racing writes into its folder" of `test_pack_mount` fails at `REQUIRE(deletes.size()>=2)` on a machine under heavy load, 16 of 40 times also without the keyboard, never alone (12 times). Not changed.
+
+For the owner, all built as recommended:
+
+1. A key held when the window gets the focus counts for nothing until it is pressed again. On X11 this cannot be told once the key repeats.
+2. Two presses of one key before the script asks count as one.
+3. The functions take `key_code`, not `int` as in NVGT; a script that keeps keys in an `int` must write `key_code(k)`. Old scripts need that change, the errors are clearer.
+4. `key_pressed` also uses up the waiting repeats of its key.
+5. Keys without a name appear in the lists as bare numbers.
+6. Text input is on while the window is open; players who write Chinese, Japanese or Korean may see their input window during play.
+7. Every game that does not exclude the keyboard pays the 0.28 ms at its start, servers included.
+
+Another difference from NVGT: there, letting go of a key drops its unread press, so a short tap can be lost; here it is kept.
+
+## After the plan
+
 After the whole game loop plan, decided by the owner on 2026-12-28: a small task of its own that adds more checkers to CI, to find memory and undefined behaviour faults early. Static analysis (such as clang-tidy or clang's analyzer), UndefinedBehaviorSanitizer, ThreadSanitizer, and libc++'s hardened mode in the tests. Hardening in shipped games only after its speed has been measured, and the owner decides. Today CI has `-Wall -Wextra` and AddressSanitizer.
