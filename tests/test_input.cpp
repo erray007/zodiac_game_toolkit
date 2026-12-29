@@ -9,18 +9,21 @@
 #include <platform/clock.hpp>
 #include <window/window_part.hpp>
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <new>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
 
 // An array takes the memory for its values from realloc (core/types/heap.hpp). glibc lets a program put its own in front, which refuses
-// every call here while g_refuse is set. Elsewhere, and under AddressSanitizer, which has its own in front, the test that needs this is left out.
+// every call here while g_refuse is set. Elsewhere, and under AddressSanitizer, which has its own in front, the tests that need this are left out.
 #if defined(__GLIBC__)&&!defined(__SANITIZE_ADDRESS__)&&!__has_feature(address_sanitizer)
 #define ZODIAC_TEST_REFUSES_REALLOC 1
 namespace {
@@ -35,6 +38,20 @@ if(g_refuse){
 return nullptr;
 }
 return __libc_realloc(block,size);
+}
+
+// A string takes its memory from operator new. This one refuses the allocation of that number, counted from 1; 0 refuses none.
+namespace {
+int g_refuse_new=0;
+}
+void* operator new(std::size_t size)
+{
+if(g_refuse_new>0&&--g_refuse_new==0){
+++g_refused;
+throw std::bad_alloc();
+}
+if(void* block=std::malloc(size==0?1:size))return block;
+throw std::bad_alloc();
 }
 #endif
 
@@ -340,6 +357,31 @@ turns.next(501);
 turns.type("b");
 CHECK(turns.input.take_text()=="b");
 }
+SUBCASE("while a part of a cut text is there, none is added behind the hole")
+{
+turns.type(std::string(3000,'a'));
+turns.next(300);
+turns.type(std::string(2000,'b'));
+turns.next(300);
+turns.type("c");
+SUBCASE("until it is read")
+{
+CHECK(turns.input.take_text()==std::string(1096,'b'));
+}
+SUBCASE("or old")
+{
+turns.next(300);
+}
+turns.type("d");
+CHECK(turns.input.take_text()=="d");
+}
+SUBCASE("clear makes room")
+{
+turns.type(std::string(5000,'a'));
+turns.input.clear();
+turns.type("b");
+CHECK(turns.input.take_text()=="b");
+}
 SUBCASE("in a game that never reads, the latest stay")
 {
 for(int i=0;i<10000;++i){
@@ -418,7 +460,10 @@ int g_parts=0;
 // How many events the list of the last poll had memory for as it came.
 std::size_t g_room=0;
 
-// Delivers g_events at the next turn. A sleep ends at its deadline only.
+// Unless 0, how long a sleep lasts at most, as if something the game does not ask for ended it.
+std::int64_t g_longest_sleep_us=0;
+
+// Delivers g_events at the next turn. A sleep ends at its deadline, or after g_longest_sleep_us.
 class OrderedPart final:public WindowPart{
 public:
 OrderedPart(){++g_parts;}
@@ -438,7 +483,11 @@ g_room=out.capacity();
 out.insert(out.end(),g_events.begin(),g_events.end());
 g_events.clear();
 }
-void sleep_until(std::int64_t deadline_us) noexcept override{sleeper_.sleep_until(deadline_us);}
+void sleep_until(std::int64_t deadline_us) noexcept override
+{
+if(g_longest_sleep_us!=0)deadline_us=std::min(deadline_us,zodiac::platform::monotonic_us()+g_longest_sleep_us);
+sleeper_.sleep_until(deadline_us);
+}
 void wake() noexcept override{sleeper_.wake();}
 private:
 zodiac::platform::Sleeper sleeper_;
@@ -473,6 +522,7 @@ Played played;
 g_events.clear();
 g_notes.clear();
 g_parts=0;
+g_longest_sleep_us=0;
 std::vector<std::string> lines;
 {
 zodiac::Project project;
@@ -492,8 +542,10 @@ function("void let_go(int key)",asFUNCTION(let_go));
 function("void type(const string&in text)",asFUNCTION(type));
 function("void lose_focus()",asFUNCTION(lose_focus));
 function("void note(const string&in text)",asFUNCTION(note));
+function("void longest_sleep(int ms)",asFUNCTION(+[](int milliseconds){g_longest_sleep_us=milliseconds*ms;}));
 #if defined(ZODIAC_TEST_REFUSES_REALLOC)
 function("void refuse_memory(bool refuse)",asFUNCTION(+[](bool refuse){g_refuse=refuse;}));
+function("void refuse_new(int number)",asFUNCTION(+[](int number){g_refuse_new=number;}));
 #endif
 played.build=runtime.build(project);
 if(played.build==0)played.run=runtime.run();
@@ -574,6 +626,23 @@ clear_input();
 )");
 INFO(played.lines);
 CHECK(played.notes=="yesyesa\nnoyes\n");
+}
+
+TEST_CASE("the turns of a long wait in which no coroutine runs do not count as a chance to read")
+{
+const Played played=play_with_helpers(R"(void main()
+{
+show_window("t");
+longest_sleep(50);
+press(KEY_RETURN);
+let_go(KEY_RETURN);
+type("a");
+wait(800);
+note(yes(key_pressed(KEY_RETURN))+yes(key_released(KEY_RETURN))+get_characters());
+}
+)");
+INFO(played.lines);
+CHECK(played.notes=="yesyesa\n");
 }
 
 TEST_CASE("a key nobody asked about does not open a menu later")
@@ -681,6 +750,29 @@ note(list(keys_down()));
 )");
 INFO(played.lines);
 CHECK(played.notes=="[4 6 290][4 6 290]\nyes\n[4 5 290][]\nnono[]\n[5][]no\n[4 5][]nono\n[4 5 6 290]\n");
+}
+
+TEST_CASE("the lists know every key there is, also those without a name")
+{
+const Played played=play_with_helpers(R"(void main()
+{
+show_window("t");
+press(1);
+press(291);
+press(511);
+wait(1);
+note(list(keys_down())+list(keys_pressed()));
+repeat(511);
+wait(1);
+note(list(keys_repeating()));
+let_go(1);
+let_go(511);
+wait(1);
+note(list(keys_released())+list(keys_down()));
+}
+)");
+INFO(played.lines);
+CHECK(played.notes=="[1 291 511][1 291 511]\n[511]\n[1 511][291]\n");
 }
 
 TEST_CASE("a list leaves behind what asking for each of its keys leaves")
@@ -812,6 +904,37 @@ CHECK(g_refused>0);
 CHECK(played.notes.find("out of memory")!=std::string::npos);
 CHECK(played.notes.ends_with("\nyesyesyes[4]\n"));
 }
+}
+
+TEST_CASE("get_characters that gets no memory leaves the text")
+{
+// Too long for the blocks of up to 4096 bytes that strings keep for the next one, and just within text_limit. The bad byte makes the
+// function build the text a second time.
+std::string typed;
+for(int i=0;i<2045;++i)typed+="ş";
+bool made=false;
+int refusals=0;
+for(int number=1;number<100&&!made;++number){
+CAPTURE(number);
+g_refused=0;
+const Played played=play_with_helpers("void main(){show_window(\"t\");type(\""+typed+"\\xFF\");wait(1);"
+"try{refuse_new("+std::to_string(number)+");int length=get_characters().length();refuse_new(0);note(\"made \"+length);}catch{refuse_new(0);note(exception_info());}"
+"note(get_characters());}");
+g_refuse_new=0;
+INFO(played.lines);
+INFO(played.notes);
+CHECK(played.run==0);
+made=g_refused==0;
+refusals+=g_refused;
+if(made){
+CHECK(played.notes=="made 2046\n\n");
+}else{
+CHECK(played.notes.find("out of memory")!=std::string::npos);
+CHECK(played.notes.ends_with("\n"+typed+"\xEF\xBF\xBD\n"));
+}
+}
+CHECK(made);
+CHECK(refusals>=2);
 }
 #endif
 

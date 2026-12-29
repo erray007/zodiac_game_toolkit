@@ -14,7 +14,7 @@
 // - A key is a key_code value from 1 to key_count-1. Any other number is never held, pressed, repeated or released.
 //
 // Text: the first text_limit bytes that nobody has read are kept, up to a whole character. What follows is lost until the text is read or
-// has got old. Nothing else grows, whatever comes and however long nobody reads.
+// all of it has got old, so what is read never has a hole. Nothing else grows, whatever comes and however long nobody reads.
 //
 // Costs: a turn and a question about a key are a few instructions and no allocation. The object is some 25 KB, so a game has one only once
 // it opens a window. Threads: the game's thread.
@@ -49,8 +49,10 @@ bool pressed(std::uint16_t key) const noexcept{return is_unread(pressed_,key);}
 bool repeating(std::uint16_t key) const noexcept{return is_unread(pressed_,key)||is_unread(repeated_,key);}
 bool released(std::uint16_t key) const noexcept{return is_unread(released_,key);}
 bool down(std::uint16_t key) const noexcept{return key<key_count&&held_[key];}
+// The text without using it up, valid until the next call of another kind.
+std::string_view text() const noexcept{return text_;}
 // Reads the text and empties it.
-std::string take_text();
+std::string take_text() noexcept;
 // Drops all that is unread; held keys stay held.
 void clear() noexcept;
 // As focus_lost: also when the window closes.
@@ -82,9 +84,9 @@ Unread pressed_{};
 Unread repeated_{};
 Unread released_{};
 std::string text_;
-// In the order of the text. A turn drops those in front of the first that is alive, so the text never has a hole.
+// In the order of the text. A turn drops those in front of the first that is alive.
 std::vector<Piece> pieces_;
-// A text did not fit whole, so none is added behind it.
+// A text did not fit whole, so none is added behind it while any of the text before it is there.
 bool text_cut_=false;
 };
 }

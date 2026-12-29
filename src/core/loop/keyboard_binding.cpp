@@ -132,7 +132,12 @@ return keys_that(&InputState::down,nullptr);
 String GameHost::get_characters() noexcept
 {
 try{
-if(input_)return well_formed(input_->take_text());
+if(input_){
+// The memory first, as for the lists.
+String text=well_formed(input_->text());
+input_->take_text();
+return text;
+}
 }
 catch(...){
 raise_current_exception();

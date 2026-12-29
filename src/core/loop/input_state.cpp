@@ -7,13 +7,14 @@ namespace zodiac::loop {
 void InputState::begin_turn(std::int64_t now_us) noexcept
 {
 now_us_=now_us;
-if(pieces_.empty()||is_alive(pieces_.front().moment))return;
+if(!pieces_.empty()&&!is_alive(pieces_.front().moment)){
 const auto kept=std::ranges::find_if(pieces_,[this](const Piece& piece){return is_alive(piece.moment);});
 const std::size_t dropped=(kept-1)->end;
 text_.erase(0,dropped);
 pieces_.erase(pieces_.begin(),kept);
 for(Piece& piece:pieces_)piece.end-=dropped;
-text_cut_=false;
+}
+if(pieces_.empty())text_cut_=false;
 }
 
 void InputState::add(const window::InputEvent& event)
@@ -96,7 +97,7 @@ bool InputState::take_released(std::uint16_t key) noexcept
 return take(released_,key);
 }
 
-std::string InputState::take_text()
+std::string InputState::take_text() noexcept
 {
 pieces_.clear();
 text_cut_=false;
