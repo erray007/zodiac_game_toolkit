@@ -645,6 +645,21 @@ For the owner, all built as recommended:
 
 Another difference from NVGT: there, letting go of a key drops its unread press, so a short tap can be lost; here it is kept.
 
+## Task 6: the watchdog
+
+Built in d67e78e, 8cc3388, 8e25e8d and a6ecf99, not reviewed yet. A second thread looks at the running script eight times within the limit and asks it for its place through the interrupt a stop from outside uses (`src/core/loop/watchdog.hpp`); `Suspend` is not used, so calls from native code are not touched.
+
+- Reported: 52 of 52 in linux-debug and in linux-release; the five tests it touches clean under AddressSanitizer; ThreadSanitizer shows only the engine's documented interrupt flags; 29 of 32 planted faults caught, the other three only delay something by one look or one statement; the Windows cross-build has no warnings and was not run.
+- Cost: no difference beyond the noise in five script benches with the limit at 0 and at 250; about 0.4 ms more for starting and ending an empty game in `zodiac run`; a release holds none of it.
+- Decided while building, in the design's section 9: what is watched, what counts as the same place, and that time in which the whole process stood still does not count.
+
+For the owner:
+
+1. After one long native call the warning names the next statement, which may be the `wait()` itself. Naming the call would slow down every script, in releases too. Recommended: leave it, as `loop.md` says.
+2. Opening the window or loading at the start may take longer than 250 ms on a real PC and give a warning. Not known yet. Recommended: look at it on Windows first.
+
+Found on the way, older, not changed: calling a function handle straight from its constructor, `coroutine_function(f)();`, raises "Unbound function called" and then crashes the process, in a release as well. Recommended: a small task of its own.
+
 ## After the plan
 
 After the whole game loop plan, decided by the owner on 2026-12-28: a small task of its own that adds more checkers to CI, to find memory and undefined behaviour faults early. Static analysis (such as clang-tidy or clang's analyzer), UndefinedBehaviorSanitizer, ThreadSanitizer, and libc++'s hardened mode in the tests. Hardening in shipped games only after its speed has been measured, and the owner decides. Today CI has `-Wall -Wextra` and AddressSanitizer.
