@@ -248,18 +248,25 @@ void* (*arg_object)(zodiac_call*,uint32_t index);
 zodiac_array* (*arg_array)(zodiac_call*,uint32_t index);
 ```
 
-Each reads argument `index` (from 0) of a generic call. `arg_string` gives UTF-8 bytes and their length, valid until the call returns. `arg_array` and `arg_object` give `NULL` for a null handle.
+Each reads argument `index` (from 0) of a generic call. `arg_string` gives UTF-8 bytes and their length, valid until the call returns. `arg_array` and `arg_object` give `NULL` for a null handle. A declaration that ends with `...` takes any number of arguments of its last type; behind the last one given, each of these gives 0 or `NULL`.
 
 [Back to contents](#contents)
 
 ### Who releases an argument
 
-- An array, declared `array<string>@` or `const array<string> &in`: the host. The function has nothing to release, also when it raises an exception. The pointer from `arg_array` is valid until the function returns. Do not keep it for later; copy the elements you need.
+- An array, declared `array<string>@`, `const array<string> &in` or `array<string>@ ...`: the host. The function has nothing to release, also when it raises an exception.
 - Any other object of the kit, such as a `dictionary@`: the host, just as for an array.
-- An object of a type from `register_ref_type`, passed by handle: this depends on the declaration. Written `thing@+`, the host releases the handle after the call, and a function that keeps the object calls its own `add_ref` first. Written `thing@`, the function gets a reference of its own and must release it with the type's `release`, or the object is never freed. `thing@+` is the simpler choice, as in `"void play(thing@+)"`.
-- An object passed as `const thing &in`: the function gets no reference and has nothing to release.
+- An object of a type from `register_ref_type`, passed by handle: this depends on the declaration. Written `thing@+`, the host releases the handle after the call, and a function that keeps the object calls its own `add_ref` first. Written `thing@`, the function gets a reference of its own and must release it with the type's `release`, or the object is never freed. `thing@+` is the simpler choice, as in `"void play(thing@+)"`. A function that takes a type of another plugin must use it, because it has no `release` for that type.
+- An object passed as `const thing &in` or `thing@ &in`: the function gets no reference and has nothing to release.
 
-To return an array the function was given, pass what `arg_object` gives for it to `ret_object`; the host adds the reference the result needs.
+Keeping the pointer to an array or another object of the kit after the function has returned is not allowed, whether it came from `arg_array`, `arg_object` or `call_object`: the object may be gone. Copy the elements you need.
+
+To return an object the function was given, pass it to `ret_object`:
+
+- An array or another object of the kit, from an argument or from `call_object`: nothing else to do. The host adds the reference the result needs.
+- An object of a type from `register_ref_type`: `ret_object` takes over one reference. The one that came with a `thing@` will do. For a `thing@+`, a `const thing &in` or the object of a method, call the type's `add_ref` first. With a result declared `thing@+` the host adds the reference instead.
+
+Handles cannot be passed as `@ &out` or `@ &inout`, and `@+` cannot stand before `...`: such a declaration is refused with `ZODIAC_E_DECLARATION`.
 
 [Back to contents](#contents)
 
@@ -276,7 +283,7 @@ void (*ret_object)(zodiac_call*,void* object);
 zodiac_array* (*ret_array)(zodiac_call*,const char* element_type,uint32_t reserve);
 ```
 
-Each sets the result of a generic call. `ret_string` copies the bytes. `ret_object` takes over one reference of the object. `ret_array` makes the result array, of element type `"string"`, `"int"` or `"double"`, with room for `reserve` elements, and returns it for the `array_push_*` functions.
+Each sets the result of a generic call. `ret_string` copies the bytes. `ret_object` takes over one reference of an object of your own type; see [Who releases an argument](#who-releases-an-argument) for objects the function was given. `ret_array` makes the result array, of element type `"string"`, `"int"` or `"double"`, with room for `reserve` elements, and returns it for the `array_push_*` functions.
 
 [Back to contents](#contents)
 
@@ -306,7 +313,7 @@ void (*set_exception)(zodiac_call*,const char* message);
 void (*log)(zodiac_host*,zodiac_log_level level,const char* message);
 ```
 
-- `set_exception` makes the call throw a script exception with that text, which scripts catch with `try` and `catch`. Never let a C++ exception leave a function into the host.
+- `set_exception` makes the call throw a script exception with that text, which scripts catch with `try` and `catch`. A result that was set before is dropped. Never let a C++ exception leave a function into the host.
 - `log` reports a line at `ZODIAC_LOG_INFO`, `ZODIAC_LOG_WARNING` or `ZODIAC_LOG_ERROR`, where the game's messages go. A module's own error lines do not make it fail to register. Keep each message one line.
 
 [Back to contents](#contents)

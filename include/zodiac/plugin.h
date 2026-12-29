@@ -24,6 +24,16 @@ VFS rules (vfs_open, vfs_read, vfs_seek, vfs_size, vfs_close, vfs_exists; presen
 - Threads: every call may be made from any thread, such as an audio streaming thread, and different handles may be used concurrently. One handle belongs to one thread at a time: the host serializes calls on one handle (each waits for the one before), so misuse cannot corrupt the host, but threads sharing a handle share its position.
 - Lifetime: close every handle, and stop every thread that calls these entries, before shutdown_module returns. The host closes what is left when it is destroyed; no call may be made after that.
 
+Ownership rules (functions, methods and factories; "kit objects" are arrays, dictionaries and everything else that is not a type of register_ref_type; thing stands for a type of register_ref_type):
+- The host releases every kit object passed to a function, whichever way it is declared ("array<string>@", "dictionary@", "const array<string> &in", "array<string>@ ..."), once the function has returned or raised an exception. The function has nothing to release.
+- A kit object from arg_array, arg_object or call_object, and the array of ret_array, must not be used after the function has returned: there is no way to keep one. Copy what is needed.
+- ret_object with a kit object adds the reference the result needs, so a function may return any kit object it was given, and has nothing to do for it.
+- "thing@": the function gets a reference of its own and must release it with the type's release, or hand it on with ret_object. "thing@+" is the simple way: the host releases the reference after the call. "const thing &in" and "thing@ &in" give no reference.
+- ret_object with a thing takes over one reference: a new object's first one, or that of a "thing@" argument. To return a thing the function has no reference of its own to ("thing@+", "&in", call_object), call its add_ref first. When the result is declared "thing@+", ret_object takes no reference and the host adds one.
+- A function that takes another plugin's type cannot release it, so it must declare the parameter "thing@+", never "thing@".
+- After set_exception the script gets no result; the host releases what ret_object, ret_array or ret_string had set.
+- Handles are passed as "@", "@+" or "@ &in". "@ &out" and "@ &inout" are refused (ZODIAC_E_DECLARATION), as is "@+" before "...". The accessors reach every argument given for a "..."; behind the last one they give 0 or NULL.
+
 Build rules (ZODIAC_DEFINE_MODULE):
 - Shared builds (ZODIAC_MODULE_STATIC not defined) export zodiac_module_get_info, which returns &info_variable.
 - Static builds define ZODIAC_MODULE_STATIC and ZODIAC_MODULE_ID=<module name>; ZODIAC_MODULE_ID is required (#error otherwise), and zodiac_add_module passes both to the _static target.
@@ -103,14 +113,14 @@ double (*arg_double)(zodiac_call*,uint32_t index);
 int (*arg_bool)(zodiac_call*,uint32_t index);
 const char* (*arg_string)(zodiac_call*,uint32_t index,size_t* length); /* UTF-8, valid until the call returns */
 void* (*arg_object)(zodiac_call*,uint32_t index);
-zodiac_array* (*arg_array)(zodiac_call*,uint32_t index); /* valid until the call returns; the host releases it */
+zodiac_array* (*arg_array)(zodiac_call*,uint32_t index); /* valid until the call returns; the host releases it (see the ownership rules above) */
 void (*ret_int32)(zodiac_call*,int32_t);
 void (*ret_int64)(zodiac_call*,int64_t);
 void (*ret_float)(zodiac_call*,float);
 void (*ret_double)(zodiac_call*,double);
 void (*ret_bool)(zodiac_call*,int);
 void (*ret_string)(zodiac_call*,const char* data,size_t length);
-void (*ret_object)(zodiac_call*,void* object); /* host takes one reference */
+void (*ret_object)(zodiac_call*,void* object); /* takes over one reference of a plugin's own type; see the ownership rules above */
 zodiac_array* (*ret_array)(zodiac_call*,const char* element_type,uint32_t reserve); /* "string", "int", "double" */
 uint32_t (*array_length)(zodiac_array*);
 const char* (*array_get_string)(zodiac_array*,uint32_t index,size_t* length);

@@ -134,6 +134,87 @@ void return_first_then_null(zodiac_call* call)
 g_abi->ret_object(call,g_abi->arg_object(call,0));
 g_abi->ret_object(call,nullptr);
 }
+void return_first_twice(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->arg_object(call,0));
+g_abi->ret_object(call,g_abi->arg_object(call,0));
+}
+void return_first_then_fail(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->arg_object(call,0));
+g_abi->set_exception(call,"plugin failed");
+}
+void return_first_then_throw(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->arg_object(call,0));
+throw std::runtime_error("plugin threw");
+}
+void throw_only(zodiac_call*)
+{
+throw std::runtime_error("plugin threw");
+}
+void return_second(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->arg_object(call,1));
+}
+void return_self(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->call_object(call));
+}
+void return_self_then_fail(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->call_object(call));
+g_abi->set_exception(call,"plugin failed");
+}
+void return_words_twice(zodiac_call* call)
+{
+g_abi->ret_object(call,g_abi->ret_array(call,"string",1));
+}
+void return_words_then_fail(zodiac_call* call)
+{
+two_words(call);
+g_abi->set_exception(call,"plugin failed");
+}
+void return_words_then_throw(zodiac_call* call)
+{
+two_words(call);
+throw std::runtime_error("plugin threw");
+}
+constexpr std::string_view long_text="a string long enough to live on the heap";
+void return_text_then_fail(zodiac_call* call)
+{
+g_abi->ret_string(call,long_text.data(),long_text.size());
+g_abi->set_exception(call,"plugin failed");
+}
+void return_text_then_throw(zodiac_call* call)
+{
+g_abi->ret_string(call,long_text.data(),long_text.size());
+throw std::runtime_error("plugin threw");
+}
+void return_new_counter_then_fail(zodiac_call* call)
+{
+++g_live_counters;
+g_abi->ret_object(call,new Counter());
+g_abi->set_exception(call,"plugin failed");
+}
+// Gives a first argument of the plugin's own type a reference for the result.
+void keep_and_return_first_counter(zodiac_call* call)
+{
+void* const counter=g_abi->arg_object(call,0);
+if(counter)counter_add_ref(counter);
+g_abi->ret_object(call,counter);
+}
+// The lengths of the arrays among the first four arguments, as the digits of a number; 9 stands for null.
+void lengths_as_digits(zodiac_call* call)
+{
+int32_t digits=0;
+for(uint32_t index=0;index<4;++index){
+zodiac_array* const array=g_abi->arg_array(call,index);
+CHECK(static_cast<void*>(array)==g_abi->arg_object(call,index));
+digits=digits*10+(array?static_cast<int32_t>(g_abi->array_length(array)):9);
+}
+g_abi->ret_int32(call,digits);
+}
 void release_first_counter(zodiac_call* call)
 {
 counter_release(g_abi->arg_object(call,0));
@@ -151,18 +232,23 @@ const char* kept;
 const char* call;
 zodiac_generic_fn fn=noop;
 As as=As::function;
+const char* method_of="counter";
 };
-// How many references ten calls leave on "kept", which the script itself holds once.
-int left_references(const HandleCase& one)
+// How many references ten calls leave on "kept", which the script itself holds once. With uncaught it is one call, whose exception ends the script.
+int left_references(const HandleCase& one,bool uncaught=false)
 {
 ScriptFixture fixture;
 g_abi=fixture.abi();
 add_counter_type(fixture.abi());
 if(one.as==As::function)REQUIRE(g_abi->register_function(fixture.abi(),one.declaration,one.fn,nullptr)==ZODIAC_OK);
-else if(one.as==As::method)REQUIRE(g_abi->register_method(fixture.abi(),"counter",one.declaration,one.fn,nullptr)==ZODIAC_OK);
+else if(one.as==As::method)REQUIRE(g_abi->register_method(fixture.abi(),one.method_of,one.declaration,one.fn,nullptr)==ZODIAC_OK);
 else REQUIRE(g_abi->register_factory(fixture.abi(),"counter",one.declaration,one.fn,nullptr)==ZODIAC_OK);
-const std::string script=std::string(one.kept)+"counter g_counter;void main(){for(int i=0;i<10;++i){try{"+one.call+"}catch{}}}";
-REQUIRE(fixture.run(script.c_str(),"void main()")==asEXECUTION_FINISHED);
+const std::string globals=std::string(one.kept)+"counter g_counter;";
+if(uncaught){
+REQUIRE(fixture.run((globals+"void main(){"+one.call+"}").c_str(),"void main()")==asEXECUTION_EXCEPTION);
+REQUIRE(fixture.context->Unprepare()>=0);
+}
+else REQUIRE(fixture.run((globals+"void main(){for(int i=0;i<10;++i){try{"+one.call+"}catch{}}}").c_str(),"void main()")==asEXECUTION_FINISHED);
 asIScriptModule* const module=fixture.engine->GetModule("test");
 const int index=module->GetGlobalVarIndexByName("kept");
 REQUIRE(index>=0);
@@ -176,10 +262,15 @@ const int left=static_cast<const Counter*>(kept)->references-1;
 for(int i=0;i<left;++i)counter_release(kept);
 return left;
 }
-return static_cast<const zodiac::ScriptArray*>(kept)->ref_count()-1;
+// The garbage collector holds a reference to what it watches.
+const asITypeInfo* const type=fixture.engine->GetTypeInfoById(type_id);
+const int own=(type->GetFlags()&asOBJ_GC)?2:1;
+if(type_id==fixture.engine->GetTypeIdByDecl("dictionary"))return static_cast<const zodiac::Dictionary*>(kept)->ref_count()-own;
+return static_cast<const zodiac::ScriptArray*>(kept)->ref_count()-own;
 }
 constexpr const char* kept_strings="array<string> kept={\"a\",\"b\"};";
 constexpr const char* kept_counter="counter kept;";
+constexpr const char* kept_dictionary="dictionary kept;";
 }
 
 TEST_CASE("an array passed by handle keeps no reference of the call")
@@ -197,8 +288,25 @@ HandleCase{"void f(const array<string>@)",kept_strings,"f(kept);"},
 HandleCase{"void f(array<string>@ const names)",kept_strings,"f(kept);"},
 HandleCase{"void f(array<string>@,array<string>@)",kept_strings,"f(kept,kept);"},
 HandleCase{"void f(array<string>@,array<string>@)",kept_strings,"f(kept,null);"},
-// The host leaves it to the engine where the declaration already does.
+HandleCase{"void f(array<string>@,array<string>@)",kept_strings,"f(null,kept);"},
+HandleCase{"void f(array<string>@)",kept_strings,"f(null);"},
+HandleCase{"void f(dictionary@)",kept_dictionary,"f(kept);"},
+// Arrays of handles, in both ways to write one.
+HandleCase{"void f(array<string>@[]@)","array<array<string>@> kept(1);","f(kept);"},
+HandleCase{"void f(array<string>@[] &in)","array<array<string>@> kept(1);","f(kept);"},
+HandleCase{"void f(dictionary@[]@ names)","array<dictionary@> kept(1);","f(kept);"},
+HandleCase{"void f(int[]@[]@ names)","array<array<int>@> kept(1);","f(kept);"},
+HandleCase{"void f(counter@[]@ names)","array<counter@> kept(1);","f(kept);"},
+// Comments with what a declaration is made of, before the name and behind it.
+HandleCase{"void /*(*/ f(array<string>@ names)",kept_strings,"f(kept);"},
+HandleCase{"void /*(,*/ f(array<string>@ names)",kept_strings,"f(kept);"},
+HandleCase{"void /*+*/ f(array<string>@ names)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@// c,(+\n names)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@ names) /*,array<string>@+ more)*/",kept_strings,"f(kept);"},
+// The engine releases these itself, and nobody a second time.
 HandleCase{"void f(array<string>@+)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@+)",kept_strings,"f(kept);",fail},
+HandleCase{"void f(array<string>@+)",kept_strings,"f(null);"},
 HandleCase{"void f(array<string>@ const + names)",kept_strings,"f(kept);"},
 HandleCase{"void f(array<string>@+,array<string>@)",kept_strings,"f(kept,kept);"},
 // No handles: there is nothing to release.
@@ -206,6 +314,10 @@ HandleCase{"void f(const array<string> &in)",kept_strings,"f(kept);"},
 HandleCase{"void f(array<string> &in)",kept_strings,"f(kept);"},
 HandleCase{"void f(array<string>@ &in)",kept_strings,"f(kept);"},
 HandleCase{"void f(array<string>@ const &in)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@ &in)",kept_strings,"f(null);"},
+HandleCase{"void f(array<string> &inout)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string> &out)",kept_strings,"f(kept);"},
+HandleCase{"void f(const ?&in)",kept_strings,"f(@kept);"},
 // What stands behind a default value is a parameter again, and what stands in it is none.
 HandleCase{"void f(int n=(1,2),array<string>@ names=null)",kept_strings,"f(1,kept);"},
 HandleCase{"void f(string s=\"@,(\\\"\",string t='@,)',array<string>@ names=null)",kept_strings,"f(\"\",\"\",kept);"},
@@ -214,6 +326,7 @@ HandleCase{"void f(array<string>@=null,array<string>@ const=null)",kept_strings,
 HandleCase{"void f(/*@,(*/array<string>/*)*/@/*+*/names)",kept_strings,"f(kept);"},
 // The function or something before it raises a script exception.
 HandleCase{"void f(array<string>@)",kept_strings,"f(kept);",fail},
+HandleCase{"void f(array<string>@,array<string>@+)",kept_strings,"f(kept,kept);",throw_only},
 HandleCase{"void f(array<string>@,int)",kept_strings,"int zero=0;f(kept,1/zero);"},
 HandleCase{"void f(int,array<string>@)",kept_strings,"int zero=0;f(1/zero,kept);"},
 HandleCase{"void f(array<string>@)",kept_strings,"g_counter.f(kept);",noop,As::method},
@@ -223,6 +336,88 @@ HandleCase{"counter@ f(array<string>@)",kept_strings,"counter made(kept);",count
 CAPTURE(std::string(one.declaration));
 CAPTURE(std::string(one.call));
 CHECK(left_references(one)==0);
+}
+}
+
+TEST_CASE("every argument for a \"...\" of array handles is released, however many there are")
+{
+for(const HandleCase& one:{
+HandleCase{"void f(array<string>@ ...)",kept_strings,"f();"},
+HandleCase{"void f(array<string>@ ...)",kept_strings,"f(kept);"},
+HandleCase{"void f(array<string>@ ...)",kept_strings,"f(kept,kept,kept);"},
+HandleCase{"void f(array<string>@ ...)",kept_strings,"f(kept,null,kept);",fail},
+HandleCase{"void f(array<string>@ ...)",kept_strings,"f(kept,kept,kept);",throw_only},
+HandleCase{"void f(int,array<string>@ ...)",kept_strings,"f(1);"},
+HandleCase{"void f(int,array<string>@ ...)",kept_strings,"f(1,kept,kept,kept);"},
+HandleCase{"void f(array<string>@,array<string>@ ...)",kept_strings,"f(kept);f(kept,kept,kept);"},
+HandleCase{"void f(array<string>@+,int ...)",kept_strings,"f(kept);f(kept,1,2);"},
+HandleCase{"void f(const array<string>@ ...)",kept_strings,"g_counter.f();g_counter.f(kept,kept,kept);",noop,As::method},
+HandleCase{"array<string>@ f(array<string>@ ...)",kept_strings,"f();f(kept);f(kept,kept,kept);",return_second},
+}){
+CAPTURE(std::string(one.declaration));
+CAPTURE(std::string(one.call));
+CHECK(left_references(one)==0);
+}
+CHECK(left_references({"void f(counter@ ...)",kept_counter,"f();f(kept,kept,kept);"})==30);
+}
+
+TEST_CASE("a function reads as many arguments as it was given for a \"...\" and nothing behind them")
+{
+ScriptFixture fixture;
+g_abi=fixture.abi();
+REQUIRE(g_abi->register_function(fixture.abi(),"int lengths(array<int>@ ...)",lengths_as_digits,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"int by_value(const array<int> &in ...)",lengths_as_digits,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"int behind_number(int,array<int>@ ...)",lengths_as_digits,nullptr)==ZODIAC_OK);
+REQUIRE(fixture.run("array<int> a={1},b={1,2},c={1,2,3};bool main(){return behind_number(5)==9999&&behind_number(5,a,b)==9129&&lengths()==9999&&lengths(b)==2999&&lengths(a,b,c)==1239&&lengths(a,null,c)==1939&&lengths(a,b,c,a,b)==1231&&by_value()==9999&&by_value(c,b)==3299;}","bool main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnByte()==1);
+}
+
+TEST_CASE("a \"...\" of handles declared with \"+\" is refused")
+{
+ScriptFixture fixture;
+g_abi=fixture.abi();
+add_counter_type(fixture.abi());
+// The engine would release the first one only, and what is no argument when there is none.
+CHECK(g_abi->register_function(fixture.abi(),"void f(array<string>@+ ...)",noop,nullptr)==ZODIAC_E_DECLARATION);
+CHECK(g_abi->register_function(fixture.abi(),"void f(int,counter@ + /*,*/ ...)",noop,nullptr)==ZODIAC_E_DECLARATION);
+REQUIRE(fixture.logs.size()==2);
+CHECK(fixture.logs[0].message=="module test: cannot register \"void f(array<string>@+ ...)\": \"@+\" cannot be used with \"...\"; write \"@\"");
+CHECK(g_abi->register_function(fixture.abi(),"void f(array<string>@+,int n=1+1,array<string>@ ...)",noop,nullptr)==ZODIAC_OK);
+CHECK(fixture.run("void main(){f(null,1);f(null,1,null,null);}","void main()")==asEXECUTION_FINISHED);
+}
+
+TEST_CASE("a handle passed by \"&in\" is read like any other, and \"&out\" and \"&inout\" handles are refused")
+{
+ScriptFixture fixture;
+g_abi=fixture.abi();
+add_counter_type(fixture.abi());
+REQUIRE(g_abi->register_function(fixture.abi(),"int lengths(array<int>@ &in,const array<int>@ &in,array<int>@ const &in)",lengths_as_digits,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_method(fixture.abi(),"counter","int add(int)",counter_add,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"counter@ same(counter@ &in)",keep_and_return_first_counter,nullptr)==ZODIAC_OK);
+REQUIRE(fixture.run("bool main(){array<int> a={1},b={1,2};counter c;same(c).add(5);return lengths(a,b,null)==1299&&lengths(null,a,b)==9129&&c.add(0)==5&&same(null) is null;}","bool main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnByte()==1);
+CHECK(fixture.logs.empty());
+for(const char* declaration:{"void o(array<int>@ &out)","void o(counter@ &out value)","void o(int,const array<int>@ &out)","void o(array<int>@ &inout)","void o(counter@ &inout)","void o(counter@ &)"}){
+CAPTURE(std::string(declaration));
+fixture.logs.clear();
+CHECK(g_abi->register_function(fixture.abi(),declaration,noop,nullptr)==ZODIAC_E_DECLARATION);
+REQUIRE(fixture.logs.size()==1);
+CHECK(fixture.logs[0].message==std::string("module test: cannot register \"")+declaration+"\": a handle can be passed as \"@\", \"@+\" or \"@ &in\" only");
+}
+}
+
+TEST_CASE("the engine's own message about a refused registration shows the plugin's declaration")
+{
+for(const std::string declaration:{"void g(array<string>@,array<missing>@)","array<string>@+ g(array<string>@,missing@)","array<string>@ g(array<string>@ names,array<string>@ ...,int)","int+ g()","array<string>@+ &g()","const+ array<string>@ g()","array<string>@+","array<string@+ g("}){
+CAPTURE(declaration);
+ScriptFixture fixture;
+g_abi=fixture.abi();
+CHECK(g_abi->register_function(fixture.abi(),declaration.c_str(),noop,nullptr)==ZODIAC_E_DECLARATION);
+CHECK(fixture.messages.contains("'"+declaration+"'"));
+// One refusal is told of once.
+CHECK(fixture.messages.find("RegisterGlobalFunction")==fixture.messages.rfind("RegisterGlobalFunction"));
+REQUIRE(fixture.logs.size()==1);
+CHECK(fixture.logs[0].message=="module test: cannot register \""+declaration+"\": invalid declaration");
 }
 }
 
@@ -245,20 +440,109 @@ HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(kept);",return_fir
 HandleCase{"array<string>@ f(array<string>@)",kept_strings,"array<string>@ got=f(kept);@got=f(got);",return_first},
 HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(null);",return_first},
 HandleCase{"array<string>@ f(array<string>@+)",kept_strings,"f(kept);",return_first},
-// Here the engine itself adds the reference of the result.
 HandleCase{"array<string>@+ f(array<string>@+)",kept_strings,"f(kept);",return_first},
 HandleCase{"array<string>@+ f(array<string>@)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@+ f(array<string>@)",kept_strings,"array<string>@ got=f(array<string>={\"a\"});kept[0]=got[0];f(kept);",return_first},
+HandleCase{"array<string>@ const + f(array<string>@)",kept_strings,"f(kept);",return_first_twice},
+HandleCase{"array<string>@ /*+*/ f(array<string>@ names)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@ /*(*/ f(array<string>@ names)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(kept);",return_first_twice},
+// Objects the function was given without a reference: the result still gets one.
+HandleCase{"array<string>@ f(const array<string> &in)",kept_strings,"f(kept);",return_first},
+HandleCase{"const array<string>@ f(const array<string> &in)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@+ f(const array<string> &in)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@ f(array<string> &inout)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@ f(array<string>@ &in)",kept_strings,"f(kept);",return_first},
+HandleCase{"array<string>@ f(array<string>@ &in)",kept_strings,"f(null);",return_first},
+HandleCase{"dictionary@ self()",kept_dictionary,"kept.self();",return_self,As::method,"dictionary"},
+HandleCase{"dictionary@+ self()",kept_dictionary,"kept.self();",return_self,As::method,"dictionary"},
+// A function that raises, or lets a C++ exception out, returns nothing after all.
+HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(kept);",return_first_then_fail},
+HandleCase{"array<string>@ f(array<string>@+)",kept_strings,"f(kept);",return_first_then_fail},
+HandleCase{"array<string>@+ f(array<string>@)",kept_strings,"f(kept);",return_first_then_fail},
+HandleCase{"array<string>@ f(const array<string> &in)",kept_strings,"f(kept);",return_first_then_fail},
+HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(kept);",return_first_then_throw},
+HandleCase{"array<string>@+ f(array<string>@+)",kept_strings,"f(kept);",return_first_then_throw},
+HandleCase{"array<string>@ f(const array<string> &in)",kept_strings,"f(kept);",return_first_then_throw},
+HandleCase{"dictionary@ self()",kept_dictionary,"kept.self();",return_self_then_fail,As::method,"dictionary"},
 HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(kept);",return_first_then_null},
 HandleCase{"array<string>@ f(array<string>@,array<string>@)",kept_strings,"f(kept,kept);",return_first},
 HandleCase{"array<string>@ f(array<string>@,array<string>@)",kept_strings,"f(kept,kept);",return_both_in_turn},
 HandleCase{"array<string>@ f(array<string>@,array<string>@)",kept_strings,"f(kept,array<string>());f(array<string>(),kept);",return_both_in_turn},
 // Not a handle: the call is refused, and the argument is still released only once.
 HandleCase{"const array<string> &f(array<string>@)",kept_strings,"f(kept);",return_first},
+HandleCase{"const array<string> &f(const array<string> &in)",kept_strings,"f(kept);",return_first},
+HandleCase{"void f(const array<string> &in)",kept_strings,"f(kept);",return_first},
 }){
 CAPTURE(std::string(one.declaration));
 CAPTURE(std::string(one.call));
 CHECK(left_references(one)==0);
 }
+}
+
+TEST_CASE("an exception nobody catches releases arguments and results once too")
+{
+for(const HandleCase& one:{
+HandleCase{"void f(array<string>@)",kept_strings,"f(kept);",fail},
+HandleCase{"void f(array<string>@+)",kept_strings,"f(kept);",throw_only},
+HandleCase{"array<string>@ f(array<string>@)",kept_strings,"f(kept);",return_first_then_fail},
+HandleCase{"array<string>@+ f(array<string>@)",kept_strings,"f(kept);",return_first_then_fail},
+HandleCase{"array<string>@ f(const array<string> &in)",kept_strings,"f(kept);",return_first_then_throw},
+HandleCase{"array<string>@ f(array<string>@ ...)",kept_strings,"f(kept,kept,kept);",return_first_then_throw},
+HandleCase{"dictionary@ self()",kept_dictionary,"kept.self();",return_self_then_fail,As::method,"dictionary"},
+}){
+CAPTURE(std::string(one.declaration));
+CHECK(left_references(one,true)==0);
+}
+}
+
+TEST_CASE("the result of a function that raises afterwards is gone, whether the exception is caught or not")
+{
+g_live_counters=0;
+{
+ScriptFixture fixture;
+g_abi=fixture.abi();
+add_counter_type(fixture.abi());
+REQUIRE(g_abi->register_function(fixture.abi(),"array<string>@ words()",return_words_then_fail,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"array<string>@+ more_words()",return_words_then_throw,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"string text()",return_text_then_fail,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"string more_text()",return_text_then_throw,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"counter@ made()",return_new_counter_then_fail,nullptr)==ZODIAC_OK);
+// Without an exception: ret_array's own result handed to ret_object, and a result that already has its "+".
+REQUIRE(g_abi->register_function(fixture.abi(),"array<string>@ twice()",return_words_twice,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"array<string>@+ plain_words()",two_words,nullptr)==ZODIAC_OK);
+const std::string source="int caught=0;int main(){for(int i=0;i<3;++i){try{words();}catch{++caught;}try{array<string>@ a=more_words();}catch{++caught;}try{string s=text()+\"!\";}catch{++caught;}try{more_text();}catch{++caught;}try{made();}catch{++caught;}if(twice().length()!=0||plain_words()[1]!=\"kral\")return -1;}return caught;}"
+"void a(){words();}void b(){more_words();}void c(){string s=text();}void d(){more_text();}void e(){made();}";
+REQUIRE(fixture.run(source.c_str(),"int main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==15);
+CHECK(g_live_counters==0);
+for(const char* entry:{"void a()","void b()","void c()","void d()","void e()"}){
+CAPTURE(std::string(entry));
+REQUIRE(fixture.context->Prepare(fixture.engine->GetModule("test")->GetFunctionByDecl(entry))>=0);
+CHECK(fixture.context->Execute()==asEXECUTION_EXCEPTION);
+}
+fixture.release_context();
+CHECK(g_live_counters==0);
+}
+}
+
+TEST_CASE("an array released after the call may run the destructors of script objects")
+{
+ScriptFixture fixture;
+g_abi=fixture.abi();
+REQUIRE(fixture.engine->RegisterInterface("thing")>=0);
+REQUIRE(g_abi->register_function(fixture.abi(),"int take(array<thing@>@,int,array<int>@)",[](zodiac_call* call){
+g_abi->ret_int32(call,g_abi->arg_int32(call,1));
+},nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"array<int>@ numbers(array<thing@>@)",three_numbers,nullptr)==ZODIAC_OK);
+REQUIRE(g_abi->register_function(fixture.abi(),"void refuse(array<thing@>@)",fail,nullptr)==ZODIAC_OK);
+REQUIRE(fixture.run("int gone=0;class noisy:thing{~noisy(){array<int> a={1,2};gone+=int(a.length())+take(null,0,a);}}\n"
+"int main(){int sum=take(array<thing@>={noisy(),noisy()},7,array<int>());sum=sum*10+numbers(array<thing@>={noisy()}).length();try{refuse(array<thing@>={noisy()});}catch{sum=sum*10+1;}return sum;}\nint count(){return gone;}","int main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==731);
+fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
+REQUIRE(fixture.context->Prepare(fixture.engine->GetModule("test")->GetFunctionByDecl("int count()"))>=0);
+REQUIRE(fixture.context->Execute()==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==8);
 }
 
 TEST_CASE("a handle of a plugin's own type is the function's to release unless the declaration says otherwise")
@@ -271,6 +555,45 @@ CHECK(left_references({"counter@ f(counter@)",kept_counter,"f(kept);",return_fir
 CHECK(left_references({"void f(counter@,array<string>@)",kept_strings,"f(g_counter,kept);",release_first_counter})==0);
 CHECK(left_references({"void f(array<string>@,counter@)",kept_counter,"f(array<string>(),kept);"})==10);
 CHECK(left_references({"void f(const counter &in)",kept_counter,"f(kept);"})==0);
+CHECK(left_references({"void f(counter@ &in)",kept_counter,"f(kept);"})==0);
+// To return what it only borrows, the function adds the reference with its own add_ref.
+CHECK(left_references({"counter@ f(counter@+)",kept_counter,"f(kept);f(null);",keep_and_return_first_counter})==0);
+CHECK(left_references({"counter@ f(const counter &in)",kept_counter,"f(kept);",keep_and_return_first_counter})==0);
+CHECK(left_references({"counter@ f(counter@ &in)",kept_counter,"f(kept);",keep_and_return_first_counter})==0);
+CHECK(left_references({"const counter &f(counter@+)",kept_counter,"f(kept);",keep_and_return_first_counter})==0);
+// A result declared with "+" needs none from the function.
+CHECK(left_references({"counter@+ f(counter@+)",kept_counter,"f(kept);",return_first_twice})==0);
+CHECK(left_references({"counter@+ f(counter@+)",kept_counter,"f(kept);",return_first_then_fail})==0);
+CHECK(left_references({"counter@+ f(const counter &in)",kept_counter,"f(kept);",return_first})==0);
+CHECK(left_references({"counter@+ self()",kept_counter,"kept.self();",return_self,As::method})==0);
+CHECK(left_references({"counter@ f(counter@+)",kept_counter,"f(kept);",[](zodiac_call* call){
+keep_and_return_first_counter(call);
+g_abi->set_exception(call,"plugin failed");
+}})==0);
+}
+
+TEST_CASE("the \"T@\" of a template function follows the rule of the type it is called with")
+{
+CHECK(left_references({"void f<T>(T@)",kept_strings,"f<array<string>>(kept);"})==0);
+CHECK(left_references({"void f<T>(array<T>@)",kept_strings,"f<string>(kept);",fail})==0);
+CHECK(left_references({"T@ f<T>(T@)",kept_strings,"f<array<string>>(kept);",return_first})==0);
+CHECK(left_references({"T@ f<T>(T@)",kept_strings,"f<array<string>>(kept);",return_first_then_fail})==0);
+CHECK(left_references({"T@ f<T>(T@,T@)",kept_strings,"f<array<string>>(kept,kept);",return_both_in_turn})==0);
+CHECK(left_references({"void f<T>(T@)",kept_counter,"f<counter>(kept);"})==10);
+CHECK(left_references({"void f<T>(T@)",kept_counter,"f<counter>(kept);",release_first_counter})==0);
+CHECK(left_references({"T@ f<T>(T@)",kept_counter,"f<counter>(kept);",return_first})==0);
+CHECK(left_references({"T@ f<T>(T@)",kept_counter,"f<counter>(kept);",return_first_then_fail})==0);
+}
+
+TEST_CASE("a \"+\" is refused for a type without reference counting, as a parameter and as a result")
+{
+ScriptFixture fixture;
+g_abi=fixture.abi();
+REQUIRE(g_abi->register_ref_type(fixture.abi(),"plain",nullptr,nullptr)==ZODIAC_OK);
+CHECK(g_abi->register_function(fixture.abi(),"void f(plain@)",noop,nullptr)==ZODIAC_OK);
+CHECK(g_abi->register_function(fixture.abi(),"plain@ g(plain@)",return_first,nullptr)==ZODIAC_OK);
+CHECK(g_abi->register_function(fixture.abi(),"void h(plain@+)",noop,nullptr)==ZODIAC_E_DECLARATION);
+CHECK(g_abi->register_function(fixture.abi(),"plain@+ i()",noop,nullptr)==ZODIAC_E_DECLARATION);
 }
 
 TEST_CASE("the kit's other objects passed by handle go when the script lets go of them")

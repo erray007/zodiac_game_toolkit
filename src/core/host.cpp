@@ -382,8 +382,70 @@ return *static_cast<const Binding*>(gen->GetAuxiliary());
 static void thunk(asIScriptGeneric* gen)
 {
 const Binding& bound=binding(gen);
-if(bound.string_result)::new(gen->GetAddressOfReturnLocation()) String();
+if(!bound.owns){
 bound.fn(reinterpret_cast<zodiac_call*>(gen));
+return;
+}
+if(bound.string_result)::new(gen->GetAddressOfReturnLocation()) String();
+try{
+bound.fn(reinterpret_cast<zodiac_call*>(gen));
+}
+catch(...){
+// A plugin must not let one out, but the engine makes a script exception of it, only once this has returned.
+drop_result(gen,bound);
+release_arguments(gen,bound);
+throw;
+}
+if(holds_result(gen,bound)&&is_raised())drop_result(gen,bound);
+release_arguments(gen,bound);
+}
+// A function gets a reference of its own with each handle ("T@") and is to release it, which a plugin cannot do for the kit's types. Taken out of
+// its slot, a handle is released only once: for a "T@+" the engine then finds none.
+static void release_arguments(asIScriptGeneric* gen,const Binding& bound) noexcept
+{
+if(!bound.releases_handles)return;
+// With a "..." there may be more arguments than parameters, or one less.
+const std::size_t count=bound.variadic?static_cast<std::size_t>(gen->GetArgCount()):bound.params.size();
+for(std::size_t index=0;index<count;++index){
+const Value& value=bound.params[std::min(index,bound.params.size()-1)];
+if(!value.released)continue;
+const asITypeInfo* type=value.type;
+if(value.template_type){
+type=gen->GetEngine()->GetTypeInfoById(gen->GetArgTypeId(static_cast<asUINT>(index)));
+if(!bound.host->is_kit_type(type))continue;
+}
+void** const slot=static_cast<void**>(gen->GetAddressOfArg(static_cast<asUINT>(index)));
+void* const object=std::exchange(*slot,nullptr);
+if(!object)continue;
+// By far the most common, so not by way of the engine.
+if(value.kind==Kind::array)static_cast<const ScriptArray*>(object)->release();
+else gen->GetEngine()->ReleaseScriptObject(object,type);
+}
+}
+static const asITypeInfo* result_type(asIScriptGeneric* gen,const Binding& bound) noexcept
+{
+return bound.result.template_type?gen->GetEngine()->GetTypeInfoById(gen->GetFunction()->GetReturnTypeId()):bound.result.type;
+}
+// Whether the call has set a result that somebody must free: a string without a heap block needs nobody.
+static bool holds_result(asIScriptGeneric* gen,const Binding& bound) noexcept
+{
+if(bound.handle_result)return *static_cast<void**>(gen->GetAddressOfReturnLocation())!=nullptr;
+return bound.string_result&&!static_cast<const String*>(gen->GetAddressOfReturnLocation())->is_inline();
+}
+static bool is_raised() noexcept
+{
+const asIScriptContext* const context=asGetActiveContext();
+return context&&context->GetState()==asEXECUTION_EXCEPTION;
+}
+// The engine forgets the result of a generic function that raised as soon as a script catches the exception, and releases a handle only when none
+// does. What this leaves is right for both: no handle, or an empty string, which needs no destructor.
+static void drop_result(asIScriptGeneric* gen,const Binding& bound) noexcept
+{
+void* const location=gen->GetAddressOfReturnLocation();
+if(bound.handle_result){
+if(void* const object=std::exchange(*static_cast<void**>(location),nullptr))gen->GetEngine()->ReleaseScriptObject(object,result_type(gen,bound));
+}
+else if(bound.string_result)*static_cast<String*>(location)=String();
 }
 // Raises a script exception for an allocation failure inside a call-time accessor; never throws itself.
 static void out_of_memory() noexcept
@@ -419,12 +481,11 @@ return self->fail(ZODIAC_E_INVALID_ARGUMENT,declaration?declaration:"","out of m
 template<class T> static T read_number(zodiac_call* call,uint32_t index) noexcept
 {
 asIScriptGeneric* gen=generic(call);
-const Binding& bound=binding(gen);
-if(index>=bound.params.size())return T();
-const Value& param=bound.params[index];
+const Value* const value=param(gen,index);
+if(!value)return T();
 const void* address=gen->GetAddressOfArg(index);
-if(param.by_reference)address=*static_cast<void* const*>(address);
-switch(param.kind){
+if(value->by_reference)address=*static_cast<void* const*>(address);
+switch(value->kind){
 case Kind::boolean:return static_cast<T>(load<bool>(address));
 case Kind::int8:return static_cast<T>(load<int8_t>(address));
 case Kind::int16:return static_cast<T>(load<int16_t>(address));
@@ -463,23 +524,21 @@ default:misuse(gen,bound,accessor);
 static const Value* param(asIScriptGeneric* gen,uint32_t index) noexcept
 {
 const Binding& bound=binding(gen);
+if(bound.variadic)return index<static_cast<uint32_t>(gen->GetArgCount())?&bound.params[std::min<std::size_t>(index,bound.params.size()-1)]:nullptr;
 return index<bound.params.size()?&bound.params[index]:nullptr;
 }
+// The object behind an argument. For a handle by reference the argument is the address of a handle.
+static void* object_of(asIScriptGeneric* gen,const Value& value,uint32_t index) noexcept
+{
+void* const object=gen->GetArgObject(index);
+return value.handle&&value.by_reference?*static_cast<void**>(object):object;
+}
 // Replaces the returned handle; the host owns exactly one reference to whatever is returned.
-static void return_handle(asIScriptGeneric* gen,const Value& result,void* object) noexcept
+static void return_handle(asIScriptGeneric* gen,const asITypeInfo* type,void* object) noexcept
 {
 void** slot=static_cast<void**>(gen->GetAddressOfReturnLocation());
-if(*slot)gen->GetEngine()->ReleaseScriptObject(*slot,result.type);
+if(*slot)gen->GetEngine()->ReleaseScriptObject(*slot,type);
 *slot=object;
-}
-// Whether the engine is to release a handle to object after this call, as an argument.
-static bool is_released_argument(asIScriptGeneric* gen,const Binding& bound,const void* object) noexcept
-{
-if(!bound.releases_handles||!object)return false;
-for(std::size_t index=0;index<bound.params.size();++index){
-if(bound.params[index].released&&gen->GetArgObject(static_cast<asUINT>(index))==object)return true;
-}
-return false;
 }
 static int register_function(zodiac_host* host,const char* declaration,zodiac_generic_fn fn,void* user_data) noexcept
 {
@@ -546,13 +605,13 @@ static void* arg_object(zodiac_call* call,uint32_t index) noexcept
 {
 asIScriptGeneric* gen=generic(call);
 const Value* value=param(gen,index);
-return value&&(value->kind==Kind::object||value->kind==Kind::array)?gen->GetArgObject(index):nullptr;
+return value&&(value->kind==Kind::object||value->kind==Kind::array)?object_of(gen,*value,index):nullptr;
 }
 static zodiac_array* arg_array(zodiac_call* call,uint32_t index) noexcept
 {
 asIScriptGeneric* gen=generic(call);
 const Value* value=param(gen,index);
-return value&&value->kind==Kind::array?reinterpret_cast<zodiac_array*>(gen->GetArgObject(index)):nullptr;
+return value&&value->kind==Kind::array?static_cast<zodiac_array*>(object_of(gen,*value,index)):nullptr;
 }
 static void ret_int32(zodiac_call* call,int32_t value) noexcept
 {
@@ -595,14 +654,17 @@ static void ret_object(zodiac_call* call,void* object) noexcept
 {
 asIScriptGeneric* gen=generic(call);
 const Binding& bound=binding(gen);
-if(!bound.result.handle){
+if(!bound.handle_result){
 misuse(gen,bound,"ret_object");
-if(object&&bound.result.type&&!(bound.result.type->GetFlags()&asOBJ_VALUE)&&!is_released_argument(gen,bound,object))gen->GetEngine()->ReleaseScriptObject(object,bound.result.type);
+// The reference that came with it, if one did.
+if(object&&!bound.adds_reference&&bound.result.type&&!(bound.result.type->GetFlags()&asOBJ_VALUE))gen->GetEngine()->ReleaseScriptObject(object,bound.result.type);
 return;
 }
-// The reference the plugin hands over is the argument's own, which the engine takes, so the result gets another.
-if(!bound.auto_result&&is_released_argument(gen,bound,object))gen->GetEngine()->AddRefScriptObject(object,bound.result.type);
-return_handle(gen,bound.result,object);
+// The reference first, before the old result goes: both may be the same object.
+const asITypeInfo* const type=result_type(gen,bound);
+if(object&&bound.result.kind==Kind::array)static_cast<const ScriptArray*>(object)->add_ref();
+else if(object&&(bound.adds_reference||(bound.result.template_type&&bound.host->is_kit_type(type))))gen->GetEngine()->AddRefScriptObject(object,type);
+return_handle(gen,type,object);
 }
 static zodiac_array* ret_array(zodiac_call* call,const char* element_type,uint32_t reserve) noexcept
 {
@@ -621,7 +683,7 @@ catch(...){
 return nullptr;
 }
 const Value& result=bound.result;
-if(result.kind!=Kind::array||!result.handle||result.element!=kind){
+if(result.kind!=Kind::array||!bound.handle_result||result.element!=kind){
 misuse(gen,bound,"ret_array");
 return nullptr;
 }
@@ -629,7 +691,7 @@ ScriptArray* array=ScriptArray::create(result.type);
 if(!array)return nullptr;
 // The hint is only a capacity: when it cannot be had it is ignored, and pushes grow geometrically as needed.
 if(reserve)static_cast<void>(array->try_reserve(static_cast<int>(std::min<uint32_t>(reserve,static_cast<uint32_t>(std::numeric_limits<int>::max())))));
-return_handle(gen,result,array);
+return_handle(gen,result.type,array);
 return reinterpret_cast<zodiac_array*>(array);
 }
 static uint32_t array_length(zodiac_array* array) noexcept
@@ -919,6 +981,7 @@ return value;
 asITypeInfo* type=engine_->GetTypeInfoById(type_id);
 value.type=type;
 if(!type||(type->GetFlags()&asOBJ_FUNCDEF))return value;
+value.template_type=(type->GetFlags()&asOBJ_TEMPLATE_SUBTYPE)!=0;
 if(is_script_string(type)){
 if(!value.handle)value.kind=Kind::string;
 return value;
@@ -941,6 +1004,9 @@ asDWORD flags=0;
 const int return_id=function->GetReturnTypeId(&flags);
 binding.result=classify(return_id,(flags&asTM_INOUTREF)!=0);
 binding.string_result=binding.result.kind==Kind::string&&!binding.result.by_reference;
+binding.handle_result=binding.result.handle&&!binding.result.by_reference;
+binding.adds_reference|=is_kit_type(binding.result.type);
+binding.variadic=function->IsVariadic();
 const asUINT count=function->GetParamCount();
 binding.params.reserve(count);
 for(asUINT index=0;index<count;++index){
@@ -948,76 +1014,45 @@ int type_id=0;
 flags=0;
 function->GetParam(index,&type_id,&flags);
 Value& param=binding.params.emplace_back(classify(type_id,(flags&asTM_INOUTREF)!=0));
-param.released=param.handle&&!param.by_reference&&is_kit_type(param.type);
+param.released=param.handle&&!param.by_reference&&(param.template_type||is_kit_type(param.type));
 binding.releases_handles|=param.released;
 }
+binding.owns=binding.string_result||binding.handle_result||binding.releases_handles;
 }
 
 bool Host::is_kit_type(const asITypeInfo* type) const noexcept
 {
-return type&&!(type->GetFlags()&asOBJ_NOCOUNT)&&std::ranges::find(plugin_types_,type)==plugin_types_.end();
+return type&&!(type->GetFlags()&(asOBJ_NOCOUNT|asOBJ_TEMPLATE_SUBTYPE))&&std::ranges::find(plugin_types_,type)==plugin_types_.end();
 }
 
-std::string Host::released_after_call(std::string_view declaration) const
+Host::HandleMarks Host::find_handle_marks(std::string_view declaration) const
 {
-std::string result;
-// What of declaration is in result already.
-std::size_t copied=0;
-const std::size_t open=declaration.find('(');
-if(open!=std::string_view::npos&&declaration.find('@',open)!=std::string_view::npos){
-// The parameter's first character, and the end of its type with the "@" and of a "const" behind that; 0 while no such type is there.
-std::size_t start=open+1;
-std::size_t type_end=0;
-std::size_t plus_at=0;
-// How deep the cursor is in the <> of a type: the engine's parser reads behind the end of a type that is cut off there.
-int angles=0;
-// How deep it is in the () and {} of a default value, which ends where that parser ends it.
-int groups=0;
-bool in_value=false;
-for(std::size_t at=start;at<declaration.size();){
+HandleMarks found;
+// The last three tokens, and where the last one is.
+std::string_view before_last;
+std::string_view last;
+std::string_view text;
+std::size_t last_at=0;
+bool in_result=true;
+for(std::size_t at=0;at<declaration.size();){
 asUINT length=0;
 const asETokenClass token=engine_->ParseToken(declaration.data()+at,declaration.size()-at,&length);
 if(length==0)break;
-const std::string_view text=declaration.substr(at,length);
+const std::size_t text_at=at;
 at+=length;
-if(token==asTC_WHITESPACE||token==asTC_COMMENT||token==asTC_VALUE)continue;
-if(in_value){
-if(text=="("||text=="{")++groups;
-else if(groups>0){
-if(text==")"||text=="}")--groups;
+if(token==asTC_WHITESPACE||token==asTC_COMMENT)continue;
+const std::string_view before=std::exchange(before_last,last);
+last=text;
+text=declaration.substr(text_at,length);
+const bool behind_handle=before_last=="@"||(before_last=="const"&&before=="@");
+// "T@+ name" or "T@ const+ name". Everything else with a "+" there is wrong, which the engine is to say.
+if(in_result&&behind_handle&&last=="+"&&token==asTC_IDENTIFIER)found.auto_result=last_at;
+if(!in_result&&behind_handle&&last=="&"&&text!="in")found.written_reference=true;
+if(last=="+"&&text=="...")found.auto_variadic=true;
+if(text=="(")in_result=false;
+last_at=text_at;
 }
-else if(text==")")break;
-else if(text==","){
-in_value=false;
-start=at;
-}
-continue;
-}
-if(type_end!=0){
-if(text=="const"){
-plus_at=at;
-continue;
-}
-if(text!="&"&&text!="+"){
-const int type_id=engine_->GetTypeIdByDecl(std::string(declaration.substr(start,type_end-start)).c_str());
-if(type_id>=0&&(type_id&asTYPEID_OBJHANDLE)&&is_kit_type(engine_->GetTypeInfoById(type_id))){
-// The space keeps a "=" that follows from making it a "+=".
-result.append(declaration.substr(copied,plus_at-copied)).append("+ ");
-copied=plus_at;
-}
-}
-type_end=0;
-}
-if(text=="<")++angles;
-else if(text.starts_with('>'))angles-=static_cast<int>(length);
-else if(angles>0)continue;
-else if(text=="@")type_end=plus_at=at;
-else if(text=="=")in_value=true;
-else if(text==",")start=at;
-else if(text==")")break;
-}
-}
-return result.append(declaration.substr(copied));
+return found;
 }
 
 int Host::register_generic(Target target,const char* type_name,const char* declaration,zodiac_generic_fn fn,void* user_data)
@@ -1032,20 +1067,41 @@ if(!type)return fail(ZODIAC_E_UNKNOWN_TYPE,shown,"unknown type \""+std::string(t
 // Look duplicates up first: a failed AngelScript registration marks the whole engine configuration as invalid.
 const asIScriptFunction* existing=target==Target::function?engine_->GetGlobalFunctionByDecl(declaration):target==Target::method?type->GetMethodByDecl(declaration,false):type->GetFactoryByDecl(declaration);
 if(existing)return fail(ZODIAC_E_ALREADY_REGISTERED,shown,reason_already_registered);
-const std::string registered=released_after_call(declaration);
+const HandleMarks marks=find_handle_marks(shown);
+// The table has no entry with which a function could set the script's handle.
+if(marks.written_reference)return fail(ZODIAC_E_DECLARATION,shown,"a handle can be passed as \"@\", \"@+\" or \"@ &in\" only");
+// After the call the engine releases the first argument of a "T@+ ..." and no other, also when there is none and something else is in its place.
+if(marks.auto_variadic)return fail(ZODIAC_E_DECLARATION,shown,"\"@+\" cannot be used with \"...\"; write \"@\"");
 Binding& binding=bindings_.emplace_back(Binding{.fn=fn,.user_data=user_data,.host=this});
-// Before the parameters, only the type of the result can have a "+".
-binding.auto_result=shown.substr(0,shown.find('(')).contains('+');
-int result=0;
-if(target==Target::function)result=engine_->RegisterGlobalFunction(registered.c_str(),asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
-else if(target==Target::method)result=engine_->RegisterObjectMethod(type_name,registered.c_str(),asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
-else result=engine_->RegisterObjectBehaviour(type_name,asBEHAVE_FACTORY,registered.c_str(),asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
+const auto attempt=[&](const char* text){
+if(target==Target::function)return engine_->RegisterGlobalFunction(text,asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
+if(target==Target::method)return engine_->RegisterObjectMethod(type_name,text,asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
+return engine_->RegisterObjectBehaviour(type_name,asBEHAVE_FACTORY,text,asFUNCTION(HostAbi::thunk),asCALL_GENERIC,&binding);
+};
+int result=asERROR;
+if(marks.auto_result!=std::string_view::npos){
+// The engine adds the reference of a "T@+" result once the thunk has returned: too late for an argument that is the result, which the thunk has
+// released by then, and wrong for the array of ret_array, which has one. So the host keeps this "+" and adds the reference in ret_object. When
+// the engine refuses the rest, it is to say so about the declaration as the plugin wrote it, below.
+std::string without(shown);
+without[marks.auto_result]=' ';
+asSFuncPtr callback;
+void* object=nullptr;
+asDWORD convention=0;
+const bool has_callback=engine_->GetMessageCallback(&callback,&object,&convention)>=0;
+engine_->ClearMessageCallback();
+result=attempt(without.c_str());
+if(has_callback)engine_->SetMessageCallback(callback,object,convention);
+binding.adds_reference=true;
+}
+if(result<0)result=attempt(declaration);
 const asIScriptFunction* function=result>=0?engine_->GetFunctionById(result):nullptr;
 if(!function){
 bindings_.pop_back();
 return fail_engine(result<0?result:asERROR,shown);
 }
 describe(binding,function);
+if(marks.auto_result!=std::string_view::npos&&(binding.result.type->GetFlags()&asOBJ_NOCOUNT))return fail(ZODIAC_E_DECLARATION,shown,"\"@+\" cannot be used for a type without reference counting");
 return ZODIAC_OK;
 }
 

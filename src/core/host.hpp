@@ -54,20 +54,24 @@ friend struct HostAbi;
 enum class Kind:std::uint8_t{other,boolean,int8,int16,int32,int64,uint8,uint16,uint32,uint64,float32,float64,string,array,object};
 struct Value{
 Kind kind=Kind::other;
-bool by_reference=false;   // primitive passed as &in/&out/&inout, or returned by reference
+bool by_reference=false;   // passed as &in/&out/&inout, or returned by reference
 bool handle=false;         // object handle (@)
 Kind element=Kind::other;  // array element kind
 asITypeInfo* type=nullptr; // object type, used to create returned arrays
-bool released=false;       // parameter: the engine releases the handle after the call (see released_after_call)
+bool template_type=false;  // the "T" of a template function: only a call knows which type it is
+bool released=false;       // parameter: the host releases the handle after the call (see HostAbi::release_arguments); a template_type when it is the kit's
 };
 // One record per generic registration; its address is the AngelScript auxiliary pointer of the function.
 struct Binding{
 zodiac_generic_fn fn;
 void* user_data;
 const Host* host;
-bool string_result=false; // returns string by value: the thunk constructs it before the call so ret_string only assigns
+bool owns=false;             // the thunk has more to do than to call fn: one of the next three
+bool string_result=false;    // returns string by value: the thunk constructs it before the call so ret_string only assigns
+bool handle_result=false;    // returns "T@"
 bool releases_handles=false; // one of params is released
-bool auto_result=false; // returns "T@+": the engine adds the result's reference itself
+bool adds_reference=false;   // the function gives ret_object no reference with the object, so the host adds the result's
+bool variadic=false;         // the last of params stands for any number of arguments
 Value result{};
 std::vector<Value> params{};
 };
@@ -83,11 +87,15 @@ enum class Target:std::uint8_t{function,method,factory};
 int register_generic(Target target,const char* type_name,const char* declaration,zodiac_generic_fn fn,void* user_data);
 int register_native(const char* declaration,void (*fn)(void));
 int register_ref_type(const char* name,void (*add_ref)(void*),void (*release)(void*));
-// A function gets a reference of its own with each handle ("T@") and is to release it. The table has no entry with which a plugin could do that
-// for the kit's types (arrays, dictionaries and so on), so the engine does it for those, once the function has returned or raised: it does
-// for a parameter declared "T@+", and released_after_call gives declaration with that "+" where it is missing. A type of
-// register_ref_type stays as the plugin declares it: it can be released by the plugin itself.
-std::string released_after_call(std::string_view declaration) const;
+// What stands behind a "T@" of a declaration that the engine alone would not get right, found with the engine's own tokenizer.
+struct HandleMarks{
+std::size_t auto_result=std::string_view::npos; // where the "+" of a "T@+" result is
+bool auto_variadic=false;                       // a "T@+ ..."
+bool written_reference=false;                   // a parameter "T@ &out", "T@ &inout" or "T@ &"
+};
+HandleMarks find_handle_marks(std::string_view declaration) const;
+// Whether type is counted and not one of register_ref_type. The table has no entry with which a plugin could add or release a reference to
+// such an object, so the host does both (HostAbi::release_arguments, HostAbi::ret_object). The plugin's own types stay the plugin's to count.
 bool is_kit_type(const asITypeInfo* type) const noexcept;
 void describe(Binding& binding,const asIScriptFunction* function) const;
 Value classify(int type_id,bool by_reference) const;
