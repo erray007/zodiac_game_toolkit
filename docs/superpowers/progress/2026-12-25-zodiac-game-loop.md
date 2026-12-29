@@ -604,6 +604,10 @@ The keyboard is done in 132fd79, fc6ac61 and fbd8628; CI run 52494352602. `Input
 
 Found, older: the case "a recursive delete racing writes into its folder" of `test_pack_mount` fails at `REQUIRE(deletes.size()>=2)` on a machine under heavy load, 16 of 40 times also without the keyboard, never alone (12 times). Not changed.
 
+CI 52494352602 on fbd8628: Windows failed on one test of 58, `build_e2e`. A game without the window must not contain the text `SDL_`, and the key name `KEY_SDL_PRIOR` brings it in; no SDL code is in the game. The test now leaves that one name out of its search. `test_input` and `test_window` passed on real Windows.
+
+2026-12-29, checked after a question of the owner how existing games use keys: existing NVGT code keeps keys in `int` and takes `int[]` from the lists, neither of which compiles here, and calls `keys_pressed()` and `keys_released()` only to throw away what is unread, which does nothing here because the lists use nothing up. NVGT declares `bool key_pressed(int key)` and `int[]@ keys_pressed()`, and its lists use up what they return. Recommended to the owner: do as NVGT in both. Point 3 below is replaced by that; not decided yet.
+
 For the owner, all built as recommended:
 
 1. A key held when the window gets the focus counts for nothing until it is pressed again. On X11 this cannot be told once the key repeats.
