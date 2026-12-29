@@ -1,0 +1,509 @@
+// Tests what a native function receives for the small values a script gives it (bool, int8, uint8, int16, uint16 and enums of those sizes), and
+// what a script makes of the ones it gets: cmake/patches/angelscript-small-arguments.patch.
+// A small value fills only the lowest bits of its slot in a script; what a native function returned leaves anything above them. Clang's functions
+// for x86-64 Linux rely on their caller to extend a small argument to 32 bits, so false arrived as true and -3 as 253 or any other number.
+// Every small value here has such a slot: the dirty_ functions return one with every bit above it wrong.
+// The "wide" functions take an int where the script's declaration says a smaller type, so they see all 32 bits of the argument, in a debug
+// build too, where the compiler's own code looks only at the value's. The "narrow" ones are of the ordinary kind, as the script knows them.
+#include "script_fixture.hpp"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+using zodiac_test::ScriptFixture;
+
+namespace {
+// Whether the caller has to extend a small argument. On the other platforms the kit is built for, the called function does it.
+#if defined(__x86_64__)&&!defined(_WIN32)
+constexpr bool caller_extends=true;
+#else
+constexpr bool caller_extends=false;
+#endif
+// More than the six integer registers of x86-64 Linux, so the last ones are on the stack, whatever comes before them.
+constexpr std::size_t argument_count=8;
+using Arguments=std::array<std::int64_t,argument_count>;
+Arguments received{};
+const void* received_receiver=nullptr;
+const void* received_object=nullptr;
+void receive(const void* receiver,const void* object,const Arguments& values)
+{
+received_receiver=receiver;
+received_object=object;
+received=values;
+}
+// More than 16 bytes, so a function returns it through a hidden pointer that comes before every argument.
+struct Block{
+std::int64_t mark;
+std::int64_t rest[3];
+};
+constexpr std::int64_t block_mark=1234567890123;
+template<class Result> Result result_of_call()
+{
+if constexpr(!std::is_void_v<Result>)return Result{block_mark,{1,2,3}};
+}
+template<class Result,class T> struct Object{
+virtual ~Object()=default;
+Result method(T a,T b,T c,T d,T e,T f,T g,T h)
+{
+receive(nullptr,this,{a,b,c,d,e,f,g,h});
+return result_of_call<Result>();
+}
+virtual Result virtual_method(T a,T b,T c,T d,T e,T f,T g,T h)
+{
+receive(nullptr,this,{a,b,c,d,e,f,g,h});
+return result_of_call<Result>();
+}
+};
+template<class Result,class T> struct Receiver{
+Result global(T a,T b,T c,T d,T e,T f,T g,T h)
+{
+receive(this,nullptr,{a,b,c,d,e,f,g,h});
+return result_of_call<Result>();
+}
+Result object_first(Object<Result,T>* object,T a,T b,T c,T d,T e,T f,T g,T h)
+{
+receive(this,object,{a,b,c,d,e,f,g,h});
+return result_of_call<Result>();
+}
+Result object_last(T a,T b,T c,T d,T e,T f,T g,T h,Object<Result,T>* object)
+{
+receive(this,object,{a,b,c,d,e,f,g,h});
+return result_of_call<Result>();
+}
+};
+template<class Result,class T> Result plain(T a,T b,T c,T d,T e,T f,T g,T h)
+{
+receive(nullptr,nullptr,{a,b,c,d,e,f,g,h});
+return result_of_call<Result>();
+}
+template<class Result,class T> Result object_first(Object<Result,T>* object,T a,T b,T c,T d,T e,T f,T g,T h)
+{
+receive(nullptr,object,{a,b,c,d,e,f,g,h});
+return result_of_call<Result>();
+}
+template<class Result,class T> Result object_last(T a,T b,T c,T d,T e,T f,T g,T h,Object<Result,T>* object)
+{
+receive(nullptr,object,{a,b,c,d,e,f,g,h});
+return result_of_call<Result>();
+}
+template<class T> void generic(asIScriptGeneric* call)
+{
+Arguments values{};
+for(asUINT index=0;index<values.size();++index){
+if constexpr(sizeof(T)==1)values[index]=static_cast<T>(call->GetArgByte(index));
+else values[index]=static_cast<T>(call->GetArgWord(index));
+}
+receive(nullptr,nullptr,values);
+}
+// Returns its argument, all 32 bits of it, of which the script takes the lowest for the value.
+std::uint32_t dirty(std::uint32_t bits)
+{
+return bits;
+}
+struct Tiny{
+std::int8_t x=0;
+std::int8_t y=0;
+};
+std::uint32_t slot=0;
+void read_slot(asIScriptGeneric* call)
+{
+slot=*static_cast<const std::uint32_t*>(call->GetAddressOfArg(0));
+}
+zodiac_host* table=nullptr;
+std::int64_t given_mark=0;
+void give_mark(std::int64_t mark)
+{
+given_mark=mark;
+}
+void check(int result,const std::string& declaration)
+{
+INFO(declaration);
+REQUIRE(result>=0);
+}
+std::string parameters(const std::string& type)
+{
+std::string text="(";
+for(std::size_t index=0;index<argument_count;++index)text.append(index?", ":"").append(type);
+return text+")";
+}
+struct SmallType{
+std::string name;
+int bits;
+bool is_signed;
+bool is_bool;
+};
+// Both ends, both sides of the sign bit, and some between.
+std::vector<std::int64_t> values_of(const SmallType& type)
+{
+if(type.is_bool)return {0,1};
+const std::int64_t half=std::int64_t{1}<<(type.bits-1);
+if(type.is_signed)return {0,1,-1,-3,half-1,-half};
+return {0,1,3,half-1,half,2*half-1};
+}
+// The slot of a script that holds value, every bit above it wrong.
+std::uint32_t dirty_bits(const SmallType& type,std::int64_t value)
+{
+const auto extended=static_cast<std::uint32_t>(static_cast<std::int32_t>(value));
+const std::uint32_t mask=(std::uint32_t{1}<<type.bits)-1;
+return (extended&mask)|(~extended&~mask);
+}
+struct Function{
+std::string call;
+const void* receiver;
+const void* object;
+bool returns_block;
+};
+struct Calls{
+ScriptFixture fixture;
+std::vector<SmallType> types;
+// By kind and type, "narrow int8".
+std::map<std::string,std::vector<Function>> functions;
+Calls()
+{
+asIScriptEngine* const engine=fixture.engine;
+check(engine->RegisterObjectType("block",sizeof(Block),asOBJ_VALUE|asOBJ_POD|asGetTypeTraits<Block>()),"block");
+check(engine->RegisterObjectProperty("block","int64 mark",asOFFSET(Block,mark)),"mark");
+check(engine->RegisterGlobalFunction("void give_mark(int64)",asFUNCTION(give_mark),asCALL_CDECL),"give_mark");
+check(engine->RegisterTypedef("alias8","int8"),"alias8");
+for(const std::string base:{"int8","uint8","int16","uint16"})check(engine->RegisterEnum(("enum_"+base).c_str(),base.c_str()),base);
+add<bool>("bool");
+add<std::int8_t>("int8");
+add<std::uint8_t>("uint8");
+add<std::int16_t>("int16");
+add<std::uint16_t>("uint16");
+add<std::int8_t>("alias8");
+add<std::int8_t>("enum_int8");
+add<std::uint8_t>("enum_uint8");
+add<std::int16_t>("enum_int16");
+add<std::uint16_t>("enum_uint16");
+}
+template<class T> void add(const std::string& type)
+{
+asIScriptEngine* const engine=fixture.engine;
+types.push_back({type,static_cast<int>(sizeof(T)*8),std::is_signed_v<T>,std::is_same_v<T,bool>});
+check(engine->RegisterGlobalFunction((type+" dirty_"+type+"(uint)").c_str(),asFUNCTION(dirty),asCALL_CDECL),type);
+check(engine->RegisterGlobalFunction(("void slot_"+type+"("+type+")").c_str(),asFUNCTION(read_slot),asCALL_GENERIC),type);
+check(engine->RegisterGlobalFunction(("void generic_"+type+parameters(type)).c_str(),asFUNCTION(generic<T>),asCALL_GENERIC),type);
+functions["generic "+type]={{"generic_"+type,nullptr,nullptr,false}};
+add_conventions<void,T>("narrow",type);
+add_conventions<Block,T>("narrow",type);
+add_conventions<void,int>("wide",type);
+add_conventions<Block,int>("wide",type);
+}
+// One function of each convention, which takes T where the script gives a type.
+template<class Result,class T> void add_conventions(const std::string& kind,const std::string& type)
+{
+using Called=Object<Result,T>;
+using Helper=Receiver<Result,T>;
+static Called object;
+static Helper receiver;
+asIScriptEngine* const engine=fixture.engine;
+constexpr bool block=!std::is_void_v<Result>;
+const std::string prefix=kind+(block?"_block_":"_")+type;
+std::vector<Function>& list=functions[kind+" "+type];
+const std::string object_type="type_"+prefix;
+const std::string object_name="object_"+prefix;
+check(engine->RegisterObjectType(object_type.c_str(),0,asOBJ_REF|asOBJ_NOCOUNT),object_type);
+check(engine->RegisterGlobalProperty((object_type+" "+object_name).c_str(),&object),object_name);
+const auto declaration=[&](const std::string& name){
+return std::string(block?"block ":"void ")+name+parameters(type);
+};
+const auto global=[&](const char* convention,const asSFuncPtr& function,asDWORD call,void* auxiliary=nullptr){
+const std::string name=prefix+"_"+convention;
+check(engine->RegisterGlobalFunction(declaration(name).c_str(),function,call,auxiliary),name);
+list.push_back({name,auxiliary,nullptr,block});
+};
+const auto method=[&](const char* convention,const asSFuncPtr& function,asDWORD call,void* auxiliary=nullptr){
+check(engine->RegisterObjectMethod(object_type.c_str(),declaration(convention).c_str(),function,call,auxiliary),prefix+" "+convention);
+list.push_back({object_name+"."+convention,auxiliary,&object,block});
+};
+global("cdecl",asFUNCTION((plain<Result,T>)),asCALL_CDECL);
+global("stdcall",asFUNCTION((plain<Result,T>)),asCALL_STDCALL);
+global("thiscall_asglobal",asMETHOD(Helper,global),asCALL_THISCALL_ASGLOBAL,&receiver);
+method("thiscall",asMETHOD(Called,method),asCALL_THISCALL);
+method("virtual_thiscall",asMETHOD(Called,virtual_method),asCALL_THISCALL);
+method("cdecl_objfirst",asFUNCTION((object_first<Result,T>)),asCALL_CDECL_OBJFIRST);
+method("cdecl_objlast",asFUNCTION((object_last<Result,T>)),asCALL_CDECL_OBJLAST);
+method("thiscall_objfirst",asMETHOD(Helper,object_first),asCALL_THISCALL_OBJFIRST,&receiver);
+method("thiscall_objlast",asMETHOD(Helper,object_last),asCALL_THISCALL_OBJLAST,&receiver);
+}
+void run(const SmallType& type,const Function& function,const Arguments& values)
+{
+std::string source="void main(){";
+std::string list;
+for(std::size_t index=0;index<values.size();++index){
+const std::string name="v"+std::to_string(index);
+source+=type.name+" "+name+"=dirty_"+type.name+"("+std::to_string(dirty_bits(type,values[index]))+");";
+list.append(index?",":"").append(name);
+}
+const std::string call=function.call+"("+list+")";
+source+=function.returns_block?"block b="+call+";give_mark(b.mark);}":call+";}";
+INFO(source);
+received.fill(-1);
+received_receiver=received_object=&received;
+given_mark=0;
+REQUIRE(fixture.run(source.c_str(),"void main()")==asEXECUTION_FINISHED);
+CHECK(received==values);
+CHECK(received_receiver==function.receiver);
+CHECK(received_object==function.object);
+CHECK(given_mark==(function.returns_block?block_mark:0));
+}
+// Every function of a kind, for every small type. Every value comes to every place, in a register or on the stack.
+void run_all(const std::string& kind,std::size_t functions_of_each_type)
+{
+for(const SmallType& type:types){
+const std::vector<Function>& list=functions.at(kind+" "+type.name);
+REQUIRE(list.size()==functions_of_each_type);
+const std::vector<std::int64_t> choices=values_of(type);
+for(std::size_t start=0;start<choices.size();++start){
+Arguments values{};
+for(std::size_t index=0;index<values.size();++index)values[index]=choices[(start+index)%choices.size()];
+for(const Function& function:list)run(type,function,values);
+}
+}
+}
+};
+constexpr const char* mixed_parameters="(bool, float, int8, double, int, uint8, int64, int16, float, uint16, bool)";
+constexpr const char* mixed_arguments="(b,1.5f,i,-2.25,-70000,u,-5000000000,s,-0.5f,w,t);return \"\";";
+const std::string mixed_values="0 -3 -70000 200 -5000000000 -300 60000 1, 6 -9 -2";
+std::string mixed;
+template<class Bool,class Int8,class Uint8,class Int16,class Uint16> void receive_mixed(Bool a,float b,Int8 c,double d,int e,Uint8 f,std::int64_t g,Int16 h,float i,Uint16 j,Bool k)
+{
+mixed.clear();
+for(const std::int64_t value:{std::int64_t{a},std::int64_t{c},std::int64_t{e},std::int64_t{f},g,std::int64_t{h},std::int64_t{j},std::int64_t{k}})mixed.append(mixed.empty()?"":" ").append(std::to_string(value));
+// Every fraction here is a quarter.
+mixed.append(", ").append(std::to_string(static_cast<int>(b*4))).append(" ").append(std::to_string(static_cast<int>(d*4))).append(" ").append(std::to_string(static_cast<int>(i*4)));
+}
+// The body gets b (false), t (true), i (-3), u (200), s (-300) and w (60000), all in dirty slots.
+std::string with_dirty_values(ScriptFixture& fixture,const std::string& body,const std::string& globals={})
+{
+const std::string source=globals+"\nstring main(){bool b=dirty_bool(4294967040),t=dirty_bool(4294967041);int8 i=dirty_int8(253);uint8 u=dirty_uint8(4294967240);int16 s=dirty_int16(65236);uint16 w=dirty_uint16(4294961760);"+body+"}";
+INFO(source);
+REQUIRE(fixture.run(source.c_str(),"string main()")==asEXECUTION_FINISHED);
+return fixture.returned_string();
+}
+}
+
+TEST_CASE("a small value a native function returned has a slot with other bits above it")
+{
+// Else no other test here would show anything.
+Calls calls;
+for(const SmallType& type:calls.types){
+for(const std::int64_t value:values_of(type)){
+const std::uint32_t bits=dirty_bits(type,value);
+const std::string source="void main(){"+type.name+" v=dirty_"+type.name+"("+std::to_string(bits)+");slot_"+type.name+"(v);}";
+INFO(source);
+slot=0;
+REQUIRE(calls.fixture.run(source.c_str(),"void main()")==asEXECUTION_FINISHED);
+CHECK(slot==bits);
+CHECK(slot!=static_cast<std::uint32_t>(static_cast<std::int32_t>(value)));
+}
+}
+}
+
+TEST_CASE("a native function of any convention receives the small values of a script")
+{
+Calls().run_all("narrow",18);
+}
+
+TEST_CASE("a function of the generic convention receives the small values of a script")
+{
+Calls().run_all("generic",1);
+}
+
+TEST_CASE("the engine extends small arguments to 32 bits where the caller has to"*doctest::skip(!caller_extends))
+{
+Calls().run_all("wide",18);
+}
+
+TEST_CASE("small arguments between others leave those alone")
+{
+Calls calls;
+asIScriptEngine* const engine=calls.fixture.engine;
+check(engine->RegisterGlobalFunction((std::string("void narrow")+mixed_parameters).c_str(),asFUNCTION((receive_mixed<bool,std::int8_t,std::uint8_t,std::int16_t,std::uint16_t>)),asCALL_CDECL),"narrow");
+check(engine->RegisterGlobalFunction((std::string("void wide")+mixed_parameters).c_str(),asFUNCTION((receive_mixed<int,int,int,int,int>)),asCALL_CDECL),"wide");
+for(const std::string name:{"narrow","wide"}){
+if(name=="wide"&&!caller_extends)continue;
+CAPTURE(name);
+mixed.clear();
+with_dirty_values(calls.fixture,name+mixed_arguments);
+CHECK(mixed==mixed_values);
+}
+}
+
+TEST_CASE("small arguments among references, a \"?\", a handle and a small object are found, and those left alone")
+{
+Calls calls;
+asIScriptEngine* const engine=calls.fixture.engine;
+using Small=std::conditional_t<caller_extends,int,std::int8_t>;
+using Flag=std::conditional_t<caller_extends,int,bool>;
+static std::string seen;
+static int counted=0;
+check(engine->RegisterObjectType("counted",0,asOBJ_REF|asOBJ_NOCOUNT),"counted");
+check(engine->RegisterGlobalProperty("counted the_counted",&counted),"the_counted");
+check(engine->RegisterObjectType("tiny",sizeof(Tiny),asOBJ_VALUE|asOBJ_POD|asOBJ_APP_CLASS_ALLINTS|asGetTypeTraits<Tiny>()),"tiny");
+check(engine->RegisterObjectProperty("tiny","int8 x",asOFFSET(Tiny,x)),"x");
+check(engine->RegisterObjectProperty("tiny","int8 y",asOFFSET(Tiny,y)),"y");
+constexpr void (*take)(const zodiac::String&,Flag,const void*,int,Small,const int*,Small,double,Flag,Small)=[](const zodiac::String& text,Flag a,const void* any,int any_type,Small b,const int* handle,Small c,double d,Flag e,Small f){
+seen=std::string(text.bytes())+(any_type==asTYPEID_INT32?std::to_string(*static_cast<const int*>(any)):"?")+(handle==&counted?" handle":" ?");
+for(const int value:{int{a},int{b},int{c},static_cast<int>(d),int{e},int{f}})seen.append(" ").append(std::to_string(value));
+};
+check(engine->RegisterGlobalFunction("void take(const string &in, bool, const ?&in, int8, counted@, enum_int8, double, bool, int8)",asFUNCTION(take),asCALL_CDECL),"take");
+with_dirty_values(calls.fixture,"take(\"text \",b,42,i,the_counted,enum_int8(i),5,t,i);return \"\";");
+CHECK(seen=="text 42 handle 0 -3 -3 5 1 -3");
+constexpr void (*take_tiny)(const std::int8_t&,Tiny,Small)=[](const std::int8_t& reference,Tiny tiny,Small value){
+seen=std::to_string(reference)+" "+std::to_string(tiny.x)+" "+std::to_string(tiny.y)+" "+std::to_string(value);
+};
+check(engine->RegisterGlobalFunction("void take_tiny(const int8 &in, tiny, int8)",asFUNCTION(take_tiny),asCALL_CDECL),"take_tiny");
+with_dirty_values(calls.fixture,"tiny a;a.x=5;a.y=-6;take_tiny(i,a,i);return \"\";");
+CHECK(seen=="-3 5 -6 -3");
+}
+
+TEST_CASE("a method of a template's instance receives a small argument")
+{
+// The engine registers the methods of an instance itself. A native one cannot take a T by value.
+Calls calls;
+asIScriptEngine* const engine=calls.fixture.engine;
+static int box=0;
+constexpr void* (*make)(asITypeInfo*)=[](asITypeInfo*)->void*{return &box;};
+using Small=std::conditional_t<caller_extends,int,std::int16_t>;
+static std::int64_t given=0;
+constexpr void (*give)(const void*,Small,void*)=[](const void*,Small value,void*){given=value;};
+check(engine->RegisterObjectType("box<class T>",0,asOBJ_REF|asOBJ_NOCOUNT|asOBJ_TEMPLATE),"box");
+check(engine->RegisterObjectBehaviour("box<T>",asBEHAVE_FACTORY,"box<T>@ f(int&in)",asFUNCTION(make),asCALL_CDECL),"factory");
+check(engine->RegisterObjectMethod("box<T>","void give(const T &in, int16)",asFUNCTION(give),asCALL_CDECL_OBJLAST),"give");
+with_dirty_values(calls.fixture,"box<int16> x;x.give(1,s);return \"\";");
+CHECK(given==-300);
+}
+
+TEST_CASE("a bool with any byte but 0 is true to a native function, as it is to the script"*doctest::skip(!caller_extends))
+{
+Calls calls;
+const std::string source="void main(){bool v=dirty_bool(4294967168);"+calls.functions.at("wide bool").front().call+"(v,v,v,v,v,v,v,v);}";
+INFO(source);
+received.fill(-1);
+REQUIRE(calls.fixture.run(source.c_str(),"void main()")==asEXECUTION_FINISHED);
+for(const std::int64_t value:received)CHECK(value==1);
+}
+
+TEST_CASE("a small argument the application gives a script reaches a native function")
+{
+Calls calls;
+ScriptFixture& fixture=calls.fixture;
+asIScriptModule* const module=fixture.engine->GetModule("test",asGM_ALWAYS_CREATE);
+const std::string call=calls.functions.at(caller_extends?"wide int8":"narrow int8").front().call;
+const std::string word_call=calls.functions.at(caller_extends?"wide int16":"narrow int16").front().call;
+const std::string source="void bytes(int8 a){"+call+"(a,a,a,a,a,a,a,a);}void words(int16 a){"+word_call+"(a,a,a,a,a,a,a,a);}int8 back(int a){return dirty_int8(a);}bool back_bool(uint a){return dirty_bool(a);}";
+REQUIRE(module->AddScriptSection("test",source.c_str())>=0);
+REQUIRE(module->Build()>=0);
+asIScriptContext* const context=fixture.engine->CreateContext();
+const auto prepare=[&](const char* name){
+REQUIRE(context->Prepare(module->GetFunctionByName(name))>=0);
+};
+// The slot holds what an earlier call left there.
+prepare("bytes");
+*static_cast<std::uint32_t*>(context->GetAddressOfArg(0))=0x55555555;
+REQUIRE(context->SetArgByte(0,static_cast<asBYTE>(-3))>=0);
+REQUIRE(context->Execute()==asEXECUTION_FINISHED);
+for(const std::int64_t value:received)CHECK(value==-3);
+prepare("words");
+*static_cast<std::uint32_t*>(context->GetAddressOfArg(0))=0x55555555;
+REQUIRE(context->SetArgWord(0,static_cast<asWORD>(-300))>=0);
+REQUIRE(context->Execute()==asEXECUTION_FINISHED);
+for(const std::int64_t value:received)CHECK(value==-300);
+// And back: the application reads only the value's own bits.
+prepare("back");
+REQUIRE(context->SetArgDWord(0,0x555555FD)>=0);
+REQUIRE(context->Execute()==asEXECUTION_FINISHED);
+CHECK(static_cast<std::int8_t>(context->GetReturnByte())==-3);
+prepare("back_bool");
+REQUIRE(context->SetArgDWord(0,0x55555500)>=0);
+REQUIRE(context->Execute()==asEXECUTION_FINISHED);
+CHECK(context->GetReturnByte()==0);
+context->Release();
+}
+
+TEST_CASE("a script computes with the value of a small variable only")
+{
+Calls calls;
+ScriptFixture& fixture=calls.fixture;
+// Numbers go to the native side as int, which has no other bits, so a wrong text is not taken for a wrong value here.
+CHECK(with_dirty_values(fixture,"int a=i,c=u,d=s,e=w;return a+\",\"+c+\",\"+d+\",\"+e+\",\"+double(i)+\",\"+int64(s)+\",\"+(i*2)+\",\"+(u+1)+\",\"+int(-s)+\",\"+(w>>4);")=="-3,200,-300,60000,-3,-300,-6,201,300,3750");
+CHECK(with_dirty_values(fixture,"int8 a=i;a+=1;++a;uint8 c=u;c-=1;int d=a,e=c;return d+\",\"+e+\",\"+(i<0?1:0)+(u>199?1:0)+(i==-3?1:0)+(s!=-300?1:0)+(w<=60000?1:0);")=="-1,199,11101");
+CHECK(with_dirty_values(fixture,"string r;if(b)r+=\"if \";if(!b)r+=\"not \";if(b==t)r+=\"equal \";if(b!=false)r+=\"unequal \";if(b^^t)r+=\"xor \";if(b^^false)r+=\"xor2 \";if(b&&t)r+=\"and \";if(b||t)r+=\"or \";if(b||b)r+=\"or2 \";"
+"r+=b?\"yes \":\"no \";while(b){r+=\"while \";break;}do{r+=\"do \";}while(b);for(;b;)r+=\"for \";switch(i){case -3:r+=\"case \";break;default:r+=\"default \";}return r;")=="not xor or no do case ");
+CHECK(with_dirty_values(fixture,"return pick(b)+pick(t)+pick(same(b))+pick(same(t));","string pick(bool v){return v?\"1\":\"0\";}bool same(bool v){return v;}")=="0101");
+}
+
+TEST_CASE("what a script stores of a small variable is its value")
+{
+Calls calls;
+ScriptFixture& fixture=calls.fixture;
+const std::string globals="bool gb=true;int8 gi;int16 gs;class Kept{bool b=true;int8 i;uint8 u;int16 s;uint16 w;}string pick(bool v){return v?\"1\":\"0\";}";
+CHECK(with_dirty_values(fixture,"gb=b;gi=i;gs=s;Kept k;k.b=b;k.i=i;k.u=u;k.s=s;k.w=w;Kept c=k;return pick(gb)+int(gi)+\",\"+int(gs)+\"|\"+pick(c.b)+int(c.i)+\",\"+int(c.u)+\",\"+int(c.s)+\",\"+int(c.w);",globals)=="0-3,-300|0-3,200,-300,60000");
+CHECK(with_dirty_values(fixture,"array<bool> x={t,b,t};x.insert_last(b);x[0]=b;array<int8> y={5,i};y.insert_last(i);y[0]=i;array<int16> z(2,s);return pick(x[0])+pick(x[1])+pick(x[2])+pick(x[3])+x.find(b)+\"|\"+int(y[0])+int(y[1])+int(y[2])+y.find(i)+\"|\"+int(z[0])+int(z[1]);",globals)=="00100|-3-3-30|-300-300");
+// The save file of a game: the dictionary, the text it serializes to, and what comes back from it, from a file too.
+CHECK(with_dirty_values(fixture,"dictionary d={{\"listed\",b}};d.set(\"set\",b);d[\"index\"]=b;d.set(\"true\",t);d.set(\"i\",i);d[\"u\"]=u;d.set(\"s\",s);d[\"w\"]=w;array<bool> x={b,t};d.set(\"x\",@x);array<int8> y={i};d.set(\"y\",@y);"
+"write_file(\"save.txt\",d.serialize());return read_file(\"save.txt\");",globals)=="zodiac-dictionary 1\nbool \"listed\" false\nbool \"set\" false\nbool \"index\" false\nbool \"true\" true\nint64 \"i\" -3\nint64 \"u\" 200\nint64 \"s\" -300\nint64 \"w\" 60000\narray<bool> \"x\" 2\nfalse\ntrue\narray<int8> \"y\" 1\n-3\n");
+CHECK(with_dirty_values(fixture,"dictionary d;d.set(\"b\",b);d.set(\"i\",i);d.set(\"s\",s);dictionary e;e.deserialize(d.serialize());bool rb=true;int8 ri=0;int64 rs=0;e.get(\"b\",rb);e.get(\"i\",ri);e.get(\"s\",rs);return pick(rb)+int(ri)+rs;",globals)=="0-3-300");
+}
+
+TEST_CASE("the text of a small variable is that of its value")
+{
+Calls calls;
+ScriptFixture& fixture=calls.fixture;
+const std::string expected="false,true,-3,200,-300,60000";
+CHECK(with_dirty_values(fixture,"return b+\",\"+t+\",\"+i+\",\"+u+\",\"+s+\",\"+w;")==expected);
+CHECK(with_dirty_values(fixture,"return \"\"+b+\",\"+t+\",\"+i+\",\"+u+\",\"+s+\",\"+w;")==expected);
+CHECK(with_dirty_values(fixture,"return string(b)+\",\"+string(t)+\",\"+string(i)+\",\"+string(u)+\",\"+string(s)+\",\"+string(w);")==expected);
+CHECK(with_dirty_values(fixture,"string r;r+=b;r+=\",\";r+=t;r+=\",\";r+=i;r+=\",\";r+=u;r+=\",\";r+=s;r+=\",\";r+=w;return r;")==expected);
+CHECK(with_dirty_values(fixture,"string f,v;f=b;v=i;return f+v;")=="false-3");
+CHECK(with_dirty_values(fixture,"return format(\"{},{},{},{},{},{}\",b,t,i,u,s,w);")==expected);
+// An operator of the script's own leaves such a slot too.
+CHECK(with_dirty_values(fixture,"int8 a=3;uint8 c=200;return string(-a)+\",\"+string(-s)+\",\"+string(~c)+\",\"+string(~w);")=="-3,300,55,5535");
+}
+
+TEST_CASE("the kit's functions take a false option for false")
+{
+Calls calls;
+ScriptFixture& fixture=calls.fixture;
+CHECK(with_dirty_values(fixture,"return \"aaa\".replace(\"a\",\"b\",b)+\"|\"+\"x,,y\".split(\",\",b).length();")=="baa|2");
+CHECK(with_dirty_values(fixture,"dictionary inner={{\"z\",1},{\"a\",2}};dictionary d={{\"y\",@inner}};d.sort_keys(b);return inner.keys().join(\"\");")=="za");
+CHECK(with_dirty_values(fixture,"bool made=create_directory(\"deep/deeper\",b);return made?\"made\":last_file_error();")=="cannot create \"deep/deeper\": file not found");
+// A folder with a player's files in it.
+CHECK(with_dirty_values(fixture,"create_directory(\"saves\");write_file(\"saves/player.txt\",\"x\");bool gone=delete_directory(\"saves\",b);return (gone?\"deleted\":\"kept\")+read_file(\"saves/player.txt\");")=="keptx");
+CHECK(with_dirty_values(fixture,"pack p;bool made=p.open(\"new.zpk\",\"k\",b);return (made?\"made\":\"not made\")+(file_exists(\"new.zpk\")?\", there\":\"\");")=="not made");
+CHECK(with_dirty_values(fixture,"pack p;p.open(\"mounted.zpk\",\"k\",true);mount_pack(p,\"game:/\",b);bool written=write_file(\"game:/x.txt\",\"x\");return written?\"written\":\"read-only\";")=="read-only");
+}
+
+TEST_CASE("a plugin's native function receives small values")
+{
+Calls calls;
+ScriptFixture& fixture=calls.fixture;
+const std::string declaration=std::string("void plugin_mixed")+mixed_parameters;
+REQUIRE(fixture.abi()->register_native_function(fixture.abi(),declaration.c_str(),caller_extends?reinterpret_cast<void(*)(void)>(&receive_mixed<int,int,int,int,int>):reinterpret_cast<void(*)(void)>(&receive_mixed<bool,std::int8_t,std::uint8_t,std::int16_t,std::uint16_t>))==ZODIAC_OK);
+mixed.clear();
+with_dirty_values(fixture,std::string("plugin_mixed")+mixed_arguments);
+CHECK(mixed==mixed_values);
+}
+
+TEST_CASE("a plugin's function reads and returns small values through the host's table")
+{
+Calls calls;
+ScriptFixture& fixture=calls.fixture;
+table=fixture.abi();
+// The slot of what it returns has nothing above the value but zeros; the ones it reads are dirty.
+REQUIRE(table->register_function(table,"int8 plugin_int8(int8)",[](zodiac_call* call){table->ret_int32(call,table->arg_int32(call,0));},nullptr)==ZODIAC_OK);
+REQUIRE(table->register_function(table,"uint8 plugin_uint8(uint8)",[](zodiac_call* call){table->ret_int64(call,table->arg_int64(call,0));},nullptr)==ZODIAC_OK);
+REQUIRE(table->register_function(table,"int16 plugin_int16(int16)",[](zodiac_call* call){table->ret_double(call,table->arg_double(call,0));},nullptr)==ZODIAC_OK);
+REQUIRE(table->register_function(table,"uint16 plugin_uint16(uint16)",[](zodiac_call* call){table->ret_int32(call,table->arg_int32(call,0));},nullptr)==ZODIAC_OK);
+REQUIRE(table->register_function(table,"bool plugin_bool(bool)",[](zodiac_call* call){table->ret_bool(call,table->arg_bool(call,0));},nullptr)==ZODIAC_OK);
+CHECK(with_dirty_values(fixture,"int8 ri=plugin_int8(i);uint8 ru=plugin_uint8(u);int16 rs=plugin_int16(s);uint16 rw=plugin_uint16(w);bool rb=plugin_bool(b),rt=plugin_bool(t);"
+"return (rb?\"1\":\"0\")+(rt?\"1\":\"0\")+int(ri)+\",\"+int(ru)+\",\"+int(rs)+\",\"+int(rw)+\"|\"+rb+rt+ri+ru+rs+rw;")=="01-3,200,-300,60000|falsetrue-3200-30060000");
+table=nullptr;
+}

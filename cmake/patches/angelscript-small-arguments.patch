@@ -1,0 +1,123 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-null-object.patch.
+
+A bool, an 8 bit or a 16 bit integer that a script passes by value reached a native function on x86-64 Linux with whatever the script's stack
+held above it: false could arrive as true and int8(-3) as 253. Only the value's own bits of such a slot count to the script. What a native function
+returned leaves anything above them, and so do the script's own "-" and "~"; a small negative number with zeros above it lacks its sign there.
+
+The x86-64 ABI does not say who extends a small argument (https://groups.google.com/g/x86-64-abi/c/h7FFh30oS3s). Clang marks it "signext" or
+"zeroext": its callers extend it to 32 bits, and its functions may use all 32 bits of the register. So whether a call went wrong depended on the
+code of the called function, and a debug build hardly ever showed it. GCC's functions extend it themselves, and so do clang's for Windows (x64 and
+arm64) and for arm64 Linux.
+
+With this patch the caller extends it, for every calling convention, in a register and on the stack: with its sign if it has one, a bool to 0 or 1,
+an enum as the type below it. Which arguments of a function are small is found out when it is registered, so a call without any only looks whether
+there are some.
+
+diff --git a/angelscript/source/as_callfunc.cpp b/angelscript/source/as_callfunc.cpp
+--- a/angelscript/source/as_callfunc.cpp
++++ b/angelscript/source/as_callfunc.cpp
+@@ -501,11 +501,21 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
+
+ 	// Prepare the clean up instructions for the function arguments
+ 	internal->cleanArgs.SetLength(0);
++	internal->smallArgs.SetLength(0);
+ 	int offset = 0;
+ 	for( n = 0; n < func->parameterTypes.GetLength(); n++ )
+ 	{
+ 		asCDataType &dt = func->parameterTypes[n];
+
++// Zodiac (altered source): remember the arguments that a native call may have to extend to 32 bits.
++		if( dt.IsPrimitive() && !dt.IsReference() && dt.GetSizeInMemoryBytes() < 4 )
++		{
++			asSSystemFunctionInterface::SSmall small;
++			small.type = dt.IsEnumType() ? CastToEnumType(dt.GetTypeInfo())->enumType.GetTokenType() : dt.GetTokenType();
++			small.off  = offset;
++			internal->smallArgs.PushLast(small);
++		}
++
+ #if defined(COMPLEX_OBJS_PASSED_BY_REF) || defined(AS_LARGE_OBJS_PASSED_BY_REF)
+ 		bool needFree = false;
+ #ifdef COMPLEX_OBJS_PASSED_BY_REF
+diff --git a/angelscript/source/as_callfunc.h b/angelscript/source/as_callfunc.h
+--- a/angelscript/source/as_callfunc.h
++++ b/angelscript/source/as_callfunc.h
+@@ -40,6 +40,7 @@
+ #define AS_CALLFUNC_H
+
+ #include "as_array.h"
++#include "as_tokendef.h"
+
+ BEGIN_AS_NAMESPACE
+
+@@ -119,6 +120,14 @@ struct asSSystemFunctionInterface
+ 	};
+ 	asCArray<SClean>     cleanArgs;
+
++// Zodiac (altered source): the arguments whose value is less than 32 bits.
++	struct SSmall
++	{
++		eTokenType type; // ttBool, ttInt8, ttUInt8, ttInt16 or ttUInt16, for an enum the one below it
++		int off;         // argument offset on the stack
++	};
++	asCArray<SSmall>     smallArgs;
++
+ 	asSSystemFunctionInterface()
+ 	{
+ 		Clear();
+@@ -146,6 +155,7 @@ struct asSSystemFunctionInterface
+
+ 		paramAutoHandles.SetLength(0);
+ 		cleanArgs.SetLength(0);
++		smallArgs.SetLength(0);
+ 	}
+
+ 	asSSystemFunctionInterface &operator=(const asSSystemFunctionInterface &in)
+@@ -164,6 +174,7 @@ struct asSSystemFunctionInterface
+ 		auxiliary           = in.auxiliary;
+
+ 		cleanArgs           = in.cleanArgs;
++		smallArgs           = in.smallArgs;
+ 		paramAutoHandles    = in.paramAutoHandles;
+
+ 		return *this;
+diff --git a/angelscript/source/as_callfunc_x64_gcc.cpp b/angelscript/source/as_callfunc_x64_gcc.cpp
+--- a/angelscript/source/as_callfunc_x64_gcc.cpp
++++ b/angelscript/source/as_callfunc_x64_gcc.cpp
+@@ -175,6 +175,25 @@ static inline bool IsVariableArgument( asCDataType type )
+ 	return ( type.GetTokenType() == ttQuestion ) ? true : false;
+ }
+
++// Zodiac (altered source): extends every bool, 8 bit and 16 bit integer among the arguments to the 32 bits of its place on the script's stack. What
++// is above such a value there may be anything. The ABI does not say who extends an argument; functions compiled by clang rely on their caller.
++static void ExtendSmallArguments( const asCArray<asSSystemFunctionInterface::SSmall> &smallArgs, asDWORD *args )
++{
++	const asSSystemFunctionInterface::SSmall *small = smallArgs.AddressOf();
++	for( asUINT n = smallArgs.GetLength(); n > 0; n--, small++ )
++	{
++		asDWORD &arg = args[small->off];
++		switch( small->type )
++		{
++		case ttBool:   arg = asBYTE(arg) != 0;      break;
++		case ttInt8:   arg = asDWORD(asINT8(arg));  break;
++		case ttUInt8:  arg = asBYTE(arg);           break;
++		case ttInt16:  arg = asDWORD(asINT16(arg)); break;
++		default:       arg = asWORD(arg);           break;
++		}
++	}
++}
++
+ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObject)
+ {
+ 	asCScriptEngine            *engine             = context->m_engine;
+@@ -211,6 +230,10 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 		func = vftable[FuncPtrToUInt(asFUNCTION_t(func)) >> 3];
+ 	}
+
++// Zodiac (altered source): see ExtendSmallArguments.
++	if( sysFunc->smallArgs.GetLength() )
++		ExtendSmallArguments(sysFunc->smallArgs, args);
++
+ 	// Determine the type of the arguments, and prepare the input array for the X64_CallFunction
+ 	asQWORD  paramBuffer[X64_CALLSTACK_SIZE] = { 0 };
+ 	asBYTE	 argsType[X64_CALLSTACK_SIZE] = { 0 };
