@@ -663,6 +663,14 @@ Review of 6624920..d13324a: **not ready**. The mechanism holds: 3234 random stop
 - Important: when the loop without a `wait` calls a function again and again, the warning names a loop inside that function, and `loop.md` then puts the `wait` in the wrong place.
 - Minor: the warning can end a game with SIGPIPE when nobody reads its output; the warning that the watchdog cannot start is not documented; `test_cli.py` and `test_build.py` depend on the machine's speed; a note in `loop.md` is untrue below 8 ms; one planted fault needs a test.
 
+All of it is done in the three commits before the one that adds this line, not reviewed yet.
+
+- A stretch is checked at 1, 2, 4, 10 and so on up to 1000 times the limit. At 10 and 100 times, a place that is known is reported once more, with the longer time in the text. So an endless loop gives three lines, at 250 ms, 2.5 s and 25 s, and slow work in every turn no stream.
+- When a check is due, the script calls back at every statement for a short time. A loop shows by a statement that comes again within one call, and the outermost loop that took the time is named, a slow `sort` by its own line.
+- Only the watchdog's own warning is kept from ending a game whose output nobody reads.
+- Reported: 52 of 52 in linux-debug and linux-release; about 50 planted faults all caught in the end; 16 000 random scripts the same with and without looks; 3213 real stops, none lost; clean under AddressSanitizer; no measurable cost for scripts that are never slow, and an endless loop runs at full speed outside the traced time. The Windows cross-build has no warnings and was not run. Most of the new tests were written after the code; the planted faults are the check on them.
+- For the owner, both recommended as built: the three lines for an endless loop; and that slow work of over 2.5 s takes up to about a second longer while it is traced, once per place and only in `zodiac run`.
+
 Found again on the way, older: the leak of locals behind a caught exception (see "two AngelScript bugs" above) needs less than was thought. One `try` that catches is enough when a block before it in the same function had a local variable of the same type: 2000 calls destroyed 2000 of 4000 objects. That matters for servers. Recommended: fix it; the owner is being asked.
 
 For the owner:
