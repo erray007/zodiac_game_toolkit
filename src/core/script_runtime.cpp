@@ -4,6 +4,10 @@
 #include <core/project_file.hpp>
 #include <core/text.hpp>
 #include <core/library/library.hpp>
+#if !defined(ZODIAC_RELEASE)
+#include <core/loop/watchdog.hpp>
+#include <optional>
+#endif
 #include <core/types/array.hpp>
 #include <core/types/dictionary.hpp>
 #include <core/types/string_binding.hpp>
@@ -512,7 +516,18 @@ loop::GameHost& host;
 const WindowScope window{loop_host_};
 // restart_as_admin may end the game while main() runs here, and at no other time.
 system_.main_context=loop_.main_context_slot();
-const loop::MainEnd end=loop_.run_main(main_);
+loop::MainEnd end;
+{
+#if !defined(ZODIAC_RELEASE)
+std::optional<loop::Watchdog> watchdog;
+std::optional<loop::WatchdogThread> watching;
+if(watchdog_ms_>0){
+watchdog.emplace(loop_,diagnostics_,watchdog_ms_);
+watching.emplace(*watchdog,diagnostics_);
+}
+#endif
+end=loop_.run_main(main_);
+}
 system_.main_context=nullptr;
 asIScriptContext* const context=loop_.main_context();
 int result=1;

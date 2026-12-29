@@ -29,6 +29,13 @@ else()
 set(ZODIAC_PRIVATE_HEAP_CHECKED OFF)
 endif()
 add_test(NAME test_no_test_hooks COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DHOOKS=${ZODIAC_HOOKS_EXPECTED}" "-DPRIVATE_HEAP=${ZODIAC_PRIVATE_HEAP_CHECKED}" "-DARCHIVES=$<TARGET_FILE:zodiac_core>|$<TARGET_FILE:zodiac_core_release>" "-DBINARIES=$<TARGET_FILE:zodiac>|$<TARGET_FILE:bench_types>" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_test_hooks.cmake")
+# The watchdog is for zodiac run only. bench_types and, where there is one, stub_game link the release core.
+if(WIN32)
+set(ZODIAC_WATCHDOG_GAMES "$<TARGET_FILE:bench_types>")
+else()
+set(ZODIAC_WATCHDOG_GAMES "$<TARGET_FILE:bench_types>|$<TARGET_FILE:stub_game>")
+endif()
+add_test(NAME test_release_has_no_watchdog COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DDEVELOPMENT=$<TARGET_FILE:zodiac_core>" "-DRELEASE=$<TARGET_FILE:zodiac_core_release>" "-DGAMES=${ZODIAC_WATCHDOG_GAMES}" "-DTOOL=$<TARGET_FILE:zodiac>" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_watchdog.cmake")
 # A Windows release link starts with the functions of cmake/release_order.txt (ZODIAC_RELEASE_ORDER), read from bench_types' map; test_linker
 # runs the same check on the maps of the games it links.
 if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT ZODIAC_RELEASE_ORDER_FILE STREQUAL "")
@@ -180,6 +187,7 @@ target_compile_definitions(test_script_runtime PRIVATE
 )
 add_dependencies(test_script_runtime zodiac_mod_example zodiac_mod_ref_object)
 zodiac_add_test(test_loop SOURCES test_loop.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_watchdog SOURCES test_watchdog.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_on_exit SOURCES test_on_exit.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_input SOURCES test_input.cpp script_fixture.hpp LIBRARIES zodiac_core)
 # Opens windows of SDL's dummy driver, and on Windows a real one.

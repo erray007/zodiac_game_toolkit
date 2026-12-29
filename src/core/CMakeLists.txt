@@ -61,8 +61,9 @@ target_link_libraries(${name} PUBLIC shell32)
 endif()
 zodiac_target_warnings(${name})
 endfunction()
-# pe_imports is for zodiac build only (shipping the DLLs dynamic modules import), so release executables' core leaves it out.
-zodiac_core_target(zodiac_core ${ZODIAC_CORE_SOURCES} pe_imports.cpp pe_imports.hpp)
+# pe_imports is for zodiac build only (shipping the DLLs dynamic modules import) and the watchdog, with signals_held, for zodiac run only, so
+# release executables' core leaves them out (test_release_has_no_watchdog).
+zodiac_core_target(zodiac_core ${ZODIAC_CORE_SOURCES} pe_imports.cpp pe_imports.hpp loop/watchdog.cpp loop/watchdog.hpp ${PROJECT_SOURCE_DIR}/src/platform/${ZODIAC_PLATFORM_DIR}/signals_held.cpp ${PROJECT_SOURCE_DIR}/src/platform/signals_held.hpp)
 zodiac_core_target(zodiac_core_release ${ZODIAC_CORE_SOURCES} static_modules.cpp)
 target_compile_definitions(zodiac_core_release PUBLIC ZODIAC_RELEASE=1)
 # Like every target, the release core is unoptimized in Debug builds so it stays debuggable; the hello size gate (at most

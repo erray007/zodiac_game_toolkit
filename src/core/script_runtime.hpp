@@ -76,6 +76,11 @@ void set_window_part(window::WindowPartFactory factory) noexcept{window_part_=fa
 // The release stub, after pack::mount_release mounted a writable release pack: the storage compact_release_pack compacts, and its
 // name in texts (core/vfs/files.hpp, set_release_pack).
 void set_release_pack(std::shared_ptr<pack::PackStorage> storage,std::string name);
+#if !defined(ZODIAC_RELEASE)
+// Development core only: run() warns where the script works for more than limit_ms milliseconds without waiting (core/loop/watchdog.hpp).
+// 0 turns it off, as it is at first: only zodiac run asks for it, so no other tool or test gets lines that depend on the machine's speed.
+void set_watchdog(int limit_ms) noexcept{watchdog_ms_=limit_ms;}
+#endif
 using ModuleCheck=std::function<int(std::span<const zodiac_module_info* const> loaded)>;
 // check, when given, runs as in load_bytecode: after the modules are loaded and before any of them registers (zodiac build's static link checks).
 // compile_failed, when given, is set false at the start and true only when the exit is 1 because the scripts did not compile (a section could not be added
@@ -158,6 +163,9 @@ bool without_line;
 };
 // While set, engine messages are kept here instead of being reported (load_bytecode decides afterwards whether they are meaningful).
 std::vector<HeldMessage>* held_messages_=nullptr;
+#if !defined(ZODIAC_RELEASE)
+int watchdog_ms_=0;
+#endif
 };
 // Makes root (dev: the project root, release: the executable's folder) the process's working directory, so relative file access behaves the same in both.
 // Returns 0, or 2 after reporting "error: cannot use "<root>" as the working directory: <reason>".

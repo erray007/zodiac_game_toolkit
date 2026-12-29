@@ -2,6 +2,9 @@
 #include <core/loop/scheduler.hpp>
 #include <core/diagnostics.hpp>
 #include <core/loop/coroutine.hpp>
+#if !defined(ZODIAC_RELEASE)
+#include <core/loop/watchdog.hpp>
+#endif
 #include <core/types/dictionary.hpp>
 #include <core/types/script_guard.hpp>
 #include <angelscript.h>
@@ -33,6 +36,24 @@ std::int64_t deadline=0;
 if(__builtin_mul_overflow(milliseconds,std::int64_t{1000},&span)||__builtin_add_overflow(now_us,span,&deadline))return std::numeric_limits<std::int64_t>::max();
 return deadline;
 }
+#if !defined(ZODIAC_RELEASE)
+// Tells the watchdog, if there is one, that scripts may run for as long as it lives.
+class Stretch{
+public:
+explicit Stretch(Watchdog* watchdog) noexcept:watchdog_(watchdog)
+{
+if(watchdog_)watchdog_->begin();
+}
+~Stretch()
+{
+if(watchdog_)watchdog_->end();
+}
+Stretch(const Stretch&)=delete;
+Stretch& operator=(const Stretch&)=delete;
+private:
+Watchdog* const watchdog_;
+};
+#endif
 }
 
 Scheduler::Scheduler(asIScriptEngine* engine,Diagnostics& diagnostics,LoopHost& host) noexcept
@@ -75,8 +96,20 @@ void Scheduler::interrupted(asIScriptContext* context) noexcept
 // Once is enough, also when there is nothing to stop any more.
 asInterruptScripts(nullptr);
 Scheduler* const scheduler=scheduler_of(*context->GetEngine());
+#if !defined(ZODIAC_RELEASE)
+// What is asked from here on interrupts again, and what was asked before is seen here, by whichever of the two: both set their flag before
+// they interrupt, and all these accesses are sequentially consistent.
+if(scheduler&&scheduler->watchdog_&&!scheduler->stop_requested())scheduler->watchdog_->at_statement(*context,scheduler->current_context_);
+#endif
 if(scheduler&&scheduler->phase_==Phase::running&&scheduler->ended())asAbortScripts();
 }
+
+#if !defined(ZODIAC_RELEASE)
+void Scheduler::interrupt_script() noexcept
+{
+asInterruptScripts(interrupted);
+}
+#endif
 
 bool Scheduler::ended() noexcept
 {
@@ -122,6 +155,9 @@ bool ran=false;
 const std::size_t count=entries_.size();
 if(entries_[main_index].wake_us<=now_us&&!ended()){
 ran=true;
+#if !defined(ZODIAC_RELEASE)
+const Stretch stretch(watchdog_);
+#endif
 state=resume(main_index,*main_context_);
 }
 if(state==asEXECUTION_SUSPENDED){
@@ -190,6 +226,9 @@ in_on_exit_=false;
 
 void Scheduler::run_coroutine(std::size_t index)
 {
+#if !defined(ZODIAC_RELEASE)
+const Stretch stretch(watchdog_);
+#endif
 // The list's reference holds it: while it executes, cancel() only marks it.
 Coroutine& coroutine=*entries_[index].coroutine;
 if(!coroutine.context_&&!prepare(coroutine)){
@@ -338,6 +377,9 @@ return collection_.work;
 
 bool Scheduler::collect(std::int64_t now_us,std::int64_t wake_us) noexcept
 {
+#if !defined(ZODIAC_RELEASE)
+const Stretch stretch(watchdog_);
+#endif
 // The latest moment to stop. next_turn stays what it is.
 const std::int64_t latest_us=wake_us>now_us?wake_us-margin_us:wake_us;
 std::int64_t clock_us=wake_us>now_us?host_.now_us():now_us;

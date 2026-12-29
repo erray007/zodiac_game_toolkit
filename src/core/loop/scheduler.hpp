@@ -78,6 +78,9 @@
 // Destructors run there as in the clean-up of an ended coroutine: no coroutine is current, they may start, cancel and exit, and cannot
 // wait. The engine begins no collection within one.
 //
+// In the development core, a Watchdog (watchdog.hpp) may be told of each stretch in which scripts run without a wait() in between. It and
+// request_stop interrupt the script through one and the same callback, which looks at what both want, so neither can lose the other's request.
+//
 // Results: run_main leaves main()'s context as it stopped, so its return value or its exception and call stack can be read from
 // main_context() until the caller unprepares it, or release(), reset() or the next run_main. Its objects go then, after those of the
 // coroutines. A main() that was waiting when a coroutine exited is aborted. A main() that cannot be prepared is reported here ("error:
@@ -85,7 +88,8 @@
 // asEXECUTION_UNINITIALIZED.
 //
 // Lifetime: the scheduler must outlive every script call of its engine (a destructor may call wait), but release() must be called
-// before the script module is discarded. Threads: the game's thread only, except LoopHost::wake and request_stop.
+// before the script module is discarded. Threads: the game's thread only, except LoopHost::wake, request_stop,
+// interrupt_script and stop_requested.
 #pragma once
 #include <atomic>
 #include <cstddef>
@@ -104,6 +108,9 @@ class Diagnostics;
 }
 namespace zodiac::loop {
 class Coroutine;
+#if !defined(ZODIAC_RELEASE)
+class Watchdog;
+#endif
 // What the loop needs from outside: the clock, the sleep and the events.
 class LoopHost{
 public:
@@ -172,6 +179,15 @@ void start(Coroutine& coroutine);
 void cancel(Coroutine& coroutine) noexcept;
 // How many entries the list has, with main()'s and those of ended coroutines not dropped yet (for tests).
 std::size_t entry_count() const noexcept{return entries_.size();}
+#if !defined(ZODIAC_RELEASE)
+// Who is told of the stretches from now on, or null. Not while run_main runs. The Watchdog calls it itself.
+void set_watchdog(Watchdog* watchdog) noexcept{watchdog_=watchdog;}
+// Makes the script that runs call the watchdog back at its next statement (Watchdog::at_statement), unless a stop comes first. From any
+// thread; as with request_stop, one from another thread may miss the script.
+void interrupt_script() noexcept;
+// Whether request_stop was called since the last reset. From any thread.
+bool stop_requested() const noexcept{return stop_requested_.load();}
+#endif
 private:
 // A wake_us that every turn has reached: due on the next turn.
 static constexpr std::int64_t next_turn=std::numeric_limits<std::int64_t>::min();
@@ -258,6 +274,9 @@ Collection collection_;
 // While end() cleans up: the last one it has to do (Coroutine::next_to_clean_ links them).
 Coroutine* last_to_clean_=nullptr;
 Phase phase_=Phase::before;
+#if !defined(ZODIAC_RELEASE)
+Watchdog* watchdog_=nullptr;
+#endif
 };
 // Registers void wait(int ms), void yield(), void exit(int code = 0), the funcdefs coroutine_function and coroutine_args_function and the
 // type coroutine on scheduler, which must be the engine's only one. After the string and the dictionary. Throws std::runtime_error naming
