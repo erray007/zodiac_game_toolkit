@@ -372,18 +372,36 @@ REQUIRE(fixture.run("array<int> a={1},b={1,2},c={1,2,3};bool main(){return behin
 CHECK(fixture.context->GetReturnByte()==1);
 }
 
-TEST_CASE("a \"...\" of handles declared with \"+\" is refused")
+TEST_CASE("every argument for a \"...\" of handles declared with \"+\" is released, a plugin's own type too")
 {
-ScriptFixture fixture;
-g_abi=fixture.abi();
-add_counter_type(fixture.abi());
-// The engine would release the first one only, and what is no argument when there is none.
-CHECK(g_abi->register_function(fixture.abi(),"void f(array<string>@+ ...)",noop,nullptr)==ZODIAC_E_DECLARATION);
-CHECK(g_abi->register_function(fixture.abi(),"void f(int,counter@ + /*,*/ ...)",noop,nullptr)==ZODIAC_E_DECLARATION);
-REQUIRE(fixture.logs.size()==2);
-CHECK(fixture.logs[0].message=="module test: cannot register \"void f(array<string>@+ ...)\": \"@+\" cannot be used with \"...\"; write \"@\"");
-CHECK(g_abi->register_function(fixture.abi(),"void f(array<string>@+,int n=1+1,array<string>@ ...)",noop,nullptr)==ZODIAC_OK);
-CHECK(fixture.run("void main(){f(null,1);f(null,1,null,null);}","void main()")==asEXECUTION_FINISHED);
+// The engine releases a plugin's objects (cmake/patches/angelscript-null-object.patch) and the host the kit's.
+constexpr const char* calls="f();f(kept);f(null);f(kept,kept,kept);f(kept,null,kept);";
+for(const HandleCase& one:{
+HandleCase{"void f(counter@+ ...)",kept_counter,calls},
+HandleCase{"void f(array<string>@+ ...)",kept_strings,calls},
+HandleCase{"void f(dictionary@+ ...)",kept_dictionary,calls},
+HandleCase{"void f<T>(T@+ ...)",kept_counter,"f<counter>();f<counter>(kept,null,kept);"},
+HandleCase{"void f<T>(T@+ ...)",kept_strings,"f<array<string>>();f<array<string>>(kept,null,kept);"},
+HandleCase{"void f(int,counter@ + /*,*/ ...)",kept_counter,"f(1);f(1,kept,null,kept);"},
+HandleCase{"void f(counter@+,int n=1+1,counter@+ ...)",kept_counter,"f(kept,1);f(kept,1,kept,null,kept);"},
+HandleCase{"void f(counter@+ ...)",kept_counter,"g_counter.f();g_counter.f(kept,null,kept);",noop,As::method},
+HandleCase{"counter@+ f(counter@+ ...)",kept_counter,calls,return_first},
+HandleCase{"counter@ f(counter@+ ...)",kept_counter,calls,keep_and_return_first_counter},
+HandleCase{"array<string>@+ f(array<string>@+ ...)",kept_strings,calls,return_first},
+}){
+CAPTURE(std::string(one.declaration));
+CHECK(left_references(one)==0);
+}
+for(const char* call:{"f();","f(kept);","f(null);","f(kept,null,kept);"}){
+for(const zodiac_generic_fn raise:{fail,throw_only}){
+CAPTURE(std::string(call));
+for(const HandleCase& one:{HandleCase{"void f(counter@+ ...)",kept_counter,call,raise},HandleCase{"array<string>@ f(array<string>@+ ...)",kept_strings,call,raise}}){
+CAPTURE(std::string(one.declaration));
+CHECK(left_references(one)==0);
+CHECK(left_references(one,true)==0);
+}
+}
+}
 }
 
 TEST_CASE("a handle passed by \"&in\" is read like any other, and \"&out\" and \"&inout\" handles are refused")
@@ -760,6 +778,9 @@ HandleCase{"void f(array<string>@)",kept_strings,"counter@ none;none.f(kept);",n
 HandleCase{"void f(array<string>@+)",kept_strings,"counter@ none;none.f(kept);",noop,As::method},
 HandleCase{"void f(array<string>@ ...)",kept_strings,"counter@ none;none.f(kept,null,kept);",noop,As::method},
 HandleCase{"string f(int,array<string>@ ...)",kept_strings,"counter@ none;none.f(1);none.f(1,kept,kept);",noop,As::method},
+HandleCase{"void f(array<string>@+ ...)",kept_strings,"counter@ none;none.f(kept,null,kept);",noop,As::method},
+HandleCase{"void f(counter@+ ...)",kept_counter,"counter@ none;none.f(kept,null,kept);",noop,As::method},
+HandleCase{"void f(counter@+ ...)",kept_counter,"counter@ none;none.f();",noop,As::method},
 HandleCase{"array<string>@ f(string,array<string>@)",kept_strings,"counter@ none;none.f(\"a string long enough to live on the heap\",kept);",noop,As::method},
 }){
 CAPTURE(std::string(one.declaration));
@@ -777,8 +798,12 @@ CHECK(g_abi->register_function(fixture.abi(),"void f(plain@)",noop,nullptr)==ZOD
 CHECK(g_abi->register_function(fixture.abi(),"plain@ g(plain@)",return_first,nullptr)==ZODIAC_OK);
 CHECK(g_abi->register_function(fixture.abi(),"const plain@+ i()",noop,nullptr)==ZODIAC_E_DECLARATION);
 CHECK(fixture.engine->GetGlobalFunctionByDecl("const plain@ i()")==nullptr);
+// The "+" of a counted result says nothing about a parameter.
+add_counter_type(fixture.abi());
+CHECK(g_abi->register_function(fixture.abi(),"counter@+ j(plain@)",noop,nullptr)==ZODIAC_OK);
 // The engine's refusal comes last: it spoils the engine's configuration.
 CHECK(g_abi->register_function(fixture.abi(),"void h(plain@+ value)",noop,nullptr)==ZODIAC_E_DECLARATION);
+CHECK(g_abi->register_function(fixture.abi(),"void h(plain@+ ...)",noop,nullptr)==ZODIAC_E_DECLARATION);
 }
 
 TEST_CASE("the kit's other objects passed by handle go when the script lets go of them")

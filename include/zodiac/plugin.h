@@ -35,7 +35,7 @@ Ownership rules (functions, methods and factories; "kit objects" are arrays, dic
 - A function handle ("callback@" of a funcdef) is a kit object too. arg_object gives a pointer that can only be handed on with ret_object.
 - After set_exception the script gets no result; the host releases what ret_object, ret_array or ret_string had set.
 - A function can return void, numbers, bool, enums, "string" and handles ("@" or "@+"). Other values, such as "date_time", and references to handles ("@ &") are refused (ZODIAC_E_DECLARATION), as is the plain "T" of a template function ("T@" and "array<T>@" are not).
-- Handles are passed as "@", "@+" or "@ &in". "@ &out" and "@ &inout" are refused (ZODIAC_E_DECLARATION), as is "@+" before "...". The accessors reach every argument given for a "..."; behind the last one they give 0 or NULL.
+- Handles are passed as "@", "@+" or "@ &in". "@ &out" and "@ &inout" are refused (ZODIAC_E_DECLARATION). For any number of things, a plugin's own or another plugin's, "thing@+ ..." is the simple way: the host releases every one. The accessors reach every argument given for a "..."; behind the last one they give 0 or NULL.
 
 Build rules (ZODIAC_DEFINE_MODULE):
 - Shared builds (ZODIAC_MODULE_STATIC not defined) export zodiac_module_get_info, which returns &info_variable.

@@ -92,7 +92,6 @@ int register_ref_type(const char* name,void (*add_ref)(void*),void (*release)(vo
 struct HandleMarks{
 std::size_t auto_result=std::string_view::npos; // where the "+" of a "T@+" result is
 std::string_view auto_result_type;              // the last token of its "T", which is the name of a type that is no template
-bool auto_variadic=false;                       // a "T@+ ..."
 bool written_reference=false;                   // a parameter "T@ &out", "T@ &inout" or "T@ &"
 };
 HandleMarks find_handle_marks(std::string_view declaration) const;

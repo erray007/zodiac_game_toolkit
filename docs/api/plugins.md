@@ -259,6 +259,7 @@ Each reads argument `index` (from 0) of a generic call. `arg_string` gives UTF-8
 - An object of a type from `register_ref_type`, passed by handle: this depends on the declaration. Written `thing@+`, the host releases the handle after the call, and a function that keeps the object calls its own `add_ref` first. Written `thing@`, the function gets a reference of its own and must release it with the type's `release`, or the object is never freed. `thing@+` is the simpler choice, as in `"void play(thing@+)"`.
 - An object passed as `const thing &in` or `thing@ &in`: the function gets no reference and has nothing to release.
 - An object of a type of another plugin: declare it `thing@+`, `const thing &in` or `thing@ &in`. A function that takes it as `thing@` would have to release it, and has no `release` for that type.
+- Any number of objects of a type from `register_ref_type`, your own or another plugin's: `thing@+ ...` is the simple form. The host releases every one after the call.
 - An object of a type registered without `add_ref` and `release`: declare it `thing@`. Nothing is counted, so there is nothing to release, and `thing@+` is refused.
 
 Keeping the pointer to an array or another object of the kit after the function has returned is not allowed, whether it came from `arg_array`, `arg_object`, `call_object` or `ret_array`: the object may be gone. Copy the elements you need.
@@ -268,7 +269,7 @@ To return an object the function was given, pass it to `ret_object`:
 - An array or another object of the kit, from an argument or from `call_object`: nothing else to do. The host adds the reference the result needs.
 - An object of a type from `register_ref_type`: `ret_object` takes over one reference. The one that came with a `thing@` will do. For a `thing@+`, a `const thing &in` or the object of a method, call the type's `add_ref` first. With a result declared `thing@+` the host adds the reference instead.
 
-Handles cannot be passed as `@ &out` or `@ &inout`, and `@+` cannot stand before `...`: such a declaration is refused with `ZODIAC_E_DECLARATION`.
+Handles cannot be passed as `@ &out` or `@ &inout`: such a declaration is refused with `ZODIAC_E_DECLARATION`.
 
 [Back to contents](#contents)
 

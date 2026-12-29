@@ -1060,7 +1060,6 @@ const bool behind_handle=before_last=="@"||(before_last=="const"&&before=="@");
 if(in_result&&behind_handle&&last=="+"&&token==asTC_IDENTIFIER)found.auto_result=last_at;
 if(in_result&&text=="@")found.auto_result_type=last;
 if(!in_result&&behind_handle&&last=="&"&&text!="in")found.written_reference=true;
-if(last=="+"&&text=="...")found.auto_variadic=true;
 if(text=="(")in_result=false;
 last_at=text_at;
 }
@@ -1082,9 +1081,6 @@ if(existing)return fail(ZODIAC_E_ALREADY_REGISTERED,shown,reason_already_registe
 const HandleMarks marks=find_handle_marks(shown);
 // The table has no entry with which a function could set the script's handle.
 if(marks.written_reference)return fail(ZODIAC_E_DECLARATION,shown,"a handle can be passed as \"@\", \"@+\" or \"@ &in\" only");
-// The unpatched engine releases one argument of a "T@+ ...", however many there are (cmake/patches/angelscript-null-object.patch), and "T@ ..." says
-// all that is needed for the kit's types.
-if(marks.auto_variadic)return fail(ZODIAC_E_DECLARATION,shown,"\"@+\" cannot be used with \"...\"; write \"@\"");
 if(marks.auto_result!=std::string_view::npos){
 const asITypeInfo* const result=engine_->GetTypeInfoByName(std::string(marks.auto_result_type).c_str());
 if(result&&(result->GetFlags()&asOBJ_NOCOUNT))return fail(ZODIAC_E_DECLARATION,shown,"\"@+\" cannot be used for a type without reference counting");
