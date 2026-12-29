@@ -438,6 +438,7 @@ jobs:
       # - test_engine_memory, the engine's messages when an allocation fails (cmake/patches/angelscript-long-format.patch).
       # - test_payload, which looks at SecretString's buffers as they are freed, through replaced allocation functions.
       # - test_host and test_string_binding, which hand arrays and other objects to a plugin's functions and take them back.
+      # - test_native_calls, which calls native functions of every convention (cmake/patches/angelscript-small-arguments.patch).
       # Zodiac's block caches step aside under the sanitizer (core/types/heap.hpp).
       - name: Test script callbacks, packs and the VFS under AddressSanitizer
         env:
@@ -446,8 +447,8 @@ jobs:
           deps="$PWD/.deps/linux-debug"
           lld=$(command -v ld.lld-18)
           .tools/cmake/bin/cmake --preset linux-debug -B build/asan "-DFETCHCONTENT_SOURCE_DIR_SDL3=$deps/sdl3-src" -DZODIAC_TEST_HOOKS=ON "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
-          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding
-          for test in test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding; do
+          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding test_native_calls
+          for test in test_nested_exceptions test_loop test_window test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding test_native_calls; do
             echo "== $test"
             build/asan/tests/$test | tee "asan-$test.txt"
             [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::$test failed under AddressSanitizer"; exit 1; }
@@ -456,17 +457,18 @@ jobs:
           for line in "pack seal log checked" "pack keys wiped checked" "pack open closing branch checked" "pack reader key checked"; do
             grep -q "$line" asan-test_pack.txt || { echo "::error::a pack hook test did not run under AddressSanitizer ($line)"; exit 1; }
           done
-      # The benchmark of spec 8.4 on an optimized build, as in the windows job, with only its speed gate report-only: GitHub's
+      # The whole test suite on the optimized build too, which is what a game's server runs: a wrong assumption about a function's
+      # registers can show there alone (cmake/patches/angelscript-small-arguments.patch). A step and not a job of its own: this job
+      # ends long before the kit jobs do, and the steps below need a part of the build.
+      - name: Build and test the release preset
+        run: .tools/cmake/bin/cmake --workflow --preset linux-release
+      # The benchmark of spec 8.4 on that build, as in the windows job, with only its speed gate report-only: GitHub's
       # Linux runners vary from job to job, and one noisy runner failed operations no commit had touched, so the windows job
       # is the speed gate. Everything else still fails the job: bench_types exiting nonzero (a snippet that does not build or
       # run, the two sides disagreeing on a checksum) and check_bench.py exiting with anything but 1 (results missing, unknown
       # or malformed operations). Its exit code 1, a ratio over the limit, is a warning annotation only, so there is no retry.
       # The results are uploaded on every run (see the windows job's comment on --detail for telling noise from a real
       # regression).
-      - name: Build the benchmark on the release preset
-        run: |
-          .tools/cmake/bin/cmake --preset linux-release
-          .tools/cmake/bin/cmake --build --preset linux-release --target bench_types bench_files
       # As in the windows job.
       - name: Probe the first bench process (report-only)
         continue-on-error: true
@@ -486,7 +488,7 @@ jobs:
       # Both calibration modes of bench_types give sane results on a fast-against-slow pair (tools/check_bench_modes.py, about 10 s).
       - name: Check the bench's calibration modes
         run: python -I tools/check_bench_modes.py --bench build/linux-release/tests/bench/bench_types --out-dir bench-modes
-      # The release tree's test of this (test_no_test_hooks) runs in kit-windows on Windows; here the Linux release core and bench are checked.
+      # The release tree's test of this (test_no_test_hooks) ran in the release preset's suite above; this shows its result for the core and bench.
       - name: Show that the release build holds no test hook
         run: |
           nm=$(sed -n 's/^CMAKE_NM:[A-Z]*=//p' build/linux-release/CMakeCache.txt)
