@@ -646,6 +646,6 @@ After the whole game loop plan, decided by the owner on 2026-12-28: a small task
 2026-12-29, decided by the owner, what comes after that:
 
 1. The next plan as the design has it: workers, threads, asynchronous operations, `verbose` and the crash handler.
-2. Then sound: first played through a plugin, later built into the engine.
+2. Then sound: first played through a plugin, later built into the engine. The first plugin is one the owner already has, to be moved onto Zodiac's plugin interface; it stays a plugin. What is built into the engine uses miniaudio, as the design has it, or SDL's audio; the owner leaves that open for now.
 
 Not decided: where the screen reader module comes in.
