@@ -7,6 +7,12 @@
 //   that was not open before, and the error is the reason, one line without a full stop.
 // - is_active(): the window has the keyboard focus, as of the last poll() or show().
 // - poll() takes in what has happened since the last one and appends it to out, oldest first. Events of a closed window are lost.
+// - Keys are told as places on the keyboard, whatever the layout: key is a key_code value (core/loop/keyboard_binding.cpp), or a number from 1
+//   to 511 that has no name; a key the system gives no place to is not told. A key that was already held when the window got the focus is not
+//   told as pressed when the system repeats it (known on Windows only, see sdl_window.cpp). So a key_repeat or key_up may come for a key
+//   whose key_down never came; it means nothing then. When the focus goes, key_up events for all held keys may come before focus_lost.
+// - Texts are what the player's layout, its dead keys and input methods make of the keys, without the control characters of Enter, Tab,
+//   Backspace and Ctrl with a letter.
 // - A close_request is only told: the window stays open whatever asked for it.
 // - The clipboard needs the open window; without one the text is empty and set_clipboard_text fails. Texts are UTF-8 without a zero
 //   character. What clipboard_text returns comes from other programs and may hold anything else.

@@ -9,6 +9,14 @@
 //
 // The window is an ordinary top-level one with a title and nothing drawn in it, which is what a screen reader needs: it takes the keyboard
 // focus when it opens, and its title is read out. Renaming it does not take the focus again.
+//
+// The keyboard: SDL's scancodes are the key_code values, and text input is on as long as the window is open. The keys come as messages of the
+// window and never from the devices, so what a screen reader keeps for itself never reaches the game, and what it passes on or sends does. A
+// key that has no place on the keyboard (SDL_SCANCODE_UNKNOWN), such as one another program makes up, is not told.
+//
+// A key held while the focus comes, such as the Enter that started the game, is no press. On Windows SDL takes its first repeat for one, but
+// the message says that the key was down before (key_carried_over below). X11 does not say it, so there the first repeat is a press; and
+// on X11 and Wayland, Shift, Ctrl, Alt and the Windows key held as the focus comes are told as pressed.
 #include <window/window_part.hpp>
 #include <platform/clock.hpp>
 #include <platform/sleeper.hpp>
@@ -21,6 +29,7 @@
 #include <X11/Xlib.h>
 #endif
 #include <atomic>
+#include <bitset>
 #include <cstdlib>
 #include <utility>
 
@@ -59,6 +68,9 @@ constexpr std::pair<const char*,const char*> hints[]{
 {SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4,"0"},
 // Alt alone must not open the window menu: the game would stand still in it.
 {SDL_HINT_WINDOWS_ENABLE_MENU_MNEMONICS,"0"},
+// Keys straight from the devices would pass the screen reader by.
+{SDL_HINT_WINDOWS_RAW_KEYBOARD,"0"},
+{SDL_HINT_WINDOWS_GAMEINPUT,"0"},
 };
 for(const auto& [name,value]:hints)SDL_SetHintWithPriority(name,value,SDL_HINT_OVERRIDE);
 #ifndef _WIN32
@@ -114,6 +126,10 @@ procedure_=nullptr;
 hooked_window=nullptr;
 #endif
 SDL_RemoveEventWatch(event_added,this);
+#ifdef _WIN32
+SDL_SetEventFilter(nullptr,nullptr);
+forget_keys();
+#endif
 if(window_)SDL_DestroyWindow(window_);
 window_=nullptr;
 #ifndef _WIN32
@@ -154,6 +170,13 @@ SDL_Event event;
 while(SDL_PeepEvents(&event,1,SDL_GETEVENT,SDL_EVENT_FIRST,SDL_EVENT_LAST)>0){
 const std::int64_t time_us=clock_us+static_cast<std::int64_t>(event.common.timestamp/1000);
 switch(event.type){
+case SDL_EVENT_KEY_DOWN:
+case SDL_EVENT_KEY_UP:
+if(event.key.scancode!=SDL_SCANCODE_UNKNOWN)out.push_back({event.type==SDL_EVENT_KEY_UP?InputEvent::Kind::key_up:event.key.repeat?InputEvent::Kind::key_repeat:InputEvent::Kind::key_down,static_cast<std::uint16_t>(event.key.scancode),{},time_us});
+break;
+case SDL_EVENT_TEXT_INPUT:
+if(event.text.text)out.push_back({InputEvent::Kind::text,0,event.text.text,time_us});
+break;
 case SDL_EVENT_WINDOW_FOCUS_GAINED:
 out.push_back({InputEvent::Kind::focus_gained,0,{},time_us});
 break;
@@ -198,6 +221,9 @@ return sdl_failure();
 }
 thread_=SDL_GetCurrentThreadID();
 SDL_AddEventWatch(event_added,this);
+#ifdef _WIN32
+SDL_SetEventFilter(is_wanted,this);
+#endif
 window_=SDL_CreateWindow(title,window_width,window_height,0);
 if(!window_)return sdl_failure();
 #ifdef _WIN32
@@ -215,6 +241,8 @@ sleep_events_.descriptor=wayland_.descriptor();
 }
 #endif
 SDL_RaiseWindow(window_);
+// A window without typed text is still better than none.
+SDL_StartTextInput(window_);
 active_=has_focus();
 return {};
 }
@@ -243,10 +271,53 @@ static LRESULT CALLBACK window_procedure(HWND window,UINT message,WPARAM wparam,
 if(message==WM_QUERYENDSESSION)hooked_window->session_guard_.asked();
 if(message==WM_ENDSESSION&&!wparam)hooked_window->session_guard_.called_off();
 if(message==WM_SYSKEYDOWN&&wparam==VK_F4&&(lparam&alt_down)&&!(lparam&was_down))hooked_window->close_request_.store(true);
+if(message==WM_KEYDOWN||message==WM_SYSKEYDOWN)hooked_window->key_goes_down(wparam,(lparam&was_down)!=0);
+if(message==WM_KEYUP||message==WM_SYSKEYUP)hooked_window->key_comes_up(wparam);
 return CallWindowProcW(hooked_window->procedure_,window,message,wparam,lparam);
 }
 static constexpr LPARAM alt_down=LPARAM{1}<<29;
 static constexpr LPARAM was_down=LPARAM{1}<<30;
+
+// Windows keeps one state for each virtual key, which two keys can share (both Enter keys, both Shift keys). So a message with was_down is
+// the repeat of a key pressed elsewhere only if no key of that code went down in this window; otherwise it may be the second key's press.
+void key_goes_down(WPARAM code,bool was_down_before) noexcept
+{
+const std::size_t key=code&0xFF;
+key_carried_over_=was_down_before&&!pressed_here_[key];
+if(!key_carried_over_)pressed_here_.set(key);
+}
+void key_comes_up(WPARAM code) noexcept
+{
+pressed_here_.reset(code&0xFF);
+key_carried_over_=false;
+}
+void forget_keys() noexcept
+{
+pressed_here_.reset();
+key_carried_over_=false;
+}
+// SDL adds a key's event while the window takes in the key's message, and the text of the key while it takes in the next. An event that is
+// not wanted is dropped, and SDL counts the key as held from then on.
+static bool SDLCALL is_wanted(void* self,SDL_Event* event) noexcept
+{
+SdlWindow& window=*static_cast<SdlWindow*>(self);
+// The window's messages come on its own thread.
+if(SDL_GetCurrentThreadID()!=window.thread_)return true;
+switch(event->type){
+case SDL_EVENT_WINDOW_FOCUS_LOST:
+window.forget_keys();
+return true;
+case SDL_EVENT_KEY_DOWN:
+case SDL_EVENT_TEXT_INPUT:
+return !window.key_carried_over_;
+default:
+return true;
+}
+}
+// By virtual key: a key of this code has gone down in this window, and none has come up since.
+std::bitset<256> pressed_here_;
+// The last key message that went down was the repeat of a key pressed elsewhere.
+bool key_carried_over_=false;
 // SDL has one window procedure for all its windows, and there is one window.
 static inline SdlWindow* hooked_window=nullptr;
 WNDPROC procedure_=nullptr;
