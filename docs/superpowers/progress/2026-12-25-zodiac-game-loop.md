@@ -627,7 +627,7 @@ All of it is done in 6a90484, 57c9942, 8d86080 and 0a332ea, not reviewed yet; CI
 - CI now shows whether the test of typed text had the focus on Windows.
 - Reported: 50 of 50 in linux-debug and linux-release, `test_input`, `test_window` and `test_loop` clean under AddressSanitizer, 25 planted faults all caught in the end, the Windows cross-build complete and not run. A turn with an open window costs 199 ns instead of 166, for one more look at the clock.
 
-CI 52533213100 on 0a332ea: Linux green. On Windows 57 of 58 tests pass; `test_window` failed in one new check. The test was wrong, not the window: when Windows has input methods on and the window has the focus, SDL keeps the press an input method takes from the game, so the first message behind it is the press (read in SDL's source). 28570f8 expects both ways; CI run 52539437189. The test of typed text did run on real Windows, with the focus, and passed; the log shows it now.
+CI 52533213100 on 0a332ea: Linux green. On Windows 57 of 58 tests pass; `test_window` failed in one new check. The test was wrong, not the window: when Windows has input methods on and the window has the focus, SDL keeps the press an input method takes from the game, so the first message behind it is the press (read in SDL's source). 28570f8 expects both ways, and in CI run 52539437189 all 58 tests pass on Windows and all 50 on Linux. That run failed later, in the new step that shows whether the typed text test ran: its filter held a comma, which doctest takes for the end of a filter, so no test was found. The commit after it corrects the filter. The test of typed text did run on real Windows, with the focus, and passed; the log shows it now.
 
 For the owner, all built as recommended:
 
