@@ -131,6 +131,13 @@ void pass_unseen(int ms)
 pass(ms);
 lose_request();
 }
+// Calls ask, and passes a second.
+std::function<void()> ask;
+void ask_and_pass()
+{
+ask();
+pass(1000);
+}
 void stop(){scheduler.request_stop();}
 void collect(){script.engine->GarbageCollect(asGC_FULL_CYCLE);}
 void note(const zodiac::String& text){noted.append(text.bytes()).push_back(' ');}
@@ -245,8 +252,49 @@ CHECK(game.lines.size()==1);
 // The other way round: the loop first, then one of its calls alone.
 WatchFixture other;
 CHECK(other.run("void work(int ms){\nfor(int i=0;i<ms/10;++i)\npass(10);\n}\n"
-"void main()\n{\nfor(int turn=0;turn<20;++turn){\nfor(int i=0;i<8;++i){\nwork(turn==0?70:i==0?400:0);\nif(turn==0)pass(20);\n}\nwait(5);\n}\n}\n")==MainEnd::finished);
-CHECK(other.lines.size()==1);
+"void main()\n{\nfor(int turn=0;turn<20;++turn){\nfor(int i=0;i<8;++i){\nwork(turn==0?40:i==0?400:0);\nif(turn==0)pass(50);\n}\nwait(5);\n}\n}\n")==MainEnd::finished);
+REQUIRE(other.lines.size()==1);
+CHECK(line_of(other.lines[0])>=7);
+}
+
+TEST_CASE("watchdog: a known place grows by the lines that are seen of it later")
+{
+// Each turn overlaps the one before it, and the last one does not overlap the first.
+WatchFixture game;
+CHECK(game.run("void work(int ms){\nfor(int i=0;i<ms/10;++i)\npass(10);\n}\nvoid job(int turn){\nif(turn==0)work(150);\nif(turn<=1)work(150);\nif(turn>=1)work(150);\nif(turn>=2)work(150);\n}\n"
+"void main()\n{\nfor(int turn=0;turn<10;++turn){\njob(turn);\nwait(5);\n}\n}\n")==MainEnd::finished);
+REQUIRE(game.lines.size()==1);
+CHECK(line_of(game.lines[0])==7);
+}
+
+TEST_CASE("watchdog: work that several functions called from one line share is named by that line")
+{
+// Also when they run on contexts of their own, or are called back by native code.
+for(const char* body:{"first();second();","run_apart(first);run_apart(second);","{one a;}{two b;}","a.sort(less);a.sort(more);"}){
+CAPTURE(body);
+WatchFixture game;
+CHECK(game.run(std::string("void first(){pass(9);}\nvoid second(){pass(9);}\nclass one{~one(){pass(9);}}\nclass two{~two(){pass(9);}}\n"
+"bool less(const int&in x,const int&in y){pass(9);return x<y;}\nbool more(const int&in x,const int&in y){pass(9);return x>y;}\nvoid main(){array<int> a={3,1,2};\nwhile(told()==0){")+body+"}\n}\n")==MainEnd::finished);
+CHECK(game.lines==Lines{warning(8)});
+}
+}
+
+namespace {
+int interrupts_left=0;
+}
+TEST_CASE("watchdog: a script that has been reported is left alone until it waits")
+{
+// Somebody else's interrupt is still there after many looks, so none of them asked for one.
+WatchFixture game;
+std::function<void()> ask=[]{asInterruptScripts([](asIScriptContext*){asInterruptScripts(nullptr);++interrupts_left;});};
+REQUIRE(game.script.engine->RegisterGlobalFunction("void ask_and_pass()",asMETHOD(WatchFixture,ask_and_pass),asCALL_THISCALL_ASGLOBAL,&game)>=0);
+game.ask=ask;
+for(int turn=0;turn<2;++turn){
+// The second turn comes to a known place.
+interrupts_left=0;
+CHECK(game.run("void slow(){\nfor(int i=0;i<40;++i)\npass(10);\nask_and_pass();\n}\nvoid main(){\nslow();\nwait(5);\nslow();\n}\n")==MainEnd::finished);
+CHECK(interrupts_left==2);
+}
 }
 
 TEST_CASE("watchdog: scripts that wait in time are not reported, however long a turn or the game takes")
@@ -575,6 +623,20 @@ CAPTURE(body);
 const Played played=play(std::string("int main()\n{\n")+body+"\n}\n",1,100);
 CHECK(played.run==5);
 }
+}
+
+TEST_CASE("watchdog thread: the end of a game does not wait for the next look")
+{
+// The looks are 100 ms apart, so 100 games would take 10 s. A slow machine has half of that.
+const auto start=std::chrono::steady_clock::now();
+for(int i=0;i<100;++i){
+WatchFixture game;
+zodiac::loop::Watchdog watchdog(game.scheduler,game.diagnostics,60000);
+zodiac::loop::WatchdogThread thread(watchdog,game.diagnostics);
+// Long enough to be asleep.
+std::this_thread::sleep_for(std::chrono::milliseconds(2));
+}
+CHECK(std::chrono::steady_clock::now()-start<std::chrono::seconds(5));
 }
 
 TEST_CASE("watchdog thread: a stop from a third thread ends any loop while the watchdog asks all the time")
