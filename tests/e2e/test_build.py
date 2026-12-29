@@ -32,6 +32,10 @@ TRAILER_MAGIC = b"ZDTRAIL1"
 LONE_FILE_WARNING = "warning: no zodiac.toml; only the core is available (create a project file to add modules)"
 LONE_FILE_NOTE = "note: no zodiac.toml; only the core is available, so module functions are not declared (create a project file to add modules)"
 
+# In the project file of a test that compares the standard error of zodiac run: how fast the machine is would decide whether a game gets the warning
+# about a missing wait. test_stop.py proves that it is on without the key.
+NO_WATCHDOG = "\n[runtime]\nwatchdog_ms = 0\n"
+
 
 def zodiac(*args, cwd=None, errors="strict", exe=None, env=None):
     result = subprocess.run([exe or EXE, *args], capture_output=True, cwd=cwd, env=env, timeout=300)
@@ -257,6 +261,7 @@ class BuildTest(unittest.TestCase):
                 # Run and built from a copy (times kept), so the build's .zodiac folder (a packing fixture's key) never lands in the source tree.
                 fixture = self.root / "fixtures" / source.name
                 shutil.copytree(source, fixture)
+                self.append_toml(fixture, NO_WATCHDOG)
                 # The system's reason in some messages (missing_include) is UTF-8 like the rest, so both sides decode strictly.
                 run_code, run_out, run_err = zodiac("run", str(fixture), "--no-window", "--module-dir", MODULE_DIR)
                 output = self.root / fixture.name
@@ -285,7 +290,7 @@ class BuildTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 fixture = self.root / mode / game
                 shutil.copytree(source, fixture)
-                self.append_toml(fixture, setting)
+                self.append_toml(fixture, setting + NO_WATCHDOG)
                 run = zodiac("run", str(fixture), "--no-window", "--module-dir", MODULE_DIR, env=fresh_user_data(self))
                 self.assertEqual(run[0], 7, run[2])
                 # Every part of the script ran (the last lines are the dictionary's serialize()).
@@ -310,7 +315,7 @@ class BuildTest(unittest.TestCase):
         for mode, setting in PACK_MODES:
             with self.subTest(mode=mode):
                 project = self.new_project(self.root / mode / "game", static=["example"], script=script)
-                self.append_toml(project, '\n[build]\nassets = ["sounds/**"]\n' + setting)
+                self.append_toml(project, '\n[build]\nassets = ["sounds/**"]\n' + setting + NO_WATCHDOG)
                 write(project / "sounds" / "a.ogg", "OggS kanka şarkısı")
                 run_code, run_out, run_err = zodiac("run", str(project), "--no-window", "--module-dir", MODULE_DIR, env=fresh_user_data(self))
                 self.assertEqual((run_code, run_out.splitlines(), run_err.splitlines()), (5, ["OggS kanka şarkısı"], [warning]))
@@ -320,7 +325,9 @@ class BuildTest(unittest.TestCase):
 
     def test_run_error_summary_only_in_zodiac_run(self):
         # Without --no-window and with no desktop, zodiac run sums its engine errors up on the console; the built game never does.
-        fixture = SCRIPT_FIXTURES / "runtime_error"
+        fixture = self.root / "runtime_error"
+        shutil.copytree(SCRIPT_FIXTURES / "runtime_error", fixture)
+        self.append_toml(fixture, NO_WATCHDOG)
         run_code, run_out, run_err = zodiac("run", str(fixture), "--module-dir", MODULE_DIR, env=no_desktop_env())
         self.assertEqual(run_code, 1)
         self.assertIn("runtime error", run_err)
@@ -647,6 +654,7 @@ class BuildTest(unittest.TestCase):
     def test_run_warns_writing_a_packed_path(self):
         script = 'void main()\n{\nwrite_file("sounds/a.ogg","x");\nwrite_file("sounds/a.ogg","y");\nwrite_file("data:/a.ogg","z");\nwrite_file("notes.txt","n");\n}\n'
         project = self.packing_project(script=script)
+        self.append_toml(project, NO_WATCHDOG)
         code, out, err = zodiac("run", str(project), "--no-window", "--module-dir", MODULE_DIR)
         self.assertEqual(code, 0, err)
         self.assertEqual(err.splitlines(), ['warning: "sounds/a.ogg" is written in a folder here, but the release puts it in a read-only pack, where writing fails; save files in data:/ instead'])

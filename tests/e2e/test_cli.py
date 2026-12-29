@@ -12,6 +12,16 @@ TEST_MODULE_DIR = os.environ["ZODIAC_TEST_MODULE_DIR"]
 VERSION = os.environ.get("ZODIAC_VERSION", "")
 LONE_FILE_NOTE = "note: no zodiac.toml; only the core is available, so module functions are not declared (create a project file to add modules)"
 
+# In the project file of a test that compares standard error: how fast the machine is would decide whether a game gets the warning about a missing
+# wait. test_stop.py proves that it is on without the key.
+NO_WATCHDOG = "\n[runtime]\nwatchdog_ms = 0\n"
+SLOW = re.compile(r"[^:]+:[0-9]+: warning: the script ran for more than [0-9]+ ms without wait\(\)")
+
+
+def without_slow(err):
+    """The lines of standard error but for the warning about a missing wait, for a script without a project file, which cannot turn it off."""
+    return [line for line in err.splitlines() if not SLOW.fullmatch(line)]
+
 
 def no_desktop_env():
     """The environment with the documented test hook ZODIAC_FORCE_NO_DESKTOP=1: has_interactive_desktop() reports no desktop, so a failed
@@ -61,7 +71,7 @@ class CliTest(unittest.TestCase):
         toml = directory / "zodiac.toml"
         text = toml.read_text(encoding="utf-8")
         self.assertIn("static = []", text)
-        toml.write_bytes(text.replace("static = []", "static = [%s]" % ", ".join('"%s"' % m for m in modules)).encode("utf-8"))
+        write(toml, text.replace("static = []", "static = [%s]" % ", ".join('"%s"' % m for m in modules)) + NO_WATCHDOG)
         write(directory / "main.zs", script)
 
     def test_new_then_run_prints_echo(self):
@@ -76,7 +86,9 @@ class CliTest(unittest.TestCase):
         code, out, err = zodiac("new", str(project))
         self.assertEqual(code, 0, err)
         self.assertEqual(len(out.splitlines()), 1)
-        self.assertIn('name = "plain"', (project / "zodiac.toml").read_text(encoding="utf-8"))
+        toml = project / "zodiac.toml"
+        self.assertIn('name = "plain"', toml.read_text(encoding="utf-8"))
+        write(toml, toml.read_text(encoding="utf-8") + NO_WATCHDOG)
         code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
         self.assertEqual((code, out, err), (0, "", ""))
 
@@ -122,7 +134,7 @@ class CliTest(unittest.TestCase):
         code, _, err = zodiac("new", str(project))
         self.assertEqual(code, 0, err)
         toml = project / "zodiac.toml"
-        write(toml, toml.read_text(encoding="utf-8") + "\n[pack]\nwriteable = true\n")
+        write(toml, toml.read_text(encoding="utf-8") + "\n[pack]\nwriteable = true\n" + NO_WATCHDOG)
         code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
         self.assertEqual((code, out, err.splitlines()), (0, "", ['zodiac.toml: warning: unknown key "[pack] writeable"']))
 
@@ -130,11 +142,11 @@ class CliTest(unittest.TestCase):
         # test_stop.py has the warning itself.
         project = self.root / "slow"
         self.make_project(project, [], "void main()\n{\nconst int64 start = ticks();\nwhile (ticks() - start < 600)\n{\n}\n}\n")
+        self.assertEqual(zodiac("run", str(project), "--module-dir", MODULE_DIR), (0, "", ""))
         toml = project / "zodiac.toml"
         text = toml.read_text(encoding="utf-8")
-        write(toml, text + "\n[runtime]\nwatchdog_ms = 0\n")
-        self.assertEqual(zodiac("run", str(project), "--module-dir", MODULE_DIR), (0, "", ""))
-        write(toml, text + "\n[runtime]\nwatchdog_ms = -1\n")
+        self.assertIn("\nwatchdog_ms = 0\n", text)
+        write(toml, text.replace("\nwatchdog_ms = 0\n", "\nwatchdog_ms = -1\n"))
         code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
         self.assertEqual((code, out.splitlines()), (2, ["Run failed: 1 error"]))
         self.assertEqual(err.splitlines(), ["zodiac.toml: error: [runtime] watchdog_ms must be a whole number from 0 to 2147483647"])
@@ -187,7 +199,7 @@ class CliTest(unittest.TestCase):
         write(folder / "oyun.zs", "int main()\n{\nreturn 4;\n}\n")
         code, out, err = zodiac("run", str(folder / "oyun.zs"), "--module-dir", MODULE_DIR, "--module-dir", TEST_MODULE_DIR)
         # No installed module is loaded: the test module folder holds broken fixtures (abi_zero) whose loading would fail the run.
-        self.assertEqual((code, out, err), (4, "", ""))
+        self.assertEqual((code, out, without_slow(err)), (4, "", []))
 
     def test_run_lone_script_calling_a_module_function_fails_with_the_note(self):
         folder = self.root / "lone"
@@ -236,7 +248,7 @@ class CliTest(unittest.TestCase):
         folder.mkdir()
         write(folder / "MAIN.ZS", "int main()\n{\nreturn 5;\n}\n")
         code, out, err = zodiac("run", str(folder / "MAIN.ZS"), "--module-dir", MODULE_DIR)
-        self.assertEqual((code, out, err), (5, "", ""))
+        self.assertEqual((code, out, without_slow(err)), (5, "", []))
 
     def test_run_lone_script_relative_include(self):
         folder = self.root / "lone"
@@ -244,13 +256,13 @@ class CliTest(unittest.TestCase):
         write(folder / "yardimci.zs", "int yardim()\n{\nreturn 9;\n}\n")
         write(folder / "oyun.zs", '#include "yardimci.zs"\nint main()\n{\nreturn yardim();\n}\n')
         code, out, err = zodiac("run", str(folder / "oyun.zs"), "--module-dir", MODULE_DIR)
-        self.assertEqual((code, out, err), (9, "", ""))
+        self.assertEqual((code, out, without_slow(err)), (9, "", []))
 
     def test_run_config_file_relative_from_another_folder(self):
         project = self.root / "ayar klasörü"
         (project / "sahne").mkdir(parents=True)
         write(project / "sahne" / "menü.zs", 'string start_dir = cwd();\nvoid main()\n{\nexample_print("ayar");\nexample_print(start_dir);\n}\n')
-        write(project / "ayar.txt", '[game]\nmain = "sahne/menü.zs"\n[modules]\nstatic = ["example", "cwd_probe"]\n')
+        write(project / "ayar.txt", '[game]\nmain = "sahne/menü.zs"\n[modules]\nstatic = ["example", "cwd_probe"]\n' + NO_WATCHDOG)
         for flag in (["--config", os.path.join("ayar klasörü", "ayar.txt")], ["--config=" + os.path.join("ayar klasörü", "ayar.txt")]):
             with self.subTest(flag=flag[0]):
                 code, out, err = zodiac("run", *flag, "--module-dir", MODULE_DIR, "--module-dir", TEST_MODULE_DIR, cwd=self.root)
@@ -266,7 +278,7 @@ class CliTest(unittest.TestCase):
         # Exit values no error path uses, so only the chosen main can produce them.
         write(project / "main.zs", "int main()\n{\nreturn 5;\n}\n")
         write(project / "two.zs", "int main()\n{\nreturn 6;\n}\n")
-        write(project / "settings.toml", '[game]\nmain = "main.zs"\n')
+        write(project / "settings.toml", '[game]\nmain = "main.zs"\n' + NO_WATCHDOG)
         code, out, err = zodiac("run", str(project / "two.zs"), "--config", str(project / "settings.toml"), "--module-dir", MODULE_DIR)
         self.assertEqual((code, out, err), (6, "", ""))
         code, out, err = zodiac("run", "--config", str(project / "settings.toml"), "--module-dir", MODULE_DIR)
