@@ -973,6 +973,9 @@ CHECK(memory->syncs==3);
 CHECK(memory->files.at("c.txt")=="again");
 CHECK(holds(fixture,"return write_file(\"mem/d.txt\", \"x\")&&copy_file(\"s.txt\", \"mem/e.txt\");"));
 CHECK(memory->syncs==3);
+// A false that a native function returned, with whatever its register held above the bool, stays false.
+CHECK(holds(fixture,"bool no=file_exists(\"nosuch\"); return write_file(\"mem/g.txt\", \"x\", no)&&copy_file(\"s.txt\", \"mem/h.txt\", no)&&move_file(\"mem/g.txt\", \"mem/i.txt\", no);"));
+CHECK(memory->syncs==3);
 // file.sync(): what was written so far reaches the device; nothing to do for "r"; misuse when closed.
 CHECK(text_of(fixture,"file f; f.open(\"w.txt\", \"w\"); f.write(\"part\"); bool a=f.sync(); f.write(\" more\"); bool b=f.sync(); f.close(); return a+\",\"+b+\",\"+read_file(\"w.txt\");")=="true,true,part more");
 CHECK(holds(fixture,"file f; f.open(\"w.txt\", \"r\"); return f.sync()&&f.error==\"\";"));

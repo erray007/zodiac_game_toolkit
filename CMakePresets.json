@@ -37,10 +37,10 @@
 { "name": "linux-release", "configurePreset": "linux-release" }
 ],
 "testPresets": [
-{ "name": "windows-debug", "configurePreset": "windows-debug", "output": { "outputOnFailure": true } },
-{ "name": "windows-release", "configurePreset": "windows-release", "output": { "outputOnFailure": true } },
-{ "name": "linux-debug", "configurePreset": "linux-debug", "output": { "outputOnFailure": true } },
-{ "name": "linux-release", "configurePreset": "linux-release", "output": { "outputOnFailure": true } }
+{ "name": "windows-debug", "configurePreset": "windows-debug", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+{ "name": "windows-release", "configurePreset": "windows-release", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+{ "name": "linux-debug", "configurePreset": "linux-debug", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } },
+{ "name": "linux-release", "configurePreset": "linux-release", "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" } }
 ],
 "workflowPresets": [
 {

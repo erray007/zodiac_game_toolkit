@@ -462,13 +462,6 @@ jobs:
       # ends long before the kit jobs do, and the steps below need a part of the build.
       - name: Build and test the release preset
         run: .tools/cmake/bin/cmake --workflow --preset linux-release
-      # The benchmark of spec 8.4 on that build, as in the windows job, with only its speed gate report-only: GitHub's
-      # Linux runners vary from job to job, and one noisy runner failed operations no commit had touched, so the windows job
-      # is the speed gate. Everything else still fails the job: bench_types exiting nonzero (a snippet that does not build or
-      # run, the two sides disagreeing on a checksum) and check_bench.py exiting with anything but 1 (results missing, unknown
-      # or malformed operations). Its exit code 1, a ratio over the limit, is a warning annotation only, so there is no retry.
-      # The results are uploaded on every run (see the windows job's comment on --detail for telling noise from a real
-      # regression).
       # As in the windows job.
       - name: Probe the first bench process (report-only)
         continue-on-error: true
@@ -515,6 +508,13 @@ jobs:
             bench-files-gate/*.json
             bench-files-gate/*.txt
           if-no-files-found: ignore
+      # The benchmark of spec 8.4 on the release build, as in the windows job, with only its speed gate report-only: GitHub's
+      # Linux runners vary from job to job, and one noisy runner failed operations no commit had touched, so the windows job
+      # is the speed gate. Everything else still fails the job: bench_types exiting nonzero (a snippet that does not build or
+      # run, the two sides disagreeing on a checksum) and check_bench.py exiting with anything but 1 (results missing, unknown
+      # or malformed operations). Its exit code 1, a ratio over the limit, is a warning annotation only, so there is no retry.
+      # The results are uploaded on every run (see the windows job's comment on --detail for telling noise from a real
+      # regression).
       - name: Benchmark against the sample add-ons (speed gate report-only)
         shell: bash
         run: |
