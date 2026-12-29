@@ -100,6 +100,15 @@ jobs:
           Write-Output $out
           if ($LASTEXITCODE -ne 0) { throw "test_window failed with exit code $LASTEXITCODE" }
           if (-not $out.Contains("window open: 200 waits of 5000 us took")) { throw "the waits with a window open were not measured" }
+      # test_window checks typed text on Windows only when its window gets the focus, which this machine may refuse. Its line tells which it
+      # was; both are fine, and only a missing line, as of a renamed test, fails.
+      - name: Show whether the typed text test ran
+        shell: pwsh
+        run: |
+          $out = & build/windows-debug/tests/test_window.exe "--test-case=on Windows, keys and text come*" 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { throw "test_window failed with exit code $LASTEXITCODE" }
+          if (-not ($out.Contains("typed text checks ran") -or $out.Contains("typed text checks left out"))) { throw "the typed text test is gone" }
       # AngelScript's number literal scanner (cmake/patches/angelscript-exact-literals.patch): which way this build reads literals, then its strtod_l
       # fallback and the branch for a null "C" locale handle, which a toolchain with a correctly rounded floating-point from_chars never compiles:
       # test_script_literals alone, built with ZODIAC_AS_STRTOD_FALLBACK in a tree of its own that reuses the sources the step above fetched and patched.
