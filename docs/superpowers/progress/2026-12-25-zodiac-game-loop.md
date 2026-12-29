@@ -547,6 +547,15 @@ Second review: **not ready**, but close. Every finding of the first review is cl
 
 All of it is done in 8fd6b40 (a new engine patch, `angelscript-null-object.patch`) and 581d6ba. CI 52440687704 on 581d6ba is green on every job: 48 tests on Linux, 56 and 57 on Windows, geometric mean 0.9983 against main, hello 4 665 856 bytes. The third review, of eaec80a..581d6ba, has started. The patch also fixes a third fault of the engine, found by AddressSanitizer: a variadic function that takes objects by value (`string ...`) leaked all but one of them and crashed without any. Reported: linux-debug 48 of 48; CI's AddressSanitizer tests, `test_plugin_hpp` and `test_on_exit` clean; 56 planted faults caught, three of them only by LeakSanitizer. In a release build `array<int>@ f()` costs 61 ns (69 before), plain calls of a plugin 1 to 2 ns more, a call with a new array 136 ns (131 before), cause not found.
 
+Third review, of eaec80a..581d6ba: **ready**, only nits. All earlier findings are closed; 66 cases against the patched engine, no fault from the patch. The leak of arrays handed to a plugin is done. The 5 ns come from where the compiler places the code, not from extra work (1579 against 1577 instructions per call); left as it is. Nits, to be done now and reviewed with the next task:
+
+- A test that `counter@+ f(plain@)` registers.
+- `T@+ ...` need no longer be refused, now that the engine cleans up a variadic call's arguments.
+
+Two older faults of the engine that nothing in the kit reaches, recorded only: a generic function that returns a value type on the stack and then raises leaks it when the script catches the exception; a method in the objfirst or objlast convention with an auxiliary object that returns a value type in memory and takes a handle and a value type frees twice.
+
+2026-12-29, decided by the owner after the fault of small numbers in Linux release builds was explained (servers run on Linux and store data): it is fixed before the keyboard. The work has started in a clone of its own. In the six failing tests only texts made from `bool`, `int8` and `int16` values are wrong; the stored values are right there. Whether another path stores a wrong value is part of the task, and so is a run of the tests in a Linux release build on CI.
+
 Refused since this round, because the host cannot give such a result and the script went on with garbage or crashed: value types other than `string`, a plain `T`, `@ &`. Still accepted: `int &f()` and `string &f()`, which crash or raise when the script uses the result; ignoring the result works, as for `opAssign`.
 
 An older fault, proven again and not fixed: in a Linux release build `test_string_binding`, `test_array`, `test_dictionary`, `test_files`, `test_pack` and `test_pack_mount` fail, on eaec80a too. `string(int16(-300))` gives 65236 and `""+false` can give "true"; the likely cause, not proven, is that the upper bits of small arguments of native functions are not set. CI does not run the tests in a Linux release build. Games shipped for Linux are probably affected.
