@@ -1217,7 +1217,8 @@ class BuildTest(unittest.TestCase):
         write(project / "main.zs", "int main()\n{\nwait(1);\nreturn 5;\n}\n")
         self.assert_built(self.build(str(project)), exe)
         self.assertEqual(run_exe(exe), (5, "", ""))
-        self.assertNotIn(b"SDL_", exe.read_bytes())
+        # No SDL code; KEY_SDL_PRIOR is the name of a key, which every core holds.
+        self.assertNotIn(b"SDL_", exe.read_bytes().replace(b" SDL_PRIOR ", b" "))
         print("a small game: %d bytes with the window, %d without" % (with_window, exe.stat().st_size), flush=True)
         self.assertLess(exe.stat().st_size, with_window - 200000)
 
