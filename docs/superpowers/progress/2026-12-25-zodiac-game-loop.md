@@ -612,7 +612,14 @@ CI 52494352602 on fbd8628: Windows failed on one test of 58, `build_e2e`. A game
 - Reported: 50 of 50 in linux-debug; in linux-release 49, then 50 of 50, again only `test_pack_mount`; the three input and loop tests clean under AddressSanitizer in the final state; 14 of 15 new planted faults caught, the other changes nothing. `key_pressed` costs the same, `keys_pressed()` about 445 ns.
 - Seen on the way, older, for the owner: `length()` of an array is `int` here and `uint` in NVGT, so `for(uint i=0;i<keys.length();i++)` warns "Signed/Unsigned mismatch". It works. To be decided separately, since it touches every script. And there is no `install_keyhook`, so a game that calls it does not compile until the call is taken out.
 
-CI 52507816706 on 72866e3 is green on every job: 50 tests on Linux in debug and in release, 58 and 59 on Windows; geometric mean 1.0024 against main, hello 4 681 216 bytes, 14 336 more than before the keyboard. The review of c8e5460..72866e3 by a new reviewer has started.
+CI 52507816706 on 72866e3 is green on every job: 50 tests on Linux in debug and in release, 58 and 59 on Windows; geometric mean 1.0024 against main, hello 4 681 216 bytes, 14 336 more than before the keyboard.
+
+Review of c8e5460..72866e3 by a new reviewer: **ready**, with five minor points and some nits, being fixed now. The fixes of 6826d58 are right too. 300 rounds of random steps agreed with the reviewer's own model of the two rules, memory stayed level with and without a window, and 9 of 13 planted faults were caught.
+
+- Minor: two rules have no test through the host or after `clear_input()`; `keyboard.md` is wrong about what NVDA keeps for itself and does not list everything NVGT has and Zodiac lacks; on Windows a press might count as too old if the system's two clocks drift apart (not proven).
+- Nits: text over the limit can lose a piece in the middle, `get_characters()` loses its text when memory runs out, two keys with one Windows code and input methods may lose repeats (by reading), one test gap.
+- Not known: how the Windows part behaves with a real keyboard and NVDA, and whether the test of typed text ever ran on CI, since it skips itself without the focus.
+- For the owner: should `get_key_name` and the other missing functions come later? A game that lets the player choose keys needs a key's spoken name.
 
 For the owner, all built as recommended:
 
