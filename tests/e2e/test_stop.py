@@ -84,12 +84,15 @@ class StopTest(unittest.TestCase):
                     timer.start()
                     self.addCleanup(timer.cancel)
                     line = game.process.stderr.readline().decode("utf-8").rstrip("\r\n")
-                    # Any line of the loop.
-                    first = text.split("\n").index("while (true)") + 1
-                    self.assertIn(line, ["main.zs:%d: warning: the script ran for more than %d ms without wait()" % (first + more, shown) for more in range(3)])
                     self.assertIsNone(game.process.poll())
                     game.stop(number)
-                    self.assertEqual(game.end(), (code, "", ""))
+                    # On a busy machine the first line can be of a later check, and the stop can come behind the next lines.
+                    result, out, err = game.end()
+                    self.assertEqual((result, out), (code, ""))
+                    lines = ["main.zs:%d: warning: the script ran for more than %d ms without wait()" % (text.split("\n").index("while (true)") + 1, shown * times) for times in (1, 2, 4, 10, 20, 40, 100, 200, 400, 1000)]
+                    told = [line] + err.splitlines()
+                    self.assertEqual(told, [each for each in lines if each in told])
+                    self.assertLessEqual(len(told), 3)
                     self.assertEqual(game.log(), ["ready", "~local", "on_exit", "~global"])
 
     @unittest.skipUnless(STUB_GAME, "no releases here")
@@ -244,6 +247,19 @@ class StopTest(unittest.TestCase):
                     game.go()
                     self.assertEqual(game.end(), (-signal.SIGPIPE, "", ""))
                     self.assertEqual(game.log(), ["ready"] + ENDED)
+
+    @unittest.skipIf(WINDOWS, "signals")
+    def test_a_warning_nobody_reads_changes_nothing(self):
+        # The loop outlasts the longer times, too. The line the script writes itself behind it stops the game as ever.
+        slow = "const int64 start = ticks();\nwhile (ticks() - start < 400)\n{\n}\nwait(1);\n"
+        for name, more, code, log in (("silent", 'say("goes_on");', 5, ["ready", "goes_on", "~local", "on_exit", "~global"]), ("writes", 'write_out("line");\nflush_out();\nwait(1);\nsay("goes_on");', -signal.SIGPIPE, ["ready", "~local", "on_exit", "~global"])):
+            with self.subTest(game=name):
+                source, sink = os.pipe()
+                os.close(source)
+                game = self.run_game("unread_" + name, script(slow + more), watchdog=10, output=sink)
+                os.close(sink)
+                self.assertEqual(game.end(), (code, "", ""))
+                self.assertEqual(game.log(), log)
 
     @unittest.skipIf(WINDOWS, "signals")
     def test_a_lost_reader_is_no_request_of_anybody_s(self):

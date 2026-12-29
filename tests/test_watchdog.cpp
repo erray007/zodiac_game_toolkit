@@ -10,6 +10,8 @@
 #include <core/script_runtime.hpp>
 #include <core/types/script_calls.hpp>
 #ifndef _WIN32
+#include <platform/signals_held.hpp>
+#include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
 #endif
@@ -191,7 +193,7 @@ CHECK(game.run("void main()\n{\nwhile(told()==0)pass(10);\n}\n")==MainEnd::finis
 CHECK(game.lines==Lines{"test:3: warning: the script ran for more than 250 ms without wait()"});
 }
 
-TEST_CASE("watchdog: a loop is reported between its limit and a quarter more, and never before")
+TEST_CASE("watchdog: a loop is reported between its limit and three quarters more, and never before")
 {
 // The stretch begins at another moment between two looks each time.
 for(int offset=0;offset<32;++offset){
@@ -202,7 +204,8 @@ const std::int64_t begun_us=game.clock_us;
 CHECK(game.run("void main()\n{\nwhile(told()==0)pass(1);\n}\n")==MainEnd::finished);
 CHECK(game.lines==Lines{warning(3)});
 CHECK(game.clock_us-begun_us>=250000);
-CHECK(game.clock_us-begun_us<=250000+2*31250+1000);
+// Half the limit of tracing, and a look before and behind it.
+CHECK(game.clock_us-begun_us<=250000+125000+2*31250);
 }
 }
 
@@ -255,16 +258,29 @@ CHECK(other.run("void work(int ms){\nfor(int i=0;i<ms/10;++i)\npass(10);\n}\n"
 "void main()\n{\nfor(int turn=0;turn<20;++turn){\nfor(int i=0;i<8;++i){\nwork(turn==0?40:i==0?400:0);\nif(turn==0)pass(50);\n}\nwait(5);\n}\n}\n")==MainEnd::finished);
 REQUIRE(other.lines.size()==1);
 CHECK(line_of(other.lines[0])>=7);
+// Also when the script is not at a known line yet, or any more, as it is traced.
+for(int begun=0;begun<32;++begun){
+CAPTURE(begun);
+WatchFixture around;
+around.pass(begun);
+CHECK(around.run("void work(int n){\nfor(int i=0;i<n;++i)\npass(5);\n}\nvoid main()\n{\nfor(int turn=0;turn<20;++turn){\nfor(int i=0;i<8;++i){\nwork(turn>0?1:i==0?80:0);\nif(turn>0)pass(40);\n}\nwait(5);\n}\n}\n")==MainEnd::finished);
+CHECK(around.lines==Lines{warning(2)});
+WatchFixture within;
+within.pass(begun);
+CHECK(within.run("void work(int n){\nfor(int i=0;i<n;++i)\npass(5);\n}\nvoid main()\n{\nfor(int turn=0;turn<2;++turn){\nif(turn==1){\npass(300);\nnote(\"on\");\n}\nfor(int i=0;i<(turn==0?14:1);++i){\nwork(turn==0?1:20);\nif(turn==0)pass(25);\n}\nwait(5);\n}\n}\n")==MainEnd::finished);
+CHECK(within.lines==Lines{warning(12)});
+}
 }
 
 TEST_CASE("watchdog: a known place grows by the lines that are seen of it later")
 {
-// Each turn overlaps the one before it, and the last one does not overlap the first.
+// Each turn overlaps the one before it, and the last one does not overlap the first. Without a loop the line is the one it is at.
 WatchFixture game;
-CHECK(game.run("void work(int ms){\nfor(int i=0;i<ms/10;++i)\npass(10);\n}\nvoid job(int turn){\nif(turn==0)work(150);\nif(turn<=1)work(150);\nif(turn>=1)work(150);\nif(turn>=2)work(150);\n}\n"
+CHECK(game.run("void job(int turn){\nif(turn==0)pass(150);\nif(turn<=1)pass(150);\nif(turn>=1)pass(150);\nif(turn>=2)pass(150);\nturn=0;\n}\n"
 "void main()\n{\nfor(int turn=0;turn<10;++turn){\njob(turn);\nwait(5);\n}\n}\n")==MainEnd::finished);
 REQUIRE(game.lines.size()==1);
-CHECK(line_of(game.lines[0])==7);
+CHECK(line_of(game.lines[0])>=3);
+CHECK(line_of(game.lines[0])<=4);
 }
 
 TEST_CASE("watchdog: work that several functions called from one line share is named by that line")
@@ -282,17 +298,19 @@ CHECK(game.lines==Lines{warning(8)});
 namespace {
 int interrupts_left=0;
 }
-TEST_CASE("watchdog: a script that has been reported is left alone until it waits")
+TEST_CASE("watchdog: between two checks, and behind the last, a script is left alone")
 {
-// Somebody else's interrupt is still there after many looks, so none of them asked for one.
+// Somebody else's interrupt is still there after many looks, so none of them asked for one. The script has run for the first number of
+// milliseconds then, and goes on for a second.
 WatchFixture game;
 std::function<void()> ask=[]{asInterruptScripts([](asIScriptContext*){asInterruptScripts(nullptr);++interrupts_left;});};
 REQUIRE(game.script.engine->RegisterGlobalFunction("void ask_and_pass()",asMETHOD(WatchFixture,ask_and_pass),asCALL_THISCALL_ASGLOBAL,&game)>=0);
 game.ask=ask;
-for(int turn=0;turn<2;++turn){
-// The second turn comes to a known place.
+for(int turn=0;turn<2;++turn)for(const int ms:{1190,3600,5200,8500,251000}){
+CAPTURE(ms);
+// The second turn comes to known places.
 interrupts_left=0;
-CHECK(game.run("void slow(){\nfor(int i=0;i<40;++i)\npass(10);\nask_and_pass();\n}\nvoid main(){\nslow();\nwait(5);\nslow();\n}\n")==MainEnd::finished);
+CHECK(game.run("void slow(){\nfor(int i=0;i<"+std::to_string(ms/(ms>10000?100:10))+";++i)\npass("+(ms>10000?"100":"10")+");\nask_and_pass();\n}\nvoid main(){\nslow();\nwait(5);\nslow();\n}\n")==MainEnd::finished);
 CHECK(interrupts_left==2);
 }
 }
@@ -316,16 +334,234 @@ CHECK(line_of(game.lines[0])>=9);
 CHECK(line_of(game.lines[0])<=10);
 }
 
-TEST_CASE("watchdog: a loop that never ends is reported while it runs, and only once")
+TEST_CASE("watchdog: a loop that never ends is reported while it runs, and three times at all, each with its longer time")
 {
 WatchFixture game;
-int looks_when_told=0;
-game.on_line=[&]{looks_when_told=game.looks;};
-CHECK(game.run("void main()\n{\nfor(int i=0;;++i){\npass(10);\nif(i==5000)exit(3);\n}\n}\n")==MainEnd::exited);
+std::vector<std::int64_t> told_ms;
+game.on_line=[&]{told_ms.push_back((game.clock_us-1000000)/1000);};
+// 900 seconds.
+CHECK(game.run("void main()\n{\nfor(int i=0;;++i){\npass(10);\nif(i==90000)exit(3);\n}\n}\n")==MainEnd::exited);
 CHECK(game.scheduler.exit_code()==3);
-CHECK(game.lines.size()==1);
-CHECK(looks_when_told<20);
-CHECK(game.looks>1000);
+CHECK(game.lines==Lines{warning(3),warning(3,2500),warning(3,25000)});
+REQUIRE(told_ms.size()==3);
+CHECK(told_ms[0]>=250);
+CHECK(told_ms[0]<=450);
+CHECK(told_ms[1]>=2500);
+CHECK(told_ms[1]<=3600);
+CHECK(told_ms[2]>=25000);
+CHECK(told_ms[2]<=26100);
+}
+
+namespace {
+// Runs a script that never ends until it has given count lines, or has run for seconds.
+Lines first_lines(const std::string& source,std::size_t count,int seconds=60,int begun_ms=0)
+{
+WatchFixture game;
+game.pass(begun_ms);
+game.on_line=[&]{if(game.lines.size()==count)game.scheduler.request_stop();};
+std::function<void()> passed=[&]{if(game.clock_us>1000000+seconds*std::int64_t{1000000})game.scheduler.request_stop();};
+REQUIRE(game.script.engine->RegisterGlobalFunction("void check_time()",asMETHOD(std::function<void()>,operator()),asCALL_THISCALL_ASGLOBAL,&passed)>=0);
+CHECK(game.run(source)==MainEnd::stopped);
+return game.lines;
+}
+}
+
+TEST_CASE("watchdog: a loop that never ends is reported behind something slow in the same stretch")
+{
+CHECK(first_lines("void load(){\nfor(int i=0;i<45;++i)\npass(10);\n}\nvoid main()\n{\nload();\nint frame=0;\nwhile(true){\n++frame;\npass(1);\n}\n}\n",3)==Lines{warning(2),warning(9,500),warning(9,2500)});
+}
+
+TEST_CASE("watchdog: a loop that never ends is reported behind a line that was slow before")
+{
+CHECK(first_lines("bool hang=false;\nvoid work(){\nfor(int i=0;i<150;++i)\npass(1);\n}\nvoid find_path(){\nwhile(hang)\npass(1);\n}\nvoid sounds(){\nwork();\n}\nvoid enemies(){\nwork();\nfind_path();\n}\n"
+"void update(){\nsounds();\nenemies();\n}\nvoid main()\n{\nfor(int turn=0;;++turn){\nhang=turn==20;\nupdate();\nwait(5);\n}\n}\n",3)==Lines{warning(3),warning(7,500),warning(7,2500)});
+}
+
+TEST_CASE("watchdog: a loop that never ends is reported around a function that was slow before")
+{
+CHECK(first_lines("void load(){\nfor(int i=0;i<40;++i)\npass(10);\n}\nvoid main()\n{\nload();\nwait(5);\nwhile(true){\nload();\n}\n}\n",3)==Lines{warning(2),warning(9,2500),warning(9,25000)});
+}
+
+TEST_CASE("watchdog: the loop without wait is named, not one within it that ends by itself, wherever the looks fall")
+{
+for(int begun=0;begun<32;++begun){
+CAPTURE(begun);
+CHECK(first_lines("int64 sum=0;\nvoid update(){\nfor(int i=0;i<7;++i){\nsum+=i;\npass(1);\n}\n}\nvoid main()\n{\nint frame=0;\nwhile(true){\n++frame;\nupdate();\n}\n}\n",2,60,begun)==Lines{warning(11),warning(11,2500)});
+}
+}
+
+TEST_CASE("watchdog: a loop is named by its first line, whatever its kind and what is within it")
+{
+struct Case{
+const char* body;
+int line;
+};
+// The first line of the body is 3.
+const Case cases[]={
+{"while(true)pass(1);",3},
+{"while(true)\n{\npass(1);\n}",3},
+{"for(;;)\npass(1);",3},
+{"int n=0;\nfor(int i=0;i>=0;++i){\n++n;\npass(1);\n--i;\n}",4},
+{"int n=0;\ndo{\npass(1);\n++n;\n}while(n>0);",5},
+{"array<int> a={1,2,3};\nforeach(int one:a){\na.insert_last(one);\npass(2);\n}",4},
+// Loops one behind the other, and one in the other.
+{"while(true){\nfor(int i=0;i<3;++i)\npass(1);\nfor(int i=0;i<3;++i)\npass(1);\n}",3},
+{"int n=0;\nwhile(true){\nif(n%2==0){\n++n;\npass(3);\ncontinue;\n}\nwhile(n%2==1){\n++n;\npass(3);\n}\n}",4},
+{"for(int i=0;i<2;++i)\nfor(int j=0;j<3;++j)\npass(1);\nwhile(true)\nfor(int i=0;i<4;++i)\npass(2);",6},
+// Functions that call one another, on contexts of their own and from native code.
+{"while(true){\nouter();\n}",3},
+{"while(true){\nrun_apart(outer);\n}",3},
+{"while(true){\nslow s;\n}",3},
+{"array<int> a={5,2,4,1,3};\nwhile(true){\na.sort(less);\n}",4},
+{"while(true){\ntry{\nthrow(\"x\");\n}catch{\npass(1);\n}\n}",3},
+};
+for(const Case& one:cases){
+CAPTURE(one.body);
+const Lines lines=first_lines(std::string("void main()\n{\n")+one.body+"\n}\nclass slow{~slow(){inner();}}\nbool less(const int&in a,const int&in b){for(int i=0;i<3;++i)pass(1);return a<b;}\nvoid inner(){for(int i=0;i<4;++i)pass(1);}\nvoid outer(){inner();run_apart(inner);inner();}\n",2);
+CHECK(lines.size()==2);
+for(const std::string& line:lines)CHECK((line==warning(one.line)||line==warning(one.line,500)||line==warning(one.line,2500)));
+}
+}
+
+TEST_CASE("watchdog: a loop whose round takes longer than it is traced is named at the longer time")
+{
+CHECK(first_lines("void update(){\nfor(int i=0;i<20;++i)\npass(10);\n}\nvoid main()\n{\nint frame=0;\nwhile(true){\n++frame;\nupdate();\n}\n}\n",3)==Lines{warning(2),warning(8,2500),warning(8,25000)});
+// Samples that came back to an earlier line show it at once.
+for(int begun=0;begun<160;begun+=5){
+CAPTURE(begun);
+const Lines lines=first_lines("void part(){\nfor(int i=0;i<8;++i)\npass(10);\n}\nvoid main()\n{\nwhile(true){\npart();\npart();\n}\n}\n",1,60,begun);
+REQUIRE(lines.size()==1);
+CHECK(line_of(lines[0])>=7);
+CHECK(line_of(lines[0])<=8);
+}
+}
+
+TEST_CASE("watchdog: a loop that waits in each round is not the one that is named, however long its function")
+{
+// The slow work goes round the end of main's loop, from behind its wait to before it. Many statements stand around it.
+for(int filler=0;filler<400;filler+=7){
+CAPTURE(filler);
+std::string more;
+for(int i=0;i<filler;++i)more+="n+="+std::to_string(i)+";";
+WatchFixture game;
+CHECK(game.run("void main()\n{\nint n=0;\nfor(int turn=0;turn<4;++turn){\n"+more+"\nwait(5);\n"+more+"\nfor(int i=0;i<300;++i)\npass(1);\n}\n}\n")==MainEnd::finished);
+CHECK(game.lines==Lines{warning(8)});
+}
+}
+
+TEST_CASE("watchdog: a small loop that only happens to run while the script is traced is not named")
+{
+// Between slow work without a loop, and behind the slow one.
+WatchFixture game;
+CHECK(game.run("void small(){\nfor(int i=0;i<2;++i)\n{}\n}\nvoid load(int n){\n++n;\n++n;\n++n;\n++n;\n++n;\n++n;\nsmall();\n}\nvoid main()\n{\npass(35);load(0);\npass(35);load(1);\npass(35);load(2);\npass(35);load(3);\npass(35);load(4);\npass(35);load(5);\npass(35);load(6);\npass(35);load(7);\npass(35);load(8);\npass(35);load(9);\npass(35);load(10);\npass(35);load(11);\nwait(5);\n}\n")==MainEnd::finished);
+REQUIRE(game.lines.size()==1);
+CHECK(line_of(game.lines[0])>=16);
+WatchFixture other;
+CHECK(other.run("void small(){\nfor(int i=0;i<3;++i)\n{}\n}\nvoid main()\n{\nfor(int i=0;i<330;++i)\npass(1);\nsmall();\nfor(int i=0;i<3;++i)\n{}\nwait(5);\n}\n")==MainEnd::finished);
+CHECK(other.lines==Lines{warning(7)});
+// Two functions, of which the first takes the time, behind something else.
+WatchFixture last;
+CHECK(last.run("void small(){\nfor(int i=0;i<3;++i)\n{}\n}\nvoid load(){\nfor(int i=0;i<230;++i)\npass(1);\n}\nvoid main()\n{\npass(100);\nload();\nsmall();\nwait(5);\n}\n")==MainEnd::finished);
+CHECK(last.lines==Lines{warning(6)});
+}
+
+TEST_CASE("watchdog: a loop is found behind one that ends while the script is traced")
+{
+CHECK(first_lines("void play(){\nwhile(true)\npass(1);\n}\nvoid main()\n{\nfor(int i=0;i<33;++i)\npass(10);\nplay();\n}\n",1)==Lines{warning(2)});
+}
+
+TEST_CASE("watchdog: every stretch is checked from the limit on, also behind a much longer one")
+{
+WatchFixture game;
+CHECK(game.run("void think(){\nfor(int i=0;i<40;++i)\npass(10);\n}\nvoid main()\n{\nfor(int i=0;i<200;++i)\npass(10);\nwait(5);\nthink();\nwait(5);\n}\n")==MainEnd::finished);
+CHECK(game.lines==Lines{warning(7),warning(2)});
+}
+
+TEST_CASE("watchdog: a loop that never ends is reported within a place that was slow for as long before")
+{
+CHECK(first_lines("bool hang=false;\nvoid search(){\nwhile(hang)\npass(10);\n}\nvoid load(){\nfor(int i=0;i<300;++i){\npass(10);\nif(i==5)search();\n}\n}\nvoid main()\n{\nload();\nwait(5);\nhang=true;\nload();\n}\n",4)==Lines{warning(7),warning(7,2500),warning(3,2500),warning(3,25000)});
+}
+
+TEST_CASE("watchdog: a check that is done is not done again when a request for it comes late")
+{
+// Between a look and the next: no time passes behind the loop.
+WatchFixture game;
+std::function<void()> ask=[&]{game.scheduler.interrupt_script();};
+REQUIRE(game.script.engine->RegisterGlobalFunction("void ask()",asMETHOD(std::function<void()>,operator()),asCALL_THISCALL_ASGLOBAL,&ask)>=0);
+CHECK(game.run("void load(){\nwhile(told()<2)\npass(1);\n}\nvoid main()\n{\nload();\nfor(int i=0;i<100;++i)\nask();\n}\n")==MainEnd::finished);
+CHECK(game.lines==Lines{warning(2),warning(2,2500)});
+}
+
+TEST_CASE("watchdog: something slow in every turn is reported at each length once, not in each turn")
+{
+WatchFixture game;
+CHECK(game.run("void load(){\nfor(int i=0;i<300;++i)\npass(10);\n}\nvoid main()\n{\nfor(int turn=0;turn<50;++turn){\nload();\nwait(5);\n}\n}\n")==MainEnd::finished);
+CHECK(game.lines==Lines{warning(2),warning(2,2500)});
+// Also when its length changes from turn to turn, and when it is around another.
+WatchFixture other;
+CHECK(other.run("void load(int n){\nfor(int i=0;i<n;++i)\npass(10);\n}\nvoid main()\n{\nfor(int turn=0;turn<60;++turn){\nfor(int i=0;i<turn%4+1;++i)\nload(turn*37%300);\nwait(5);\n}\n}\n")==MainEnd::finished);
+CHECK(other.lines.size()<=6);
+}
+
+TEST_CASE("watchdog: without a loop, the place is the nearest function that all the slow work is in")
+{
+for(const char* work:{"first();second();first();second();first();second();first();second();","run_apart(first);run_apart(second);run_apart(first);run_apart(second);run_apart(first);run_apart(second);run_apart(first);run_apart(second);"}){
+WatchFixture game;
+CHECK(game.run(std::string("void first(){\npass(35);\npass(35);\n}\nvoid second(){\npass(35);\npass(35);\n}\nvoid load(){\n")+work+"\n}\nvoid main()\n{\nload();\nwait(5);\n}\n")==MainEnd::finished);
+CHECK(game.lines==Lines{warning(10)});
+}
+}
+
+TEST_CASE("watchdog: many destructors that one collection runs are named by their own line")
+{
+WatchFixture game;
+CHECK(game.run("int gone=0;\nclass slow{\nslow@ self;\n~slow(){\npass(5);\n++gone;\n}\n}\nint main()\n{\nfor(int i=0;i<100;++i){slow s;@s.self=s;}\nwait(5);\ncollect();\nfor(int i=0;i<100;++i)wait(5);\nreturn gone;\n}\n")==MainEnd::finished);
+CHECK(game.returned()==100);
+CHECK(!game.lines.empty());
+CHECK(game.lines.size()<=2);
+// Without a script around them, in the round between two turns: one object that goes there has them all.
+WatchFixture alone;
+CHECK(alone.run("int gone=0;\nclass slow{\n~slow(){\n++gone;\npass(5);\n}\n}\nclass holder{\nholder@ self;\narray<slow@> all;\n}\nint main()\n{\n{holder h;@h.self=h;for(int i=0;i<100;++i)h.all.insert_last(slow());}\nfor(int i=0;i<3000&&gone<100;++i)wait(20);\nwait(5);\nreturn gone;\n}\n")==MainEnd::finished);
+CHECK(alone.returned()==100);
+REQUIRE(alone.lines.size()==1);
+CHECK(line_of(alone.lines[0])>=4);
+CHECK(line_of(alone.lines[0])<=6);
+}
+
+TEST_CASE("watchdog: a stretch that ends while it is traced is reported, and nothing is left for the next")
+{
+for(int ms=240;ms<420;ms+=3){
+CAPTURE(ms);
+WatchFixture game;
+CHECK(game.run("void main()\n{\nfor(int i=0;i<"+std::to_string(ms)+";++i)\npass(1);\nfor(int i=0;i<30;++i){\nwait(1);\npass(200);\n}\n}\n")==MainEnd::finished);
+// A look every 31.25 ms, the first one at any moment in the stretch.
+if(ms>250+2*32)CHECK(game.lines==Lines{warning(3)});
+else if(ms<=250)CHECK(game.lines.empty());
+else CHECK((game.lines.empty()||game.lines==Lines{warning(3)}));
+CHECK(!game.watchdog.tracing());
+}
+}
+
+TEST_CASE("watchdog: a stop at any moment of a check stops the script at that statement, without a line")
+{
+for(const char* body:{"while(true)step();","while(true)for(int i=0;i<3;++i)step();","array<int> a={3,1,2};while(true)a.sort(function(x,y){step();return x<y;});","while(true){steps s;}","while(true)run_apart(function(){step();});","coroutine(function(){while(true)step();});while(true)wait(1);"}){
+CAPTURE(body);
+for(int stop_ms=200;stop_ms<420;stop_ms+=5){
+CAPTURE(stop_ms);
+WatchFixture game;
+std::size_t lines_then=0;
+std::function<void()> step=[&]{
+game.pass(1);
+if(game.clock_us<1000000+stop_ms*1000)return;
+if(!game.scheduler.stop_requested())lines_then=game.lines.size();
+else CHECK_MESSAGE(false,"the script went on behind the stop");
+game.scheduler.request_stop();
+};
+REQUIRE(game.script.engine->RegisterGlobalFunction("void step()",asMETHOD(std::function<void()>,operator()),asCALL_THISCALL_ASGLOBAL,&step)>=0);
+CHECK(game.run(std::string("class steps{~steps(){step();}}\nvoid main()\n{\n")+body+"\n}\n")==MainEnd::stopped);
+CHECK(game.lines.size()==lines_then);
+}
+}
 }
 
 TEST_CASE("watchdog: whoever reads the warning can stop the loop that never ends")
@@ -340,16 +576,15 @@ CHECK(game.noted.empty());
 }
 }
 
-TEST_CASE("watchdog: a slow sort finishes with the right order and no exception while it is interrupted, and the compare function is named")
+TEST_CASE("watchdog: a slow sort finishes with the right order and no exception while it is interrupted, and its line is named")
 {
 WatchFixture game;
 CHECK(game.run("int calls=0;\nbool less(const int&in a,const int&in b){\n++calls;\npass(1);\nreturn a<b;\n}\n"
 "int main()\n{\nfor(int round=0;round<5;++round){\narray<int> a;\nfor(int i=0;i<500;++i)a.insert_last((i*7919)%500);\n"
 "try{a.sort(less);}catch{return 1;}\nfor(int i=0;i<500;++i)if(a[i]!=i)return 2;\nwait(5);\n}\nreturn calls>2500?0:3;\n}\n")==MainEnd::finished);
 CHECK(game.returned()==0);
-REQUIRE(game.lines.size()==1);
-CHECK(line_of(game.lines[0])>=3);
-CHECK(line_of(game.lines[0])<=5);
+// Each sort takes more than ten times the limit.
+CHECK(game.lines==Lines{warning(12),warning(12,2500)});
 }
 
 TEST_CASE("watchdog: a slow destructor is named wherever it runs, and comes to its end")
@@ -412,8 +647,21 @@ REQUIRE(game.run(std::string("void late(int ms){pass(ms);}\nvoid quick(){\nfor(i
 "void main()\n{\ncoroutine a(slow);\ncoroutine b(quick);\nwhile(a.running||b.running)\nwait(5);\n}\n")==MainEnd::finished);
 for(const std::string& line:game.lines){
 CAPTURE(line);
-CHECK((line_of(line)==1||line_of(line)==8));
+CHECK((line==warning(1)||line==warning(8)||line==warning(1,500)||line==warning(8,500)||line==warning(1,1000)||line==warning(8,1000)));
 }
+}
+}
+
+TEST_CASE("watchdog: a request that comes with the end of a turn does not blame the next script")
+{
+// The time runs out in the very statement that waits, so the next statement is the other coroutine's.
+for(const int ms:{300,450,1100}){
+CAPTURE(ms);
+WatchFixture game;
+std::function<int()> late=[&]{game.pass(ms);return 1;};
+REQUIRE(game.script.engine->RegisterGlobalFunction("int late()",asMETHOD(std::function<int()>,operator()),asCALL_THISCALL_ASGLOBAL,&late)>=0);
+CHECK(game.run("void slow(){\nfor(int i=0;i<5;++i)wait(late());\n}\nvoid quick(){\nfor(int i=0;i<20;++i){\nnote(\"q\");\nwait(1);\n}\n}\nvoid main()\n{\ncoroutine b(quick);\ncoroutine a(slow);\nwhile(a.running||b.running)\nwait(5);\n}\n")==MainEnd::finished);
+CHECK(game.lines.empty());
 }
 }
 
@@ -446,9 +694,10 @@ const char* name;
 std::function<void(WatchFixture&)> both;
 };
 const Case cases[]={
-{"stop first",[](WatchFixture& game){game.stop();game.pass(400);}},
-{"watchdog first",[](WatchFixture& game){game.pass(400);game.stop();}},
-{"stop, whose own request is lost",[](WatchFixture& game){game.stop();WatchFixture::lose_request();game.pass(400);}},
+// Long enough for the watchdog to decide at the next statement.
+{"stop first",[](WatchFixture& game){game.stop();game.pass(450);}},
+{"watchdog first",[](WatchFixture& game){game.pass(450);game.stop();}},
+{"stop, whose own request is lost",[](WatchFixture& game){game.stop();WatchFixture::lose_request();game.pass(450);}},
 {"stop, whose own request is lost, early in the stretch",[](WatchFixture& game){game.stop();WatchFixture::lose_request();game.pass(40);}},
 };
 for(const Case& one:cases)for(const char* body:{"both();note(\"never\");","array<int> a={2,1};a.sort(function(x,y){both();note(\"never\");return x<y;});","{waits s;}","run_apart(function(){both();note(\"never\");});","while(true)both();"}){
@@ -522,7 +771,8 @@ std::int64_t now_us=5000000;
 std::function<void()> look=[&]{now_us=strict.look(now_us);};
 REQUIRE(game.script.engine->RegisterGlobalFunction("void look()",asMETHOD(std::function<void()>,operator()),asCALL_THISCALL_ASGLOBAL,&look)>=0);
 CHECK(game.run("void main()\n{\nfor(int i=0;i<10;++i)look();\n}\n")==MainEnd::finished);
-CHECK(game.lines==Lines{warning(3,1)});
+// A look comes once a millisecond at most, so twice the limit is over when it can be told.
+CHECK(game.lines==Lines{warning(3,2)});
 }
 game.lines.clear();
 zodiac::loop::Watchdog patient(game.scheduler,game.diagnostics,std::numeric_limits<int>::max());
@@ -579,18 +829,39 @@ return played;
 }
 }
 
+namespace {
+// Whether text is the warning at place with a limit of 20 ms. On a busy machine it can be that of a later check.
+bool warns_at(const std::string& text,const std::string& place)
+{
+for(const int times:{1,2,4,10,20,40,100,200,400,1000})if(text==place+": warning: the script ran for more than "+std::to_string(20*times)+" ms without wait()")return true;
+return false;
+}
+}
+
 TEST_CASE("watchdog thread: a loop that never ends is reported while it runs")
 {
 const Played played=play("void main()\n{\nwhile(true){}\n}\n",20,1,true);
 CHECK(played.stopped);
-CHECK(played.lines==Lines{"main.zs:3: warning: the script ran for more than 20 ms without wait()"});
+REQUIRE(played.lines.size()==1);
+CHECK(warns_at(played.lines[0],"main.zs:3"));
+}
+
+TEST_CASE("watchdog thread: the loop without wait is named, not one within it that ends by itself")
+{
+for(int turn=0;turn<5;++turn){
+const Played played=play("int64 sum=0;\nvoid update()\n{\nfor(int i=0;i<200;++i)\n{\nsum+=i;\n}\n}\nvoid main()\n{\nint frame=0;\nwhile(true)\n{\n++frame;\nupdate();\n}\n}\n",20,1,true);
+CHECK(played.stopped);
+REQUIRE(played.lines.size()==1);
+CHECK(warns_at(played.lines[0],"main.zs:12"));
+}
 }
 
 TEST_CASE("watchdog thread: a place in an included file is named by that file")
 {
 const Played played=play("#include \"parts/other.zs\"\nvoid main()\n{\nendless();\n}\n",20,1,true,"\nvoid endless()\n{\nwhile(true){}\n}\n");
 CHECK(played.stopped);
-CHECK(played.lines==Lines{"parts/other.zs:4: warning: the script ran for more than 20 ms without wait()"});
+REQUIRE(played.lines.size()==1);
+CHECK(warns_at(played.lines[0],"parts/other.zs:4"));
 }
 
 TEST_CASE("watchdog thread: a script goes on behind its warning and comes to its end")
@@ -611,8 +882,8 @@ TEST_CASE("watchdog thread: every run begins anew")
 {
 const Played played=play("void main()\n{\nconst int before=told();\nconst int64 start=ticks();\nwhile(told()==before&&ticks()-start<20000){}\n}\n",20,3);
 CHECK(played.run==0);
-const std::string line="main.zs:5: warning: the script ran for more than 20 ms without wait()";
-CHECK(played.lines==Lines{line,line,line});
+REQUIRE(played.lines.size()==3);
+for(const std::string& line:played.lines)CHECK(warns_at(line,"main.zs:5"));
 }
 
 TEST_CASE("watchdog thread: games that end at any moment of a look end as ever")
@@ -661,7 +932,69 @@ stopper.join();
 }
 }
 
+#ifdef __GLIBC__
+TEST_CASE("watchdog thread: when the system gives no thread, a line says so and the game runs without one")
+{
+// A stack larger than all the memory there can be.
+pthread_attr_t before;
+pthread_attr_t huge;
+REQUIRE(::pthread_getattr_default_np(&before)==0);
+REQUIRE(::pthread_getattr_default_np(&huge)==0);
+REQUIRE(::pthread_attr_setstacksize(&huge,std::size_t{1}<<50)==0);
+REQUIRE(::pthread_setattr_default_np(&huge)==0);
+const Played played=play("int main()\n{\nconst int64 start=ticks();\nwhile(ticks()-start<100){}\nreturn 4;\n}\n",20);
+CHECK(::pthread_setattr_default_np(&before)==0);
+::pthread_attr_destroy(&huge);
+::pthread_attr_destroy(&before);
+CHECK(played.run==4);
+REQUIRE(played.lines.size()==1);
+CHECK(played.lines[0].starts_with("warning: the watchdog cannot start: "));
+CHECK(played.lines[0].size()>std::string_view("warning: the watchdog cannot start: ").size());
+}
+#endif
+
 #ifndef _WIN32
+namespace {
+std::atomic<int> pipes_broken{0};
+}
+TEST_CASE("BrokenPipeHeld: a write to a pipe nobody reads fails without a signal, and nothing else changes")
+{
+struct sigaction ours{};
+struct sigaction before{};
+ours.sa_handler=[](int){++pipes_broken;};
+REQUIRE(::sigaction(SIGPIPE,&ours,&before)==0);
+int ends[2];
+REQUIRE(::pipe(ends)==0);
+::close(ends[0]);
+sigset_t pipe_only;
+sigset_t mask;
+::sigemptyset(&pipe_only);
+::sigaddset(&pipe_only,SIGPIPE);
+{
+const zodiac::platform::BrokenPipeHeld held;
+CHECK(::write(ends[1],"x",1)==-1);
+CHECK(::write(ends[1],"x",1)==-1);
+}
+CHECK(pipes_broken==0);
+REQUIRE(::pthread_sigmask(SIG_BLOCK,nullptr,&mask)==0);
+CHECK(::sigismember(&mask,SIGPIPE)==0);
+// The next write is the game's.
+CHECK(::write(ends[1],"x",1)==-1);
+CHECK(pipes_broken==1);
+// One that waited before is left.
+REQUIRE(::pthread_sigmask(SIG_BLOCK,&pipe_only,nullptr)==0);
+::raise(SIGPIPE);
+{
+const zodiac::platform::BrokenPipeHeld held;
+CHECK(::write(ends[1],"x",1)==-1);
+}
+CHECK(pipes_broken==1);
+REQUIRE(::pthread_sigmask(SIG_SETMASK,&mask,nullptr)==0);
+CHECK(pipes_broken==2);
+::close(ends[1]);
+::sigaction(SIGPIPE,&before,nullptr);
+}
+
 namespace {
 std::atomic<int> signals_taken{0};
 }

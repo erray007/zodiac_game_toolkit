@@ -93,13 +93,18 @@ host_.wake();
 
 void Scheduler::interrupted(asIScriptContext* context) noexcept
 {
+#if !defined(ZODIAC_RELEASE)
+// While the watchdog wants every statement, the request stays, so none that comes meanwhile can be lost.
+Scheduler* const traced=scheduler_of(*context->GetEngine());
+if(traced&&traced->watchdog_&&traced->watchdog_->tracing()&&!traced->stop_requested()&&traced->watchdog_->at_statement(*context,traced->current_context_))return;
+#endif
 // Once is enough, also when there is nothing to stop any more.
 asInterruptScripts(nullptr);
 Scheduler* const scheduler=scheduler_of(*context->GetEngine());
 #if !defined(ZODIAC_RELEASE)
 // What is asked from here on interrupts again, and what was asked before is seen here, by whichever of the two: both set their flag before
 // they interrupt, and all these accesses are sequentially consistent.
-if(scheduler&&scheduler->watchdog_&&!scheduler->stop_requested())scheduler->watchdog_->at_statement(*context,scheduler->current_context_);
+if(scheduler&&scheduler->watchdog_&&!scheduler->stop_requested()&&scheduler->watchdog_->at_statement(*context,scheduler->current_context_))asInterruptScripts(interrupted);
 #endif
 if(scheduler&&scheduler->phase_==Phase::running&&scheduler->ended())asAbortScripts();
 }
