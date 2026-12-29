@@ -181,6 +181,7 @@ target_compile_definitions(test_script_runtime PRIVATE
 add_dependencies(test_script_runtime zodiac_mod_example zodiac_mod_ref_object)
 zodiac_add_test(test_loop SOURCES test_loop.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_on_exit SOURCES test_on_exit.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_input SOURCES test_input.cpp script_fixture.hpp LIBRARIES zodiac_core)
 # Opens windows of SDL's dummy driver, and on Windows a real one.
 zodiac_add_test(test_window SOURCES test_window.cpp scoped_env.hpp script_fixture.hpp LIBRARIES zodiac_window SDL3::SDL3-static)
 target_compile_definitions(test_window PRIVATE

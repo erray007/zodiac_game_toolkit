@@ -13,17 +13,9 @@ namespace {
 // Engine user data slots of the host and its scheduler (Zodiac's own slots spell their owner).
 constexpr asPWORD host_slot=0x5A57494E;
 constexpr asPWORD scheduler_slot=0x5A574C50;
+// How many events the host keeps memory for between two turns.
+constexpr std::size_t kept_events=256;
 
-// text with U+FFFD for every byte that is no UTF-8.
-String well_formed(std::string_view bytes)
-{
-String text(bytes);
-if(text.is_ascii())return text;
-String result;
-const int length=text.length();
-for(int i=0;i<length;++i)result.append(*text.code_at(i));
-return result;
-}
 // The control characters of Unicode (general category Cc) and its line and paragraph separators.
 bool is_control_or_break(char32_t code) noexcept
 {
@@ -41,22 +33,50 @@ return std::string(title.bytes());
 }
 }
 
+String well_formed(std::string_view bytes)
+{
+String text(bytes);
+if(text.is_ascii())return text;
+String result;
+const int length=text.length();
+for(int i=0;i<length;++i)result.append(*text.code_at(i));
+return result;
+}
+
 std::int64_t GameHost::now_us() noexcept
 {
 return platform::monotonic_us();
 }
 
-void GameHost::begin_turn(std::int64_t) noexcept
+void GameHost::begin_turn(std::int64_t now_us) noexcept
 {
 if(!is_open())return;
-events_.clear();
+if(input_)input_->begin_turn(now_us);
 try{
 part_->poll(events_);
 }
 catch(...){
 // Out of memory: what was read before it counts.
 }
-for(const window::InputEvent& event:events_)if(event.kind==window::InputEvent::Kind::close_request)close_requested_=true;
+if(events_.empty())return;
+for(const window::InputEvent& event:events_){
+if(event.kind==window::InputEvent::Kind::close_request)close_requested_=true;
+if(!input_)continue;
+try{
+input_->add(event);
+}
+catch(...){
+// Out of memory: this text is lost, not the events behind it.
+}
+}
+events_.clear();
+// A burst, such as the keys of a long stretch without a turn, does not keep its memory.
+if(events_.capacity()>kept_events)std::vector<window::InputEvent>().swap(events_);
+}
+
+void GameHost::end_turn(bool ran) noexcept
+{
+if(input_)input_->end_turn(ran);
 }
 
 void GameHost::sleep_until(std::int64_t deadline_us) noexcept
@@ -79,6 +99,7 @@ bool GameHost::show_window(const String& title,const char* refusal)
 std::expected<void,std::string> shown;
 if(refusal)shown=std::unexpected(std::string(refusal));
 else{
+if(has_keyboard_&&!input_)input_=std::make_unique<InputState>();
 if(!part_){
 part_=factory_();
 shared_part_.store(part_.get());
@@ -99,6 +120,7 @@ return false;
 void GameHost::close_window() noexcept
 {
 if(part_)part_->close();
+if(input_)input_->release_all();
 close_requested_=false;
 }
 

@@ -70,8 +70,8 @@ vfs::Vfs& vfs() noexcept{return vfs_;}
 // The game loop run() runs main() in, on the real clock. A test may run another function in it; restart_as_admin then does nothing.
 loop::Scheduler& loop() noexcept{return loop_;}
 // Where the game's window comes from (core/loop/game_host.hpp). Call it before the first build or load_bytecode: that one registers the
-// window and clipboard functions, unless its project excludes the window ([core] exclude), which holds for the runtime's later projects
-// too. Without a factory there are none. run() closes the window at its end, whatever ended the game.
+// window, clipboard and keyboard functions, unless its project excludes the window or, for the last, the keyboard ([core] exclude), which
+// holds for the runtime's later projects too. Without a factory there are none. run() closes the window at its end, whatever ended the game.
 void set_window_part(window::WindowPartFactory factory) noexcept{window_part_=factory;}
 // The release stub, after pack::mount_release mounted a writable release pack: the storage compact_release_pack compacts, and its
 // name in texts (core/vfs/files.hpp, set_release_pack).

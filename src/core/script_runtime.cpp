@@ -326,6 +326,7 @@ window_decided_=true;
 if(window_part_&&project.has_window()){
 loop_host_.set_window_part(window_part_);
 loop::register_window(engine_,loop_host_,loop_);
+if(project.has_keyboard())loop::register_keyboard(engine_,loop_host_);
 }
 }
 if(const int modules=load_modules(project,linked,check))return modules;

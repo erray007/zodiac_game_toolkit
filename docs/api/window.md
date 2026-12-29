@@ -61,7 +61,7 @@ Opening and closing the window, and what the player does with it.
 bool show_window(const string&in title)
 ```
 
-Opens the window with a title and gives it the keyboard's attention. When the window is open already, it only changes the title.
+Opens the window with a title and gives it the keyboard's attention, so that [the keys](keyboard.md) reach your game. When the window is open already, it only changes the title.
 
 - Parameters: `title`, the text of the title bar, which screen readers read. A title is one line: line breaks and other control characters become spaces.
 - Returns: true when the window is open. False when the system cannot open one, for example on a Linux machine without a display. The game goes on, and the log gets the line `warning: show_window() cannot open the window: <reason>`, once as long as the reason stays the same.
@@ -227,6 +227,6 @@ string back = clipboard_get_text(); // "My score: 1200"
 
 ## Leaving the window out
 
-A tool or a server needs no window. [`exclude = ["window"]`](project-file.md#core-exclude) in the section `[core]` of `zodiac.toml` leaves it out of the release, which becomes smaller. The functions of this page do not exist then, and a script that uses one does not compile.
+A tool or a server needs no window. [`exclude = ["window"]`](project-file.md#core-exclude) in the section `[core]` of `zodiac.toml` leaves it out of the release, which becomes smaller. The functions of this page and those of [the keyboard](keyboard.md) do not exist then, and a script that uses one does not compile.
 
 [Back to contents](#contents)

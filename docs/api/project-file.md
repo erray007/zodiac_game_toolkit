@@ -195,7 +195,7 @@ Parts of the core a game leaves out.
 - Allowed values: `window`, `keyboard`.
 - Default: empty.
 - `window` leaves out [the window and the clipboard](window.md): their functions do not exist, so a script that uses one does not compile, and the release is smaller by the code behind them. It leaves out the keyboard as well, since keys come through the window.
-- `keyboard` is for the keyboard functions of a later version and has no effect yet.
+- `keyboard` leaves out [the keyboard](keyboard.md): its functions and `key_code` do not exist, and the game keeps no account of the keys. The window and the clipboard stay, and the release stays the same size.
 - It counts for `zodiac run` and `zodiac build` alike.
 - Errors: `zodiac.toml: error: unknown [core] exclude entry "<value>"; valid: window, keyboard`.
 

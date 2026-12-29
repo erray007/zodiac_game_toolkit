@@ -172,6 +172,66 @@ SDL_Event event{};
 event.type=type;
 CHECK(SDL_PushEvent(&event));
 }
+// A key's event as SDL's drivers make it.
+void push_key(int scancode,bool down,bool repeat)
+{
+SDL_Event event{};
+event.type=down?SDL_EVENT_KEY_DOWN:SDL_EVENT_KEY_UP;
+event.key.scancode=static_cast<SDL_Scancode>(scancode);
+event.key.down=down;
+event.key.repeat=repeat;
+CHECK(SDL_PushEvent(&event));
+}
+// text must stay until the event is polled.
+void push_text(const char* text)
+{
+SDL_Event event{};
+event.type=SDL_EVENT_TEXT_INPUT;
+event.text.text=text;
+CHECK(SDL_PushEvent(&event));
+}
+// The game's window, of any driver.
+SDL_Window* sdl_window()
+{
+int count=0;
+SDL_Window** const windows=SDL_GetWindows(&count);
+REQUIRE(count==1);
+SDL_Window* const window=windows[0];
+SDL_free(windows);
+return window;
+}
+// The events' kinds and keys, or their text: "down 4 text a up 4".
+std::string told(const std::vector<InputEvent>& events)
+{
+std::string text;
+for(const InputEvent& event:events){
+if(!text.empty())text.push_back(' ');
+switch(event.kind){
+case InputEvent::Kind::key_down:
+text+="down "+std::to_string(event.key);
+break;
+case InputEvent::Kind::key_repeat:
+text+="repeat "+std::to_string(event.key);
+break;
+case InputEvent::Kind::key_up:
+text+="up "+std::to_string(event.key);
+break;
+case InputEvent::Kind::text:
+text+="text "+event.text;
+break;
+case InputEvent::Kind::focus_gained:
+text+="gained";
+break;
+case InputEvent::Kind::focus_lost:
+text+="lost";
+break;
+case InputEvent::Kind::close_request:
+text+="close";
+break;
+}
+}
+return text;
+}
 }
 
 TEST_CASE("show_window opens, renames and close_window closes")
@@ -419,11 +479,7 @@ TEST_CASE("the SDL part tells when the focus goes and comes back")
 {
 DummyWindow window;
 window.poll();
-int count=0;
-SDL_Window** const windows=SDL_GetWindows(&count);
-REQUIRE(count==1);
-SDL_Window* const shown=windows[0];
-SDL_free(windows);
+SDL_Window* const shown=sdl_window();
 // The dummy driver has no other window to give the focus to; a hidden one cannot keep it.
 REQUIRE(SDL_HideWindow(shown));
 CHECK(window.part->is_active());
@@ -493,6 +549,167 @@ CHECK(window.part->show("again").has_value());
 CHECK(window.part->is_active());
 }
 
+TEST_CASE("the SDL part tells keys and typed text in their order, and takes in text from the start")
+{
+DummyWindow window;
+CHECK(SDL_TextInputActive(sdl_window()));
+window.poll();
+const std::int64_t start_us=zodiac::platform::monotonic_us();
+push_key(SDL_SCANCODE_A,true,false);
+push_text("a");
+push_key(SDL_SCANCODE_A,true,true);
+push_text("ığ");
+push_key(SDL_SCANCODE_A,false,false);
+// What another program makes up without a place on the keyboard.
+push_key(SDL_SCANCODE_UNKNOWN,true,false);
+push_key(SDL_SCANCODE_UNKNOWN,false,false);
+push_key(SDL_SCANCODE_ENDCALL,true,false);
+window.poll();
+CHECK(told(window.events)=="down 4 text a repeat 4 text ığ up 4 down 290");
+for(const InputEvent& event:window.events){
+CHECK(event.time_us>=start_us-1000);
+CHECK(event.time_us<=zodiac::platform::monotonic_us()+1000);
+}
+// Events of a closed window are lost, and the next one takes in text as well.
+push_key(SDL_SCANCODE_B,true,false);
+window.part->close();
+REQUIRE(window.part->show("again").has_value());
+CHECK(SDL_TextInputActive(sdl_window()));
+window.poll();
+CHECK(told(window.events)=="gained");
+}
+
+namespace {
+struct NamedKey{
+const char* name;
+int scancode;
+};
+#define SAME(name) {"KEY_" #name,SDL_SCANCODE_##name}
+#define NUMPAD(name) {"KEY_NUMPAD_" #name,SDL_SCANCODE_KP_##name}
+constexpr NamedKey named_keys[]{
+SAME(UNKNOWN),
+SAME(A),SAME(B),SAME(C),SAME(D),SAME(E),SAME(F),SAME(G),SAME(H),SAME(I),SAME(J),SAME(K),SAME(L),SAME(M),SAME(N),SAME(O),SAME(P),SAME(Q),
+SAME(R),SAME(S),SAME(T),SAME(U),SAME(V),SAME(W),SAME(X),SAME(Y),SAME(Z),
+SAME(1),SAME(2),SAME(3),SAME(4),SAME(5),SAME(6),SAME(7),SAME(8),SAME(9),SAME(0),
+SAME(RETURN),SAME(ESCAPE),{"KEY_BACK",SDL_SCANCODE_BACKSPACE},SAME(TAB),SAME(SPACE),SAME(MINUS),SAME(EQUALS),SAME(LEFTBRACKET),SAME(RIGHTBRACKET),
+SAME(BACKSLASH),SAME(NONUSHASH),SAME(SEMICOLON),SAME(APOSTROPHE),SAME(GRAVE),SAME(COMMA),SAME(PERIOD),SAME(SLASH),SAME(CAPSLOCK),
+SAME(F1),SAME(F2),SAME(F3),SAME(F4),SAME(F5),SAME(F6),SAME(F7),SAME(F8),SAME(F9),SAME(F10),SAME(F11),SAME(F12),
+SAME(PRINTSCREEN),SAME(SCROLLLOCK),SAME(PAUSE),SAME(INSERT),SAME(HOME),SAME(PAGEUP),SAME(DELETE),SAME(END),SAME(PAGEDOWN),SAME(RIGHT),SAME(LEFT),
+SAME(DOWN),SAME(UP),SAME(NUMLOCKCLEAR),
+NUMPAD(DIVIDE),NUMPAD(MULTIPLY),NUMPAD(MINUS),NUMPAD(PLUS),NUMPAD(ENTER),NUMPAD(1),NUMPAD(2),NUMPAD(3),NUMPAD(4),NUMPAD(5),NUMPAD(6),NUMPAD(7),
+NUMPAD(8),NUMPAD(9),NUMPAD(0),NUMPAD(PERIOD),
+SAME(NONUSBACKSLASH),SAME(APPLICATION),SAME(POWER),NUMPAD(EQUALS),
+SAME(F13),SAME(F14),SAME(F15),SAME(F16),SAME(F17),SAME(F18),SAME(F19),SAME(F20),SAME(F21),SAME(F22),SAME(F23),SAME(F24),
+SAME(EXECUTE),SAME(HELP),SAME(MENU),SAME(SELECT),SAME(STOP),SAME(AGAIN),SAME(UNDO),SAME(CUT),SAME(COPY),SAME(PASTE),SAME(FIND),SAME(MUTE),
+SAME(VOLUMEUP),SAME(VOLUMEDOWN),
+NUMPAD(COMMA),NUMPAD(EQUALSAS400),
+SAME(INTERNATIONAL1),SAME(INTERNATIONAL2),SAME(INTERNATIONAL3),SAME(INTERNATIONAL4),SAME(INTERNATIONAL5),SAME(INTERNATIONAL6),SAME(INTERNATIONAL7),
+SAME(INTERNATIONAL8),SAME(INTERNATIONAL9),SAME(LANG1),SAME(LANG2),SAME(LANG3),SAME(LANG4),SAME(LANG5),SAME(LANG6),SAME(LANG7),SAME(LANG8),SAME(LANG9),
+SAME(ALTERASE),SAME(SYSREQ),SAME(CANCEL),SAME(CLEAR),{"KEY_SDL_PRIOR",SDL_SCANCODE_PRIOR},SAME(RETURN2),SAME(SEPARATOR),SAME(OUT),SAME(OPER),
+SAME(CLEARAGAIN),SAME(CRSEL),SAME(EXSEL),
+NUMPAD(00),NUMPAD(000),SAME(THOUSANDSSEPARATOR),SAME(DECIMALSEPARATOR),SAME(CURRENCYUNIT),SAME(CURRENCYSUBUNIT),
+NUMPAD(LEFTPAREN),NUMPAD(RIGHTPAREN),NUMPAD(LEFTBRACE),NUMPAD(RIGHTBRACE),NUMPAD(TAB),NUMPAD(BACKSPACE),NUMPAD(A),NUMPAD(B),NUMPAD(C),NUMPAD(D),
+NUMPAD(E),NUMPAD(F),NUMPAD(XOR),NUMPAD(POWER),NUMPAD(PERCENT),NUMPAD(LESS),NUMPAD(GREATER),NUMPAD(AMPERSAND),NUMPAD(DBLAMPERSAND),
+NUMPAD(VERTICALBAR),NUMPAD(DBLVERTICALBAR),NUMPAD(COLON),NUMPAD(HASH),NUMPAD(SPACE),NUMPAD(AT),NUMPAD(EXCLAM),NUMPAD(MEMSTORE),NUMPAD(MEMRECALL),
+NUMPAD(MEMCLEAR),NUMPAD(MEMADD),NUMPAD(MEMSUBTRACT),NUMPAD(MEMMULTIPLY),NUMPAD(MEMDIVIDE),NUMPAD(PLUSMINUS),NUMPAD(CLEAR),NUMPAD(CLEARENTRY),
+NUMPAD(BINARY),NUMPAD(OCTAL),NUMPAD(DECIMAL),NUMPAD(HEXADECIMAL),
+SAME(LCTRL),SAME(LSHIFT),SAME(LALT),SAME(LGUI),SAME(RCTRL),SAME(RSHIFT),SAME(RALT),SAME(RGUI),SAME(MODE),SAME(SLEEP),
+SAME(MEDIA_PLAY),SAME(MEDIA_FAST_FORWARD),SAME(MEDIA_REWIND),SAME(MEDIA_NEXT_TRACK),SAME(MEDIA_PREVIOUS_TRACK),SAME(MEDIA_STOP),SAME(MEDIA_EJECT),
+SAME(MEDIA_SELECT),SAME(AC_SEARCH),SAME(AC_HOME),SAME(AC_BACK),SAME(AC_FORWARD),SAME(AC_STOP),SAME(AC_REFRESH),SAME(AC_BOOKMARKS),
+SAME(SOFTLEFT),SAME(SOFTRIGHT),SAME(CALL),SAME(ENDCALL),
+};
+#undef SAME
+#undef NUMPAD
+}
+
+TEST_CASE("every key_code is SDL's scancode of that key")
+{
+static std::vector<std::pair<std::string,std::int64_t>> registered;
+registered.clear();
+Options options;
+options.configure=[](asIScriptEngine* engine){
+REQUIRE(engine->RegisterGlobalFunction("void read_codes()",asFUNCTION(+[]{
+const asITypeInfo* const codes=asGetActiveContext()->GetEngine()->GetTypeInfoByName("key_code");
+for(asUINT i=0;codes&&i<codes->GetEnumValueCount();++i){
+asINT64 value=-1;
+const char* const name=codes->GetEnumValueByIndex(i,&value);
+registered.emplace_back(name,value);
+}
+}),asCALL_CDECL)>=0);
+};
+CHECK(play("void main(){read_codes();}",options).run==0);
+CHECK(registered.size()==std::size(named_keys));
+for(const NamedKey& key:named_keys){
+CAPTURE(key.name);
+const auto found=std::ranges::find(registered,key.name,&std::pair<std::string,std::int64_t>::first);
+REQUIRE(found!=registered.end());
+CHECK(found->second==key.scancode);
+}
+CHECK(int{SDL_SCANCODE_COUNT}==int{zodiac::loop::InputState::key_count});
+}
+
+TEST_CASE("SDL events on the dummy driver reach key_pressed and get_characters")
+{
+const zodiac_test::ScopedEnv driver("SDL_VIDEO_DRIVER","dummy");
+Options options;
+options.part=zodiac::window::make_window_part;
+options.configure=[](asIScriptEngine* engine){
+const auto function=[engine](const char* declaration,const asSFuncPtr& pointer){REQUIRE(engine->RegisterGlobalFunction(declaration,pointer,asCALL_CDECL)>=0);};
+function("void key_event(int key, bool down, bool repeat)",asFUNCTION(push_key));
+function("void type()",asFUNCTION(+[]{push_text("ğüşıöçİ");}));
+function("void focus(bool here)",asFUNCTION(+[](bool here){CHECK((here?SDL_ShowWindow(sdl_window()):SDL_HideWindow(sdl_window())));}));
+};
+const Played played=play(R"(string yes(bool answer){return answer?"yes":"no";}
+void main()
+{
+if(!show_window("t"))note("failed");
+key_event(KEY_RETURN,true,false);
+key_event(KEY_RETURN,true,true);
+key_event(KEY_LEFT,true,false);
+key_event(KEY_LEFT,false,false);
+type();
+wait(5);
+note(yes(key_down(KEY_RETURN))+yes(key_repeating(KEY_RETURN))+yes(key_pressed(KEY_LEFT))+yes(key_released(KEY_LEFT))+yes(key_down(KEY_LEFT)));
+note(get_characters()+"|"+get_characters());
+key_event(KEY_A,true,false);
+type();
+focus(false);
+wait(5);
+note(yes(is_window_active())+yes(key_down(KEY_RETURN))+yes(key_pressed(KEY_A))+yes(key_released(KEY_RETURN))+get_characters());
+focus(true);
+key_event(KEY_A,true,false);
+type();
+wait(5);
+note(yes(is_window_active())+yes(key_down(KEY_RETURN))+yes(key_pressed(KEY_A))+get_characters());
+}
+)",options);
+INFO(joined(played.lines));
+CHECK(played.run==0);
+CHECK(played.calls=="note yesyesyesyesno\nnote ğüşıöçİ|\nnote nononono\nnote yesnoyesğüşıöçİ\n");
+}
+
+TEST_CASE("a key press ends the sleep")
+{
+const zodiac_test::ScopedEnv driver("SDL_VIDEO_DRIVER","dummy");
+zodiac::Diagnostics diagnostics;
+zodiac::loop::GameHost host(diagnostics);
+host.set_window_part(zodiac::window::make_window_part);
+CHECK(host.show_window("t",nullptr));
+host.begin_turn(host.now_us());
+host.end_turn(true);
+std::thread other([]{
+std::this_thread::sleep_for(std::chrono::milliseconds(50));
+push_key(SDL_SCANCODE_A,true,false);
+});
+const std::int64_t begun_us=zodiac::platform::monotonic_us();
+host.sleep_until(begun_us+60000000);
+CHECK(zodiac::platform::monotonic_us()-begun_us<30000000);
+other.join();
+// Without the keyboard functions there is nothing that keeps it.
+host.begin_turn(host.now_us());
+CHECK_FALSE(host.key_down(SDL_SCANCODE_A));
+}
+
 TEST_CASE("SDL does nothing behind the game's back while a window is open")
 {
 DummyWindow window;
@@ -503,6 +720,8 @@ CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4,true));
 CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_WINDOWS_ENABLE_MENU_MNEMONICS,true));
 CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR,true));
 CHECK_FALSE(SDL_GetHintBoolean("SDL_WINDOWS_DETECT_DEVICE_HOTPLUG",true));
+CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_WINDOWS_RAW_KEYBOARD,true));
+CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_WINDOWS_GAMEINPUT,true));
 CHECK(SDL_GetHintBoolean(SDL_HINT_NO_SIGNAL_HANDLERS,false));
 CHECK(SDL_GetHintBoolean(SDL_HINT_VIDEO_ALLOW_SCREENSAVER,false));
 CHECK(SDL_GetHintBoolean(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN,false));
@@ -735,6 +954,109 @@ CHECK(zodiac::platform::monotonic_us()-begun_us<minute_us/2);
 CHECK((dpi_context?dpi_context():nullptr)==dpi);
 part->close();
 CHECK_FALSE(IsWindow(window));
+}
+
+TEST_CASE("on Windows, keys and text come as the window's messages tell them")
+{
+const std::unique_ptr<WindowPart> part=zodiac::window::make_window_part();
+REQUIRE(part->show("Zodiac keyboard test").has_value());
+const HWND window=FindWindowW(nullptr,L"Zodiac keyboard test");
+REQUIRE(window!=nullptr);
+constexpr LPARAM extended=LPARAM{1}<<24;
+constexpr LPARAM alt_down=LPARAM{1}<<29;
+constexpr LPARAM was_down=LPARAM{1}<<30;
+constexpr LPARAM released=LPARAM{3}<<30;
+const auto key=[&](UINT message,WPARAM code,LPARAM scancode,LPARAM flags=0){PostMessageW(window,message,code,1|(scancode<<16)|flags);};
+bool texts=false;
+// What the messages so far became. The focus is not this test's matter: a machine without a user may give it or not, and SDL tells of texts
+// only with it, among them those Windows makes of the keys here.
+const auto became=[&]{
+std::vector<InputEvent> events;
+for(int i=0;i<5;++i)part->poll(events);
+std::erase_if(events,[&](const InputEvent& event){return event.kind==InputEvent::Kind::focus_gained||event.kind==InputEvent::Kind::focus_lost||(!texts&&event.kind==InputEvent::Kind::text);});
+return told(events);
+};
+became();
+SUBCASE("a press, its repeats and its release")
+{
+key(WM_KEYDOWN,VK_RETURN,0x1C);
+key(WM_KEYDOWN,VK_RETURN,0x1C,was_down);
+key(WM_KEYUP,VK_RETURN,0x1C,released);
+CHECK(became()=="down 40 repeat 40 up 40");
+key(WM_KEYDOWN,VK_LEFT,0x4B,extended);
+key(WM_KEYUP,VK_LEFT,0x4B,extended|released);
+CHECK(became()=="down 80 up 80");
+key(WM_SYSKEYDOWN,VK_MENU,0x38,alt_down);
+key(WM_SYSKEYUP,VK_MENU,0x38,released);
+CHECK(became()=="down 226 up 226");
+// The place counts, not the letter: Turkish keyboards have this code elsewhere.
+key(WM_KEYDOWN,VK_OEM_1,0x27);
+key(WM_KEYUP,VK_OEM_1,0x27,released);
+key(WM_KEYDOWN,VK_OEM_2,0x27);
+key(WM_KEYUP,VK_OEM_2,0x27,released);
+CHECK(became()=="down 51 up 51 down 51 up 51");
+}
+SUBCASE("a key held as the focus came is no press until it is pressed again")
+{
+for(int i=0;i<3;++i)key(WM_KEYDOWN,VK_RETURN,0x1C,was_down);
+CHECK(became()=="");
+key(WM_KEYUP,VK_RETURN,0x1C,released);
+// The release says nothing without a press (input_state.hpp).
+CHECK(became()=="up 40");
+key(WM_KEYDOWN,VK_RETURN,0x1C);
+key(WM_KEYDOWN,VK_RETURN,0x1C,was_down);
+CHECK(became()=="down 40 repeat 40");
+// Away and back.
+push(SDL_EVENT_WINDOW_FOCUS_LOST);
+key(WM_KEYDOWN,VK_RETURN,0x1C,was_down);
+CHECK(became()=="");
+// A key that is pressed meanwhile counts.
+key(WM_KEYDOWN,VK_SPACE,0x39);
+CHECK(became()=="down 44");
+// A window opened again knows nothing of the first.
+part->close();
+REQUIRE(part->show("Zodiac keyboard test").has_value());
+const HWND second=FindWindowW(nullptr,L"Zodiac keyboard test");
+REQUIRE(second!=nullptr);
+PostMessageW(second,WM_KEYDOWN,VK_SPACE,1|(0x39<<16)|was_down);
+CHECK(became()=="");
+}
+SUBCASE("two keys of one code")
+{
+// For Windows, the second Enter was down before.
+key(WM_KEYDOWN,VK_RETURN,0x1C);
+key(WM_KEYDOWN,VK_RETURN,0x1C,extended|was_down);
+key(WM_KEYUP,VK_RETURN,0x1C,extended|released);
+key(WM_KEYUP,VK_RETURN,0x1C,released);
+CHECK(became()=="down 40 down 88 up 88 up 40");
+}
+SUBCASE("a key without a place on the keyboard")
+{
+key(WM_KEYDOWN,0xFF,0);
+key(WM_KEYUP,0xFF,0,released);
+CHECK(became()=="");
+}
+SUBCASE("typed text, which needs the focus")
+{
+MESSAGE("the test window has the focus: ",part->is_active());
+if(!part->is_active())return;
+texts=true;
+const auto character=[&](WPARAM code){PostMessageW(window,WM_CHAR,code,1);};
+for(const wchar_t letter:std::wstring_view(L"ğüşıöçİ"))character(letter);
+// Outside the first plane, in two halves.
+character(0xD83D);
+character(0xDE00);
+// Enter, Backspace, Escape, Tab and Ctrl+A.
+for(const WPARAM control:{0x0D,0x08,0x1B,0x09,0x01})character(control);
+CHECK(became()=="text ğ text ü text ş text ı text ö text ç text İ text \xF0\x9F\x98\x80");
+// The letters of a key pressed elsewhere are dropped with it.
+key(WM_KEYDOWN,'A',0x1E,was_down);
+character(L'b');
+CHECK(became()=="");
+key(WM_KEYUP,'A',0x1E,released);
+character(L'c');
+CHECK(became()=="up 4 text c");
+}
 }
 
 namespace {
