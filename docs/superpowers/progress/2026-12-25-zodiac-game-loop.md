@@ -655,6 +655,8 @@ Built in d67e78e, 8cc3388, 8e25e8d and a6ecf99, not reviewed yet. A second threa
 
 CI 52582710744 on 73128c6 stopped before it built anything: the unit tests of the tools count the keys of the project file, and `watchdog_ms` is the twentieth. The commit that adds this line sets the count. These tests (`python -I -m unittest discover -s tools -p "test_*.py"`) are not part of ctest, so run them before a push as well.
 
+CI 52583879572 on d13324a is green on every job: 52 tests on Linux in debug and in release, 60 and 61 on Windows; `test_watchdog` takes 2 to 5 seconds and is clean under AddressSanitizer there too; geometric mean 1.0024 against main; hello 4 682 240 bytes, the same as before the watchdog. The review of 6624920..d13324a is under way.
+
 For the owner:
 
 1. After one long native call the warning names the next statement, which may be the `wait()` itself. Naming the call would slow down every script, in releases too. Recommended: leave it, as `loop.md` says.
