@@ -6,7 +6,8 @@ set(FETCHCONTENT_QUIET ON)
 # class's constructor is reported with the file its line is in, and a request to abort a running script stops it at that call, whatever is
 # being called, and does not hide an uncaught exception that came before it. The garbage collection keeps up with a script that goes on
 # making objects and works in small pieces for the game loop, and a destructor does not run on an object whose members were not all made.
-# A signal handler or another thread can stop whatever script is running (asInterruptScripts).
+# A signal handler or another thread can stop whatever script is running (asInterruptScripts). The arguments of a registered method that a
+# script calls on a null handle are released, and so is the handle a generic function returned before it raised an exception.
 # The hashes of the patches and of the script that applies them are on the command line (the script ignores them) so that FetchContent
 # applies the patches again when one changes.
 find_package(Git REQUIRED)
@@ -18,6 +19,7 @@ set(ZODIAC_AS_ABORT_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-pending
 set(ZODIAC_AS_COLLECTION_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-paced-collection.patch")
 set(ZODIAC_AS_MEMBERS_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-unmade-members.patch")
 set(ZODIAC_AS_INTERRUPT_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-interrupt.patch")
+set(ZODIAC_AS_NULL_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-null-object.patch")
 set(ZODIAC_APPLY_PATCH "${CMAKE_CURRENT_LIST_DIR}/ZodiacApplyPatch.cmake")
 file(SHA256 "${ZODIAC_AS_PATCH}" ZODIAC_AS_PATCH_SHA256)
 file(SHA256 "${ZODIAC_AS_NESTED_PATCH}" ZODIAC_AS_NESTED_PATCH_SHA256)
@@ -27,12 +29,13 @@ file(SHA256 "${ZODIAC_AS_ABORT_PATCH}" ZODIAC_AS_ABORT_PATCH_SHA256)
 file(SHA256 "${ZODIAC_AS_COLLECTION_PATCH}" ZODIAC_AS_COLLECTION_PATCH_SHA256)
 file(SHA256 "${ZODIAC_AS_MEMBERS_PATCH}" ZODIAC_AS_MEMBERS_PATCH_SHA256)
 file(SHA256 "${ZODIAC_AS_INTERRUPT_PATCH}" ZODIAC_AS_INTERRUPT_PATCH_SHA256)
+file(SHA256 "${ZODIAC_AS_NULL_PATCH}" ZODIAC_AS_NULL_PATCH_SHA256)
 file(SHA256 "${ZODIAC_APPLY_PATCH}" ZODIAC_APPLY_PATCH_SHA256)
 FetchContent_Declare(angelscript_sdk
 URL https://www.angelcode.com/angelscript/sdk/files/angelscript_2.39.0.zip
 URL_HASH SHA256=f029bea4e52c360c750d3a805b80f9317d177241fadbc8f93845e38355d11287
 DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH=${ZODIAC_AS_PATCH}" "-DPATCH_2=${ZODIAC_AS_NESTED_PATCH}" "-DPATCH_3=${ZODIAC_AS_FORMAT_PATCH}" "-DPATCH_4=${ZODIAC_AS_SECTION_PATCH}" "-DPATCH_5=${ZODIAC_AS_ABORT_PATCH}" "-DPATCH_6=${ZODIAC_AS_COLLECTION_PATCH}" "-DPATCH_7=${ZODIAC_AS_MEMBERS_PATCH}" "-DPATCH_8=${ZODIAC_AS_INTERRUPT_PATCH}" "-DPATCH_SHA256=${ZODIAC_AS_PATCH_SHA256}" "-DPATCH_2_SHA256=${ZODIAC_AS_NESTED_PATCH_SHA256}" "-DPATCH_3_SHA256=${ZODIAC_AS_FORMAT_PATCH_SHA256}" "-DPATCH_4_SHA256=${ZODIAC_AS_SECTION_PATCH_SHA256}" "-DPATCH_5_SHA256=${ZODIAC_AS_ABORT_PATCH_SHA256}" "-DPATCH_6_SHA256=${ZODIAC_AS_COLLECTION_PATCH_SHA256}" "-DPATCH_7_SHA256=${ZODIAC_AS_MEMBERS_PATCH_SHA256}" "-DPATCH_8_SHA256=${ZODIAC_AS_INTERRUPT_PATCH_SHA256}" "-DSCRIPT_SHA256=${ZODIAC_APPLY_PATCH_SHA256}" "-DSOURCE_DIR=<SOURCE_DIR>" -P "${ZODIAC_APPLY_PATCH}"
+PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DPATCH=${ZODIAC_AS_PATCH}" "-DPATCH_2=${ZODIAC_AS_NESTED_PATCH}" "-DPATCH_3=${ZODIAC_AS_FORMAT_PATCH}" "-DPATCH_4=${ZODIAC_AS_SECTION_PATCH}" "-DPATCH_5=${ZODIAC_AS_ABORT_PATCH}" "-DPATCH_6=${ZODIAC_AS_COLLECTION_PATCH}" "-DPATCH_7=${ZODIAC_AS_MEMBERS_PATCH}" "-DPATCH_8=${ZODIAC_AS_INTERRUPT_PATCH}" "-DPATCH_9=${ZODIAC_AS_NULL_PATCH}" "-DPATCH_SHA256=${ZODIAC_AS_PATCH_SHA256}" "-DPATCH_2_SHA256=${ZODIAC_AS_NESTED_PATCH_SHA256}" "-DPATCH_3_SHA256=${ZODIAC_AS_FORMAT_PATCH_SHA256}" "-DPATCH_4_SHA256=${ZODIAC_AS_SECTION_PATCH_SHA256}" "-DPATCH_5_SHA256=${ZODIAC_AS_ABORT_PATCH_SHA256}" "-DPATCH_6_SHA256=${ZODIAC_AS_COLLECTION_PATCH_SHA256}" "-DPATCH_7_SHA256=${ZODIAC_AS_MEMBERS_PATCH_SHA256}" "-DPATCH_8_SHA256=${ZODIAC_AS_INTERRUPT_PATCH_SHA256}" "-DPATCH_9_SHA256=${ZODIAC_AS_NULL_PATCH_SHA256}" "-DSCRIPT_SHA256=${ZODIAC_APPLY_PATCH_SHA256}" "-DSOURCE_DIR=<SOURCE_DIR>" -P "${ZODIAC_APPLY_PATCH}"
 )
 FetchContent_Declare(tomlplusplus
 URL https://github.com/marzer/tomlplusplus/archive/refs/tags/v3.4.0.tar.gz

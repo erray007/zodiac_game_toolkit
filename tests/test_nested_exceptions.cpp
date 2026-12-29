@@ -11,7 +11,9 @@
 // engine) reach the caller, and the context pool reuses its contexts. And of cmake/patches/angelscript-pending-abort.patch: an abort
 // outlasts the nested calls that follow it, giving up a suspended nested call leaves its caller alone, an exception wins over a
 // request to suspend made by the same native function, and an array assignment ends at the first exception (test_loop has the rest). And of
-// cmake/patches/angelscript-unmade-members.patch: a destructor does not run on an object whose members were not all made.
+// cmake/patches/angelscript-unmade-members.patch: a destructor does not run on an object whose members were not all made. And of
+// cmake/patches/angelscript-null-object.patch: the arguments of a registered method called on a null object, and a handle returned by a
+// function that raised, are released once, and so is every argument of a variadic function.
 #include "script_fixture.hpp"
 #include <core/types/array.hpp>
 #include <core/types/dictionary.hpp>
@@ -79,6 +81,68 @@ std::string rounds(std::string_view operation)
 return "string r;for(int round=0;round<20;++round){string outer=text(\"outer \"+round);try{"+std::string(operation)+"r+=\"not thrown\";}"
 "catch{r+=exception_info();}if(outer!=text(\"outer \"+round))r+=\"outer damaged\";r+=\";\";}return r;";
 }
+// A counted reference type and a value type, with methods of both calling conventions. As its declaration says, a method that is given a
+// "counted@" releases it.
+struct CountedTypes{
+struct Counted{
+int references=1;
+void member_take(Counted* other){CountedTypes::release(other);}
+};
+struct Mark{
+Mark(){++live_marks;}
+Mark(const Mark&){++live_marks;}
+Mark& operator=(const Mark&)=default;
+~Mark(){--live_marks;}
+int number=0;
+};
+static inline int live_counted=0;
+static inline int live_marks=0;
+static Counted* make()
+{
+++live_counted;
+return new Counted();
+}
+static void add_ref(Counted* object)
+{
+++object->references;
+}
+static void release(Counted* object)
+{
+if(object&&--object->references==0){
+delete object;
+--live_counted;
+}
+}
+// Every generic method: releases the "counted@" it was given, and makes the mark it is to return.
+static void generic(asIScriptGeneric* call)
+{
+const asIScriptFunction* const function=call->GetFunction();
+if(function->GetReturnTypeId()==call->GetEngine()->GetTypeIdByDecl("mark"))new(call->GetAddressOfReturnLocation()) Mark();
+if(function->GetName()==std::string_view("take"))release(static_cast<Counted*>(call->GetArgObject(0)));
+}
+static void add(asIScriptEngine* engine)
+{
+REQUIRE(engine->RegisterObjectType("counted",0,asOBJ_REF)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("counted",asBEHAVE_FACTORY,"counted@ f()",asFUNCTION(make),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("counted",asBEHAVE_ADDREF,"void f()",asFUNCTION(add_ref),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("counted",asBEHAVE_RELEASE,"void f()",asFUNCTION(release),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectType("mark",sizeof(Mark),asOBJ_VALUE|asOBJ_APP_CLASS_CDAK|asOBJ_APP_CLASS_ALLINTS)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("mark",asBEHAVE_CONSTRUCT,"void f()",asFUNCTION(+[](void* place){new(place) Mark();}),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("mark",asBEHAVE_CONSTRUCT,"void f(const mark&in)",asFUNCTION(+[](const Mark& other,void* place){new(place) Mark(other);}),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("mark",asBEHAVE_DESTRUCT,"void f()",asFUNCTION(+[](Mark* object){object->~Mark();}),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectMethod("mark","mark &opAssign(const mark&in)",asMETHODPR(Mark,operator=,(const Mark&),Mark&),asCALL_THISCALL)>=0);
+for(const char* declaration:{"void take(counted@)","void take_auto(counted@+)","void take_many(counted@ ...)","void take_more(counted@,counted@ ...)","void take_marks(counted@,mark ...)","void take_mark(mark)","mark give(counted@)","mark give_many(counted@ ...)","void take_number(int)","void take_text(string,counted@)","void opIndex(counted@)"}){
+CAPTURE(std::string(declaration));
+REQUIRE(engine->RegisterObjectMethod("counted",declaration,asFUNCTION(generic),asCALL_GENERIC)>=0);
+}
+REQUIRE(engine->RegisterObjectMethod("counted","void native_take(counted@)",asFUNCTION(+[](Counted*,Counted* other){release(other);}),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("counted","void native_take_auto(counted@+)",asFUNCTION(+[](Counted*,Counted*){}),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("counted","void native_take_mark(mark)",asFUNCTION(+[](Mark,Counted*){}),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectMethod("counted","mark native_give(counted@)",asFUNCTION(+[](Counted*,Counted* other){release(other);return Mark();}),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("counted","int native_number(int)",asFUNCTION(+[](Counted*,int number){return number;}),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("counted","void member_take(counted@)",asMETHOD(Counted,member_take),asCALL_THISCALL)>=0);
+}
+};
 }
 
 TEST_CASE("an exception in array sort's callback is caught by the caller's try block and cleaned up once")
@@ -149,6 +213,155 @@ const char* heirs=
 "class grandchild:heir{~grandchild(){noted+=\"grandchild \";noted+=kept.length()+\" \";}}\n";
 CHECK(run_rounds(fixture,"noted=\"\";fail=true;try{heir a;}catch{}try{grandchild a;}catch{}noted+=\"| \";fail=false;{grandchild b;}return noted;",heirs)==
 "| grandchild 64 heir 64 |live=0");
+}
+
+TEST_CASE("the arguments of a registered method called on a null object are cleaned up once")
+{
+// Tests cmake/patches/angelscript-null-object.patch, for both calling conventions the kit uses. Script classes, function handles and
+// arguments that raise themselves were right before; they are here because the same cleaning up does them.
+struct Case{
+const char* globals;
+const char* call;
+};
+for(const Case& one:{
+Case{"","none.take(kept);"},
+Case{"","none.take_auto(kept);"},
+Case{"","none.take_many();"},
+Case{"","none.take_many(kept,null,kept);"},
+Case{"","none.take_more(kept,kept,kept);"},
+Case{"","none.take_marks(kept,mark(),mark(),mark());"},
+Case{"","none.take_mark(mark());"},
+Case{"","mark m=none.give(kept);"},
+Case{"","mark m=none.give_many(kept,kept);"},
+Case{"","none[kept];"},
+Case{"","none.take_number(1);none.take_text(text(\"a\"),kept);"},
+Case{"","none.native_take(kept);"},
+Case{"","none.native_take_auto(kept);"},
+Case{"","none.native_take_mark(mark());"},
+Case{"","mark m=none.native_give(kept);"},
+Case{"","none.native_number(1);"},
+Case{"","none.member_take(kept);"},
+Case{"","kept.take(kept);none.take(kept);"},
+Case{"class A{void f(counted@,mark){}}","A@ a;a.f(kept,mark());"},
+Case{"final class A{int x;void f(counted@,mark){x=1;}}","A@ a;a.f(kept,mark());"},
+Case{"interface A{void f(counted@,mark);}","A@ a;a.f(kept,mark());"},
+Case{"funcdef void F(counted@,mark);","F@ f;f(kept,mark());"},
+Case{"class A{counted@ c;}","A@ a;kept.take_auto(a.c);"},
+Case{"void f(counted@,const counted &in,mark){}","f(kept,none,mark());"},
+}){
+CAPTURE(std::string(one.call));
+CountedTypes::live_marks=0;
+CountedTypes::live_counted=0;
+{
+ScriptFixture fixture;
+CountedTypes::add(fixture.engine);
+const std::string globals=std::string(one.globals)+"\nstring text(const string&in what){return what+\", padded so that the string lives on the heap and not inline\";}\ncounted global;\n";
+const std::string body="counted@ kept=global;counted@ none;";
+REQUIRE(fixture.run((globals+"int main(){"+body+"int caught=0;for(int i=0;i<10;++i){string outer=text(\"outer\");try{"+one.call+"}catch{++caught;}if(outer!=text(\"outer\"))return -1;}return caught;}\nvoid once(){"+body+one.call+"}").c_str(),"int main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==10);
+REQUIRE(fixture.context->Unprepare()>=0);
+asIScriptModule* const module=fixture.engine->GetModule("test");
+const CountedTypes::Counted* const kept=static_cast<const CountedTypes::Counted*>(module->GetAddressOfGlobalVar(static_cast<asUINT>(module->GetGlobalVarIndexByName("global"))));
+CHECK(kept->references==1);
+CHECK(CountedTypes::live_marks==0);
+REQUIRE(fixture.context->Prepare(module->GetFunctionByDecl("void once()"))>=0);
+CHECK(fixture.context->Execute()==asEXECUTION_EXCEPTION);
+REQUIRE(fixture.context->Unprepare()>=0);
+CHECK(kept->references==1);
+CHECK(CountedTypes::live_marks==0);
+}
+CHECK(CountedTypes::live_counted==0);
+}
+}
+
+TEST_CASE("a registered method the application calls on a null object cleans up the arguments of Prepare")
+{
+CountedTypes::live_counted=0;
+ScriptFixture fixture;
+CountedTypes::add(fixture.engine);
+CountedTypes::Counted* const argument=CountedTypes::make();
+for(const char* declaration:{"void take(counted@)","void native_take(counted@)"}){
+CAPTURE(std::string(declaration));
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(fixture.engine->GetTypeInfoByName("counted")->GetMethodByDecl(declaration))>=0);
+REQUIRE(context->SetArgObject(0,argument)>=0);
+CHECK(argument->references==2);
+CHECK(context->Execute()==asEXECUTION_EXCEPTION);
+CHECK(context->Unprepare()>=0);
+context->Release();
+CHECK(argument->references==1);
+}
+CountedTypes::release(argument);
+CHECK(CountedTypes::live_counted==0);
+}
+
+TEST_CASE("every argument given for a \"...\" is cleaned up once, however many there are")
+{
+CountedTypes::live_counted=0;
+CountedTypes::live_marks=0;
+{
+ScriptFixture fixture;
+CountedTypes::add(fixture.engine);
+for(const char* declaration:{"void marks(mark ...)","void more_marks(mark,int,mark ...)","void auto_handles(counted@+ ...)","void numbers(mark,int ...)","void any(mark,const ?&in ...)"}){
+CAPTURE(std::string(declaration));
+REQUIRE(fixture.engine->RegisterGlobalFunction(declaration,asFUNCTION(CountedTypes::generic),asCALL_GENERIC)>=0);
+}
+REQUIRE(fixture.engine->RegisterObjectMethod("counted","void marks(mark ...)",asFUNCTION(CountedTypes::generic),asCALL_GENERIC)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void raise_marks(mark ...)",asFUNCTION(+[](asIScriptGeneric*){asGetActiveContext()->SetException("raised");}),asCALL_GENERIC)>=0);
+for(const char* call:{"marks();","marks(mark());","marks(mark(),mark(),mark());","more_marks(mark(),1);","more_marks(mark(),1,mark());","more_marks(mark(),1,mark(),mark(),mark());","auto_handles();","auto_handles(kept);","auto_handles(kept,null,kept);",
+"numbers(mark());","numbers(mark(),1,2,3);","any(mark());","any(mark(),1,kept,mark());","kept.marks();","kept.marks(mark(),mark());","raise_marks();","raise_marks(mark(),mark());"}){
+CAPTURE(std::string(call));
+REQUIRE(fixture.run(("counted kept;void main(){for(int i=0;i<10;++i){try{"+std::string(call)+"}catch{}}}").c_str(),"void main()")==asEXECUTION_FINISHED);
+CHECK(static_cast<const CountedTypes::Counted*>(fixture.engine->GetModule("test")->GetAddressOfGlobalVar(0))->references==1);
+CHECK(CountedTypes::live_marks==0);
+}
+}
+CHECK(CountedTypes::live_counted==0);
+}
+
+TEST_CASE("a handle returned by a generic function that raised is released once, caught or not")
+{
+CountedTypes::live_counted=0;
+{
+ScriptFixture fixture;
+CountedTypes::add(fixture.engine);
+REQUIRE(fixture.engine->RegisterFuncdef("void callback()")>=0);
+constexpr auto raise=[](asIScriptGeneric*){asGetActiveContext()->SetException("raised");};
+static constexpr auto give=[](asIScriptGeneric* call){*static_cast<void**>(call->GetAddressOfReturnLocation())=CountedTypes::make();};
+static asIScriptFunction* handler=nullptr;
+REQUIRE(fixture.engine->RegisterGlobalFunction("counted@ raised()",asFUNCTION(+[](asIScriptGeneric* call){give(call);asGetActiveContext()->SetException("raised");}),asCALL_GENERIC)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("counted@ threw()",asFUNCTION(+[](asIScriptGeneric* call){give(call);throw 1;}),asCALL_GENERIC)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("counted@ nothing()",asFUNCTION(+raise),asCALL_GENERIC)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("counted@ fine()",asFUNCTION(+give),asCALL_GENERIC)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("counted@+ borrowed(counted@+)",asFUNCTION(+[](asIScriptGeneric* call){*static_cast<void**>(call->GetAddressOfReturnLocation())=call->GetArgObject(0);asGetActiveContext()->SetException("raised");}),asCALL_GENERIC)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("callback@ same(callback@+)",asFUNCTION(+[](asIScriptGeneric* call){
+handler=static_cast<asIScriptFunction*>(call->GetArgObject(0));
+handler->AddRef();
+*static_cast<void**>(call->GetAddressOfReturnLocation())=handler;
+asGetActiveContext()->SetException("raised");
+}),asCALL_GENERIC)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("counted &reference(counted &inout)",asFUNCTION(+[](asIScriptGeneric* call){call->SetReturnAddress(call->GetArgAddress(0));asGetActiveContext()->SetException("raised");}),asCALL_GENERIC)>=0);
+REQUIRE(fixture.run("int main(){int caught=0;counted kept;for(int i=0;i<10;++i){try{raised();}catch{++caught;}try{counted@ c=threw();}catch{++caught;}try{nothing();}catch{++caught;}try{borrowed(kept);}catch{++caught;}try{reference(kept);}catch{++caught;}"
+"try{same(function(){});}catch{++caught;}if(fine() is null)return -1;}return caught;}\nvoid a(){raised();}void b(){threw();}void c(){counted k;borrowed(k);}","int main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==60);
+CHECK(CountedTypes::live_counted==0);
+// The module holds the script function, and nobody else does.
+REQUIRE(handler!=nullptr);
+handler->AddRef();
+const int module_references=handler->Release();
+REQUIRE(fixture.context->Unprepare()>=0);
+handler->AddRef();
+CHECK(handler->Release()==module_references);
+CHECK(module_references<5);
+for(const char* entry:{"void a()","void b()","void c()"}){
+CAPTURE(std::string(entry));
+REQUIRE(fixture.context->Prepare(fixture.engine->GetModule("test")->GetFunctionByDecl(entry))>=0);
+CHECK(fixture.context->Execute()==asEXECUTION_EXCEPTION);
+REQUIRE(fixture.context->Unprepare()>=0);
+CHECK(CountedTypes::live_counted==0);
+}
+}
+CHECK(CountedTypes::live_counted==0);
 }
 
 TEST_CASE("an exception in dictionary sort's comparison is caught by the caller and cleaned up once")

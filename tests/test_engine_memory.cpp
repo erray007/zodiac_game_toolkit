@@ -174,6 +174,34 @@ call("end");
 }
 }
 
+TEST_CASE("an object by value that does not get its memory raises an exception and is not constructed")
+{
+// The constructor is called with a null object, but not by an instruction whose arguments angelscript-null-object.patch may clean up.
+struct Large{
+char bytes[40000];
+};
+zodiac_test::ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+// One type copied by a native constructor and one by a generic one.
+constexpr asQWORD flags=asOBJ_VALUE|asOBJ_POD|asOBJ_APP_CLASS_CK;
+REQUIRE(engine->RegisterObjectType("large",sizeof(Large),flags)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("large",asBEHAVE_CONSTRUCT,"void f(int)",asFUNCTION(+[](int number,void* place){std::memset(place,number,sizeof(Large));}),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("large",asBEHAVE_CONSTRUCT,"void f(const large &in)",asFUNCTION(+[](const Large& other,void* place){std::memcpy(place,&other,sizeof(Large));}),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectType("generic_large",sizeof(Large),flags)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("generic_large",asBEHAVE_CONSTRUCT,"void f(int)",asFUNCTION(+[](asIScriptGeneric* call){std::memset(call->GetObject(),0,sizeof(Large));}),asCALL_GENERIC)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("generic_large",asBEHAVE_CONSTRUCT,"void f(const generic_large &in)",asFUNCTION(+[](asIScriptGeneric* call){std::memcpy(call->GetObject(),call->GetArgAddress(0),sizeof(Large));}),asCALL_GENERIC)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void take(large)",asFUNCTION(+[](asIScriptGeneric*){}),asCALL_GENERIC)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void take(generic_large)",asFUNCTION(+[](asIScriptGeneric*){}),asCALL_GENERIC)>=0);
+const char* const source="int main(){int caught=0;for(int i=0;i<3;++i){try{take(large(1));}catch{++caught;}try{take(generic_large(1));}catch{++caught;}}return caught;}";
+// The first run gets all its memory, also for the context's stack, which the second one uses again.
+REQUIRE(fixture.run(source,"int main()")==asEXECUTION_FINISHED);
+REQUIRE(fixture.context->GetReturnDWord()==0);
+const LimitScope scope(sizeof(Large)-1);
+REQUIRE(fixture.run(source,"int main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==6);
+CHECK(refused==6);
+}
+
 TEST_CASE("a search for garbage that does not get its memory puts off no later one")
 {
 // All that is in use was kept by destructors, which does not count at once, so a thousand new objects are enough to begin a search. One that

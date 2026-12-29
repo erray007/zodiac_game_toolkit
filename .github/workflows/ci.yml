@@ -428,8 +428,8 @@ jobs:
       # Under AddressSanitizer and LeakSanitizer (a tree of its own reusing the patched sources), so a double free, a leak or a freed
       # object read again fails here even where it would not crash:
       # - Task 16, the script callbacks: test_nested_exceptions (every nested-call path; a frame cleaned up twice before
-      #   cmake/patches/angelscript-nested-exception.patch, a context the pool leaks), and test_array and test_dictionary, whose
-      #   callbacks run nested.
+      #   cmake/patches/angelscript-nested-exception.patch, a context the pool leaks; also the arguments of a method called on a null
+      #   object, cmake/patches/angelscript-null-object.patch), and test_array and test_dictionary, whose callbacks run nested.
       # - test_loop, whose coroutines are started, cancelled and cleaned up from callbacks and destructors, also at random.
       # - test_window, which starts and ends SDL again and again on its dummy driver.
       # - The packs, the VFS and elevation, the branch's most concurrent code: test_pack, test_pack_mount, test_vfs, test_files and

@@ -1,0 +1,114 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-interrupt.patch.
+
+A script that calls a registered method on a null handle gets an exception, but the engine forgot the arguments of the call: the objects and
+handles among them were never released. With this patch the script's exception handler cleans them up, as it does for a method of a script
+class, also those of a variadic method, however many there are.
+A handle returned by a function of the generic calling convention that also raised an exception was never released when the script caught the
+exception. It is now released at once, as that of a native function was already.
+After a call of a variadic function that takes objects by value ("string ...") the engine cleaned up exactly one of them: the others were never
+freed, and a call without any crashed. It now cleans up as many as there are.
+
+diff --git a/angelscript/source/as_callfunc.cpp b/angelscript/source/as_callfunc.cpp
+--- a/angelscript/source/as_callfunc.cpp
++++ b/angelscript/source/as_callfunc.cpp
+@@ -669,7 +669,8 @@ int CallSystemFunction(int id, asCContext *context)
+ 			obj = (void*)*(asPWORD*)(args);
+ 			if( obj == 0 )
+ 			{
+-				context->SetInternalException(TXT_NULL_POINTER_ACCESS);
++// Zodiac (altered source): the exception handler is to clean up the arguments, which the function will not see.
++				context->SetNullObjectException();
+ 				return 0;
+ 			}
+
+@@ -723,7 +724,8 @@ int CallSystemFunction(int id, asCContext *context)
+ 			tempPtr = (void*)*(asPWORD*)(args);
+ 			if( tempPtr == 0 )
+ 			{
+-				context->SetInternalException(TXT_NULL_POINTER_ACCESS);
++// Zodiac (altered source): the exception handler is to clean up the arguments, which the function will not see.
++				context->SetNullObjectException();
+ 				return 0;
+ 			}
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -5639,6 +5639,15 @@ void asCContext::DetermineLiveObjects(asCArray<int> &liveObjects, asUINT stackLe
+ 	}
+ }
+
++// Zodiac (altered source): raises the exception for a call of a registered method on a null object. The script's exception handler is then
++// to clean up the arguments, as for a method of a script class. Without a program pointer the application makes the call, and
++// CleanStackFrame cleans up the arguments it gave. A constructor's object is null only when there was no memory for it.
++void asCContext::SetNullObjectException()
++{
++	m_needToCleanupArgs = m_regs.programPointer && *(asBYTE*)m_regs.programPointer != asBC_ALLOC;
++	SetInternalException(TXT_NULL_POINTER_ACCESS);
++}
++
+ void asCContext::CleanArgsOnStack()
+ {
+ 	if( !m_needToCleanupArgs )
+@@ -5713,8 +5722,13 @@ void asCContext::CleanArgsOnStack()
+ 		offset += AS_PTR_SIZE;
+ 	if( func->DoesReturnOnStack() )
+ 		offset += AS_PTR_SIZE;
+-	for( asUINT n = 0; n < func->parameterTypes.GetLength(); n++ )
++// Zodiac (altered source): the number of arguments of a variadic function is on the stack in front of them. The last parameter stands for
++// any number of them, or for none.
++	const asUINT paramCount = func->parameterTypes.GetLength();
++	const asUINT argCount   = func->IsVariadic() ? m_regs.stackPointer[offset++] : paramCount;
++	for( asUINT arg = 0; arg < argCount; arg++ )
+ 	{
++		const asUINT n = arg < paramCount ? arg : paramCount - 1;
+ 		if( (func->parameterTypes[n].IsObject() || func->parameterTypes[n].IsFuncdef()) && !func->parameterTypes[n].IsReference() )
+ 		{
+ 			// TODO: cleanup: This logic is repeated twice in CleanStackFrame too. Should create a common function to share the code
+@@ -6191,7 +6205,8 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
+ 		currentObject = (void*)*(asPWORD*)(args);
+ 		if( currentObject == 0 )
+ 		{
+-			SetInternalException(TXT_NULL_POINTER_ACCESS);
++// Zodiac (altered source): the exception handler is to clean up the arguments, which the function will not see.
++			SetNullObjectException();
+ 			return 0;
+ 		}
+
+@@ -6264,14 +6279,23 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
+ 		m_engine->CallObjectMethod(m_regs.objectRegister, CastToObjectType(descr->returnType.GetTypeInfo())->beh.addref);
+ 	}
+
++// Zodiac (altered source): as CallSystemFunction does, release the returned object if the function also raised an exception. A script that
++// catches the exception never looks at it.
++	if( m_status == asEXECUTION_EXCEPTION )
++		CleanReturnObject();
++
+ 	// Clean up arguments
+ 	const asUINT cleanCount = sysFunc->cleanArgs.GetLength();
+ 	if( cleanCount )
+ 	{
+ 		asSSystemFunctionInterface::SClean *clean = sysFunc->cleanArgs.AddressOf();
++// Zodiac (altered source): the last parameter of a variadic function stands for any number of arguments, or for none. All that is cleaned up
++// here has the size of a pointer.
++		const int variadicOffset = descr->IsVariadic() ? int(sysFunc->paramSize) - AS_PTR_SIZE : -1;
+ 		for( asUINT n = 0; n < cleanCount; n++, clean++ )
+ 		{
+-			void **addr = (void**)&args[clean->off];
++			asUINT count = clean->off == variadicOffset ? varArgCount + 1 - descr->parameterTypes.GetLength() : 1;
++			for( void **addr = (void**)&args[clean->off]; count > 0; count--, addr++ )
+ 			if( clean->op == 0 )
+ 			{
+ 				if( *addr != 0 )
+diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
+--- a/angelscript/source/as_context.h
++++ b/angelscript/source/as_context.h
+@@ -167,6 +167,7 @@ public:
+ 	void CleanStack(bool catchException = false);
+ 	bool CleanStackFrame(bool catchException = false);
+ 	void CleanArgsOnStack();
++	void SetNullObjectException(); // Zodiac (altered source)
+ 	void CleanReturnObject();
+ 	void DetermineLiveObjects(asCArray<int> &liveObjects, asUINT stackLevel);
+
