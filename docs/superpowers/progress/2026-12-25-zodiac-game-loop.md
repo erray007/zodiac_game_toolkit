@@ -560,7 +560,15 @@ Both nits are done in cee8617, not reviewed yet.
 
 The small numbers are done in ec166b6 (a new engine patch, `angelscript-small-arguments.patch`, and `test_native_calls`) and c8e5460 (CI builds and tests the linux-release preset), not reviewed yet.
 
-CI 52467165254 on c8e5460 is green on every job: 49 tests on Linux in debug and, for the first time, 49 in release; 57 and 58 on Windows; geometric mean 0.9986 against main, hello 4 666 880 bytes. The Linux job took 32 minutes. The review of 581d6ba..c8e5460, with the two nits above, has started.
+CI 52467165254 on c8e5460 is green on every job: 49 tests on Linux in debug and, for the first time, 49 in release; 57 and 58 on Windows; geometric mean 0.9986 against main, hello 4 666 880 bytes. The Linux job took 32 minutes.
+
+Review of 581d6ba..c8e5460: **ready**, only nits. The small numbers and the two nits above are done. The cause is proven a second time: the six tests fail again when only the new call is taken out. 1200 random native functions over all calling conventions, none wrong; without the patch 504 of 600 were. 22 planted faults, all caught in release. `T@+ ...` neither leaks nor crashes. Windows and arm64 were judged from compiled assembly only; a shipped Linux game was not tested, because `zodiac build` does not make one on a Linux host, only the release `zodiac run`.
+
+The nits are done, to be reviewed with the keyboard: a comment in the workflow stood at the wrong step, a test preset that finds no tests now fails, and `test_files` passes a false from a native function as the `sync` flag.
+
+Two older faults of the engine, recorded only, nothing in the kit reaches them: the double free with an auxiliary object recorded above seems wider, a value type by value may be enough, whatever the function returns; an application that calls a native function before any module was built gets small arguments unextended.
+
+About the fault and its fix:
 
 - Cause, proven: the engine gave a native function a small argument without extending it to 32 bits. Functions compiled by clang for x86-64 Linux rely on their caller for that, and use it in a release build. Windows and arm64 Linux are not affected (from disassembly).
 - Affected: `bool`, 8 and 16 bit integers and enums with such a base type, given by value to a native function in a register, also to a plugin's own from `register_native_function`. Not affected: `int` and larger, `float`, `double`, `string`, and functions registered with `register_function`.
@@ -570,7 +578,7 @@ CI 52467165254 on c8e5460 is green on every job: 49 tests on Linux in debug and,
 
 Refused since this round, because the host cannot give such a result and the script went on with garbage or crashed: value types other than `string`, a plain `T`, `@ &`. Still accepted: `int &f()` and `string &f()`, which crash or raise when the script uses the result; ignoring the result works, as for `opAssign`.
 
-An older fault, proven again in this round and fixed since (see the small numbers above): in a Linux release build `test_string_binding`, `test_array`, `test_dictionary`, `test_files`, `test_pack` and `test_pack_mount` fail, on eaec80a too. `string(int16(-300))` gives 65236 and `""+false` can give "true"; the likely cause, not proven, is that the upper bits of small arguments of native functions are not set. CI does not run the tests in a Linux release build. Games shipped for Linux are probably affected.
+An older fault, proven again in this round and fixed since (see the small numbers above): in a Linux release build `test_string_binding`, `test_array`, `test_dictionary`, `test_files`, `test_pack` and `test_pack_mount` failed, on eaec80a too. `string(int16(-300))` gave 65236 and `""+false` could give "true".
 
 Another declaration that registered before is refused now, for the owner to know: `T@ &out`, which no function could set properly. `T@+ ...`, refused for a while because it crashed without arguments, is allowed again since cee8617.
 
