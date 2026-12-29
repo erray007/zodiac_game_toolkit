@@ -255,7 +255,7 @@ TEST_CASE("an unread press and unread text are gone after 500 ms once a turn has
 TEST_CASE("a press during wait(2000) is there when it ends, and clear_input drops it")
 TEST_CASE("key_repeating reports the press and the repeats, key_pressed only the press")
 TEST_CASE("losing the focus: every key is up, unread input is dropped, key_released stays false")
-TEST_CASE("the keys_ lists use nothing up")
+TEST_CASE("the keys_ lists use up what they return, and keys_down nothing") // decided by the owner on 2026-12-29
 TEST_CASE("get_characters returns Turkish text whole and then empty") // "ğüşıöçİ"
 TEST_CASE("a key value outside the enum is false, and without a window everything is false or empty")
 TEST_CASE("the Enter that closes a menu does nothing in the loop behind it")

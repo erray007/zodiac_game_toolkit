@@ -125,11 +125,13 @@ coroutine d(open_door_named, args);
 
 Names and constants as in NVGT (`KEY_RETURN`, `KEY_LSHIFT`, `KEY_ESCAPE`, ...), as the enum `key_code`. A constant names a place on the keyboard, as in BGT and NVGT, so controls stay in place on every layout. `get_characters` follows the player's layout.
 
-- `bool key_pressed(key_code key)`: the key went down, and nobody has read that press yet.
-- `bool key_repeating(key_code key)`: as `key_pressed`, and again at the system's repeat rate while the key is held.
-- `bool key_released(key_code key)`: the key came up, and nobody has read that release yet.
-- `bool key_down(key_code key)`: the key is held now. `bool key_up(key_code key)` is its opposite.
-- `array<key_code>@ keys_pressed()`, `keys_repeating()`, `keys_released()`, `keys_down()`: all keys in that state. They do not use up the presses (my call).
+Keys are passed and returned as `int`, and the lists use up what they return, both as in NVGT (decided by the owner on 2026-12-29; before, the functions took `key_code` and the lists used up nothing).
+
+- `bool key_pressed(int key)`: the key went down, and nobody has read that press yet.
+- `bool key_repeating(int key)`: as `key_pressed`, and again at the system's repeat rate while the key is held.
+- `bool key_released(int key)`: the key came up, and nobody has read that release yet.
+- `bool key_down(int key)`: the key is held now. `bool key_up(int key)` is its opposite.
+- `array<int>@ keys_pressed()`, `keys_repeating()`, `keys_released()`, `keys_down()`: all keys in that state. The first three use up what they return, just as asking the function of the same name for each of those keys does; `keys_down()` uses up nothing.
 - `string get_characters()`: the text typed and not read yet, in the player's layout, Turkish letters included. Reading empties it.
 - `void clear_input()`: drops every unread press, repeat, release and character, for example before a menu opens after a long `wait` (my call). Held keys stay held.
 

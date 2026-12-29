@@ -92,32 +92,41 @@ bool GameHost::key_up(int key) const noexcept
 return !key_down(key);
 }
 
-ScriptArray* GameHost::keys_that(bool (InputState::*answer)(std::uint16_t) const noexcept) const noexcept
+ScriptArray* GameHost::keys_that(bool (InputState::*answer)(std::uint16_t) const noexcept,bool (InputState::*take)(std::uint16_t) noexcept) const noexcept
 {
-ScriptArray* const keys=ScriptArray::create(key_array_);
-if(!keys||!input_)return keys;
-for(int key=1;key<InputState::key_count;++key)if(((*input_).*answer)(static_cast<std::uint16_t>(key)))keys->insert_last(&key);
+if(!input_)return ScriptArray::create(key_array_);
+int count=0;
+for(std::uint16_t key=1;key<InputState::key_count;++key)count+=((*input_).*answer)(key);
+// All the memory first: without it, nothing is used up.
+ScriptArray* const keys=ScriptArray::create(key_array_,count);
+if(!keys)return nullptr;
+int index=0;
+for(std::uint16_t key=1;index<count;++key){
+if(!((*input_).*answer)(key))continue;
+*static_cast<int*>(keys->at(index++))=key;
+if(take)((*input_).*take)(key);
+}
 return keys;
 }
 
-ScriptArray* GameHost::keys_pressed() const noexcept
+ScriptArray* GameHost::keys_pressed() noexcept
 {
-return keys_that(&InputState::pressed);
+return keys_that(&InputState::pressed,&InputState::take_pressed);
 }
 
-ScriptArray* GameHost::keys_repeating() const noexcept
+ScriptArray* GameHost::keys_repeating() noexcept
 {
-return keys_that(&InputState::repeating);
+return keys_that(&InputState::repeating,&InputState::take_repeating);
 }
 
-ScriptArray* GameHost::keys_released() const noexcept
+ScriptArray* GameHost::keys_released() noexcept
 {
-return keys_that(&InputState::released);
+return keys_that(&InputState::released,&InputState::take_released);
 }
 
 ScriptArray* GameHost::keys_down() const noexcept
 {
-return keys_that(&InputState::down);
+return keys_that(&InputState::down,nullptr);
 }
 
 String GameHost::get_characters() noexcept
@@ -143,19 +152,20 @@ host.has_keyboard_=true;
 const auto function=[&](const char* declaration,const asSFuncPtr& pointer){
 check(engine->RegisterGlobalFunction(declaration,pointer,asCALL_THISCALL_ASGLOBAL,&host),declaration);
 };
-function("bool key_pressed(key_code key)",asMETHOD(GameHost,key_pressed));
-function("bool key_repeating(key_code key)",asMETHOD(GameHost,key_repeating));
-function("bool key_released(key_code key)",asMETHOD(GameHost,key_released));
-function("bool key_down(key_code key)",asMETHOD(GameHost,key_down));
-function("bool key_up(key_code key)",asMETHOD(GameHost,key_up));
-function("array<key_code>@ keys_pressed()",asMETHOD(GameHost,keys_pressed));
-function("array<key_code>@ keys_repeating()",asMETHOD(GameHost,keys_repeating));
-function("array<key_code>@ keys_released()",asMETHOD(GameHost,keys_released));
-function("array<key_code>@ keys_down()",asMETHOD(GameHost,keys_down));
+// int as in NVGT, so games brought over from it compile; a key_code becomes one by itself.
+function("bool key_pressed(int key)",asMETHOD(GameHost,key_pressed));
+function("bool key_repeating(int key)",asMETHOD(GameHost,key_repeating));
+function("bool key_released(int key)",asMETHOD(GameHost,key_released));
+function("bool key_down(int key)",asMETHOD(GameHost,key_down));
+function("bool key_up(int key)",asMETHOD(GameHost,key_up));
+function("array<int>@ keys_pressed()",asMETHOD(GameHost,keys_pressed));
+function("array<int>@ keys_repeating()",asMETHOD(GameHost,keys_repeating));
+function("array<int>@ keys_released()",asMETHOD(GameHost,keys_released));
+function("array<int>@ keys_down()",asMETHOD(GameHost,keys_down));
 function("string get_characters()",asMETHOD(GameHost,get_characters));
 function("void clear_input()",asMETHOD(GameHost,clear_input));
 // The functions above keep the type.
-host.key_array_=engine->GetTypeInfoByDecl("array<key_code>");
-if(!host.key_array_)throw std::runtime_error("cannot register the keyboard: array<key_code> is not available");
+host.key_array_=engine->GetTypeInfoByDecl("array<int>");
+if(!host.key_array_)throw std::runtime_error("cannot register the keyboard: array<int> is not available");
 }
 }

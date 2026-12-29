@@ -19,6 +19,25 @@
 #include <system_error>
 #include <vector>
 
+// An array takes the memory for its values from realloc (core/types/heap.hpp). glibc lets a program put its own in front, which refuses
+// every call here while g_refuse is set. Elsewhere, and under AddressSanitizer, which has its own in front, the test that needs this is left out.
+#if defined(__GLIBC__)&&!defined(__SANITIZE_ADDRESS__)&&!__has_feature(address_sanitizer)
+#define ZODIAC_TEST_REFUSES_REALLOC 1
+namespace {
+bool g_refuse=false;
+int g_refused=0;
+}
+extern "C" void* __libc_realloc(void* block,std::size_t size);
+extern "C" void* realloc(void* block,std::size_t size) noexcept
+{
+if(g_refuse){
+++g_refused;
+return nullptr;
+}
+return __libc_realloc(block,size);
+}
+#endif
+
 namespace {
 namespace fs=std::filesystem;
 using zodiac::loop::InputState;
@@ -473,6 +492,9 @@ function("void let_go(int key)",asFUNCTION(let_go));
 function("void type(const string&in text)",asFUNCTION(type));
 function("void lose_focus()",asFUNCTION(lose_focus));
 function("void note(const string&in text)",asFUNCTION(note));
+#if defined(ZODIAC_TEST_REFUSES_REALLOC)
+function("void refuse_memory(bool refuse)",asFUNCTION(+[](bool refuse){g_refuse=refuse;}));
+#endif
 played.build=runtime.build(project);
 if(played.build==0)played.run=runtime.run();
 }
@@ -484,7 +506,8 @@ return played;
 }
 // What the scripts below say with: a word for each true answer.
 constexpr std::string_view helpers=R"(
-string list(array<key_code>@ keys){string text;foreach(key_code key:keys)text+=(text==""?"":" ")+int(key);return "["+text+"]";}
+string list(array<int>@ keys){string text;foreach(int key:keys)text+=(text==""?"":" ")+key;return "["+text+"]";}
+// Uses up what it shows, so the repeats of a key that was pressed are shown as its press alone.
 string all(){return list(keys_pressed())+list(keys_repeating())+list(keys_released())+list(keys_down());}
 string yes(bool answer){return answer?"yes":"no";}
 )";
@@ -609,7 +632,7 @@ show_window("t");
 press(KEY_A);
 type("a");
 wait(1);
-note(all());
+note(list(keys_down()));
 lose_focus();
 let_go(KEY_A);
 wait(1);
@@ -617,7 +640,7 @@ note(all()+get_characters());
 press(KEY_B);
 type("b");
 wait(1);
-note(all());
+note(list(keys_down()));
 close_window();
 note(all()+get_characters()+yes(key_up(KEY_B)));
 show_window("u");
@@ -629,10 +652,10 @@ note(all()+get_characters());
 }
 )");
 INFO(played.lines);
-CHECK(played.notes=="[4][4][][4]\n[][][][]\n[5][5][][5]\n[][][][]yes\n[][][][]\n[][][][]\n");
+CHECK(played.notes=="[4]\n[][][][]\n[5]\n[][][][]yes\n[][][][]\n[][][][]\n");
 }
 
-TEST_CASE("the keys_ lists use nothing up")
+TEST_CASE("the keys_ lists use up what they return, and keys_down nothing")
 {
 const Played played=play_with_helpers(R"(void main()
 {
@@ -640,18 +663,157 @@ show_window("t");
 press(KEY_ENDCALL);
 press(KEY_B);
 press(KEY_A);
+press(KEY_C);
 repeat(KEY_A);
 let_go(KEY_B);
 wait(1);
-note(all());
-note(all());
-note(yes(key_pressed(KEY_A)));
-note(all());
+note(list(keys_down())+list(keys_down()));
+note(yes(key_pressed(KEY_C)));
+note(list(keys_pressed())+list(keys_pressed()));
+note(yes(key_pressed(KEY_A))+yes(key_repeating(KEY_A))+list(keys_repeating()));
+note(list(keys_released())+list(keys_released())+yes(key_released(KEY_B)));
+repeat(KEY_A);
+press(KEY_B);
+wait(1);
+note(list(keys_repeating())+list(keys_repeating())+yes(key_pressed(KEY_B))+yes(key_repeating(KEY_A)));
+note(list(keys_down()));
 }
 )");
 INFO(played.lines);
-CHECK(played.notes=="[4 5 290][4 5 290][5][4 290]\n[4 5 290][4 5 290][5][4 290]\nyes\n[5 290][5 290][5][4 290]\n");
+CHECK(played.notes=="[4 6 290][4 6 290]\nyes\n[4 5 290][]\nnono[]\n[5][]no\n[4 5][]nono\n[4 5 6 290]\n");
 }
+
+TEST_CASE("a list leaves behind what asking for each of its keys leaves")
+{
+struct Pair{
+std::string list;
+std::string one;
+};
+for(const Pair& pair:{Pair{"keys_pressed","key_pressed"},{"keys_repeating","key_repeating"},{"keys_released","key_released"},{"keys_down","key_down"}}){
+CAPTURE(pair.list);
+// Every mixture of a press, a repeat and a release that nobody has read.
+const std::string before=R"(void main()
+{
+show_window("t");
+press(KEY_A);
+press(KEY_B);
+repeat(KEY_B);
+press(KEY_C);
+let_go(KEY_C);
+press(KEY_D);
+press(KEY_E);
+wait(1);
+key_pressed(KEY_D);
+key_pressed(KEY_E);
+repeat(KEY_D);
+repeat(KEY_E);
+let_go(KEY_E);
+wait(1);
+)";
+const std::string after=R"(for(int key=4;key<9;++key)note(yes(key_pressed(key))+yes(key_repeating(key))+yes(key_released(key))+yes(key_down(key)));
+}
+)";
+const Played list=play_with_helpers(before+pair.list+"();\n"+after);
+const Played one=play_with_helpers(before+"for(int key=0;key<512;++key)"+pair.one+"(key);\n"+after);
+INFO(list.lines);
+CHECK(list.run==0);
+CHECK_FALSE(list.notes.empty());
+CHECK(list.notes==one.notes);
+}
+}
+
+TEST_CASE("calls whose answer nobody takes throw away what is unread")
+{
+const Played played=play_with_helpers(R"(void main()
+{
+show_window("t");
+press(KEY_A);
+repeat(KEY_A);
+press(KEY_B);
+let_go(KEY_B);
+type("ab");
+wait(1);
+keys_pressed();
+keys_released();
+get_characters();
+note(all()+"["+get_characters()+"]");
+}
+)");
+INFO(played.lines);
+CHECK(played.lines.empty());
+CHECK(played.notes=="[][][][4][]\n");
+}
+
+TEST_CASE("scripts written for NVGT keep keys in int, uint, arrays and dictionaries")
+{
+const Played played=play_with_helpers(R"(const uint KEY_PRIOR=KEY_PAGEUP;
+int[] keylist;
+key_code[] choices={KEY_A,KEY_B};
+bool kp(int key){return key_pressed(key);}
+bool key_repeating(int key,int repeat_delay,int prerepeat_delay){return key_repeating(key)&&repeat_delay<prerepeat_delay;}
+void send()
+{
+press(KEY_PAGEUP);
+press(KEY_A);
+press(KEY_B);
+wait(1);
+}
+void main()
+{
+show_window("t");
+send();
+note(yes(kp(KEY_A))+yes(key_pressed(KEY_PRIOR))+yes(key_repeating(KEY_B,50,500)));
+send();
+int[] keys=keys_pressed();
+note(list(keys));
+send();
+keylist=keys_pressed();
+note(list(keylist));
+send();
+note(""+keys_pressed()[0]);
+send();
+int[]@ handle=keys_repeating();
+note(list(handle));
+send();
+for(int i=0;i<choices.length();i++)note(yes(key_pressed(choices[i]))+yes(key_down(choices[i]))+yes(key_up(choices[i])));
+uint code=KEY_PAGEUP;
+note(yes(key_down(code))+yes(key_pressed(code)));
+dictionary names={{"up",KEY_PAGEUP}};
+int found;
+names.get("up",found);
+note(yes(key_down(found))+yes(key_down(int(names["up"]))));
+key_code named=KEY_A;
+int number=named;
+note(yes(key_down(named))+number);
+let_go(KEY_A);
+wait(1);
+note(list(keys_released())+yes(keys_down().length()==2));
+}
+)");
+INFO(played.lines);
+CHECK(played.lines.empty());
+CHECK(played.run==0);
+CHECK(played.notes=="yesyesyes\n[4 5 75]\n[4 5 75]\n4\n[4 5 75]\nyesyesno\nyesyesno\nyesyes\nyesyes\nyes4\n[4]yes\n");
+}
+
+#if defined(ZODIAC_TEST_REFUSES_REALLOC)
+TEST_CASE("a list that gets no memory uses nothing up")
+{
+for(const std::string& call:{std::string("keys_pressed"),std::string("keys_repeating"),std::string("keys_released"),std::string("keys_down")}){
+CAPTURE(call);
+g_refused=0;
+const Played played=play_with_helpers("void main(){show_window(\"t\");press(KEY_A);press(KEY_B);repeat(KEY_B);let_go(KEY_B);wait(1);"
+"try{refuse_memory(true);"+call+"();refuse_memory(false);note(\"made\");}catch{refuse_memory(false);note(exception_info());}"
+"note(yes(key_released(KEY_B))+yes(key_pressed(KEY_A))+yes(key_repeating(KEY_B))+list(keys_down()));}");
+INFO(played.lines);
+INFO(played.notes);
+g_refuse=false;
+CHECK(g_refused>0);
+CHECK(played.notes.find("out of memory")!=std::string::npos);
+CHECK(played.notes.ends_with("\nyesyesyes[4]\n"));
+}
+}
+#endif
 
 TEST_CASE("get_characters returns Turkish text whole and then empty")
 {
@@ -675,13 +837,13 @@ CHECK(played.notes=="ğüşıöçİ7\n[]\na\xEF\xBF\xBD\n");
 
 TEST_CASE("a key value outside the enum is false, and without a window everything is false or empty")
 {
-const std::string check="string odd(){string text;array<int> odd={-1,0,512,100000,2147483647,-2147483647-1,65536+4,4-65536};foreach(int key:odd)text+=yes(key_pressed(key_code(key)))+yes(key_repeating(key_code(key)))+yes(key_released(key_code(key)))+yes(key_down(key_code(key)))+yes(key_up(key_code(key)));return text;}\n";
+const std::string check="string odd(){string text;array<int> odd={-1,0,512,100000,2147483647,-2147483647-1,65536+4,4-65536};foreach(int key:odd)text+=yes(key_pressed(key))+yes(key_repeating(key))+yes(key_released(key))+yes(key_down(key))+yes(key_up(key));return text;}\n";
 std::string answer;
 for(int i=0;i<8;++i)answer+="nonononoyes";
 const Played played=play_with_helpers(check+"void main(){note(odd()+all()+get_characters()+yes(key_up(KEY_A)));clear_input();show_window(\"t\");press(0);press(512);press(-1);press(4);wait(1);note(odd()+all());}");
 INFO(played.lines);
 // The last two would be the 4 if only their low 16 bits counted.
-CHECK(played.notes==answer+"[][][][]yes\n"+answer+"[4][4][][4]\n");
+CHECK(played.notes==answer+"[][][][]yes\n"+answer+"[4][][][4]\n");
 // A global's first value is worked out before main(), and in a build.
 const Played early=play_with_helpers("string g_all=all()+yes(key_down(KEY_A)||key_pressed(KEY_A)||key_repeating(KEY_A)||key_released(KEY_A))+get_characters();\nvoid main(){note(g_all);}\n");
 INFO(early.lines);
@@ -708,7 +870,7 @@ wait(1);
 }
 )");
 INFO(played.lines);
-CHECK(played.notes=="[4 5][4 5][4][5]\n2048\n");
+CHECK(played.notes=="[4 5][][4][5]\n2048\n");
 CHECK(g_room<=256);
 }
 

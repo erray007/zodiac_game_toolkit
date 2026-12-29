@@ -22,6 +22,7 @@ Reading the keys the player presses, holds and releases, and the text they type.
 - [Starting afresh](#starting-afresh)
   - [clear_input](#clear_input)
 - [Things to know](#things-to-know)
+- [Coming from NVGT](#coming-from-nvgt)
 - [key_code](#key_code)
   - [Letters](#letters)
   - [Digits](#digits)
@@ -113,14 +114,14 @@ Between those two, a press can still reach the next part of your game within the
 
 ## One key
 
-Each function takes a [key_code](#key_code), such as `KEY_SPACE`. Keep keys in variables of the type `key_code`; an `int` does not compile here, but `key_code(number)` makes a key of it. A number that is no key is allowed: it is never down, pressed, repeated or released.
+Each function takes the number of a key. Write its [name](#key_code), such as `KEY_SPACE`, which becomes the number by itself. To keep a key in a variable, an array or a dictionary, use `int`. A number that is no key is allowed: it is never down, pressed, repeated or released.
 
 [Back to contents](#contents)
 
 ### key_pressed
 
 ```declaration
-bool key_pressed(key_code key)
+bool key_pressed(int key)
 ```
 
 Whether the key was pressed since you last asked. Asking uses the press up.
@@ -147,7 +148,7 @@ if(key_pressed(KEY_LCTRL)) shots++;
 ### key_repeating
 
 ```declaration
-bool key_repeating(key_code key)
+bool key_repeating(int key)
 ```
 
 Whether the key was pressed, or repeated because it is held, since you last asked. It is true at the press, again after the first pause, and then many times a second, in the rhythm the player has chosen in the system's settings. Made for moving through menus and lists.
@@ -174,7 +175,7 @@ if(key_repeating(KEY_UP)) entry--;
 ### key_released
 
 ```declaration
-bool key_released(key_code key)
+bool key_released(int key)
 ```
 
 Whether the player let go of the key since you last asked. Asking uses the release up.
@@ -206,7 +207,7 @@ int strength = int(min(held.elapsed, 2000));
 ### key_down
 
 ```declaration
-bool key_down(key_code key)
+bool key_down(int key)
 ```
 
 Whether the key is held at this moment. Asking changes nothing, so any number of places can ask.
@@ -234,7 +235,7 @@ if(key_down(KEY_RIGHT)) x += running ? 2 : 1;
 ### key_up
 
 ```declaration
-bool key_up(key_code key)
+bool key_up(int key)
 ```
 
 Whether the key is not held at this moment: the opposite of [key_down](#key_down). It is true without a window, and for a number that is no key.
@@ -255,7 +256,11 @@ wait(5);
 
 ## All keys at once
 
-Each function returns a new array with the keys the question of the same name is true for, lowest number first. They use nothing up: `key_pressed` is still true behind `keys_pressed`. So clear what you have handled with [clear_input](#clear_input), or the next pass of your loop sees it again.
+Each function returns a new array with the numbers of the keys the question of the same name is true for, lowest number first.
+
+`keys_pressed`, `keys_repeating` and `keys_released` use up what they return, exactly as if you had asked for each of those keys by itself. Behind `keys_pressed()`, `key_pressed` is false for every key until the player presses one again. So ask for the keys you know first, and for all the others last. `keys_down` uses nothing up.
+
+You need not take the answer: a line with only `keys_pressed();` throws away all presses nobody has read. To throw away everything at once, use [clear_input](#clear_input).
 
 They are made for questions such as "press any key" and "which key do you want for jumping?". To ask for a key you know, use the functions for [one key](#one-key), which are faster.
 
@@ -264,10 +269,10 @@ They are made for questions such as "press any key" and "which key do you want f
 ### keys_pressed
 
 ```declaration
-array<key_code>@ keys_pressed()
+array<int>@ keys_pressed()
 ```
 
-The keys that were pressed and not read yet.
+The keys that were pressed and not read yet. It uses up their presses, and with them the repeats of the same keys that are waiting, as [key_pressed](#key_pressed) does.
 
 Letting the player choose a key:
 
@@ -275,54 +280,56 @@ Letting the player choose a key:
 void main()
 {
 show_window("My game");
-key_code jump = KEY_SPACE;
+int jump = KEY_SPACE; // 44
 clear_input();
 for(int i = 0; i < 10; i++)
 {
 wait(5);
-array<key_code>@ keys = keys_pressed();
+array<int>@ keys = keys_pressed();
 if(keys.length() > 0)
 {
 jump = keys[0];
-clear_input();
 break;
 }
 }
-int saved = int(jump); // 44
+if(key_down(jump))
+{
+// The player still holds the key they chose.
+}
 }
 ```
 
-`int(jump)` gives the number of the key, to save it, and `key_code(number)` makes a key of it again when the game starts next time.
+The number in `jump` is all you need to save the choice.
 
 [Back to contents](#contents)
 
 ### keys_repeating
 
 ```declaration
-array<key_code>@ keys_repeating()
+array<int>@ keys_repeating()
 ```
 
-The keys that were pressed or repeated, and not read yet.
+The keys that were pressed or repeated, and not read yet. It uses up both.
 
 [Back to contents](#contents)
 
 ### keys_released
 
 ```declaration
-array<key_code>@ keys_released()
+array<int>@ keys_released()
 ```
 
-The keys the player let go of, which were not read yet.
+The keys the player let go of, which were not read yet. It uses up the releases.
 
 [Back to contents](#contents)
 
 ### keys_down
 
 ```declaration
-array<key_code>@ keys_down()
+array<int>@ keys_down()
 ```
 
-The keys that are held at this moment.
+The keys that are held at this moment. It uses nothing up.
 
 ```angelscript
 void main()
@@ -425,9 +432,21 @@ if(key_pressed(KEY_RETURN))
 
 [Back to contents](#contents)
 
+## Coming from NVGT
+
+The functions of this page have the names, the parameters and the key numbers they have in NVGT, and reading uses things up in the same way, so the keyboard code of a game you bring over mostly works as it is. What differs:
+
+- A short tap is kept. In NVGT, letting go of a key erases its press, so a tap that begins and ends within one `wait` is never seen. Here [key_pressed](#key_pressed) sees it.
+- What nobody reads goes after half a second; see [How long a key press waits for you](#how-long-a-key-press-waits-for-you). In NVGT typed text, and the press of a key that is still held, wait until they are read.
+- [key_pressed](#key_pressed) and [keys_pressed](#keys_pressed) use up the waiting repeats of the key too. In NVGT these stay for `key_repeating`.
+- There is no `install_keyhook` and no `uninstall_keyhook`. Take the calls out.
+- [keys_repeating](#keys_repeating) and [clear_input](#clear_input) are new. Lines such as `keys_pressed();` and `get_characters();` that only throw away old input still work.
+
+[Back to contents](#contents)
+
 ## key_code
 
-The names of the keys. The number behind each name never changes, so you can save it. Which keys a keyboard has is up to its maker: most have the first groups, and few have the last.
+The names of the keys. Each becomes its number wherever an `int` is wanted. The number behind each name never changes, so you can save it. Which keys a keyboard has is up to its maker: most have the first groups, and few have the last.
 
 A key without a name here can still show up in [keys_down](#keys_down) and the other lists as a bare number.
 

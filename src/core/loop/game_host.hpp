@@ -17,9 +17,10 @@
 // - The clipboard works while the window is open. clipboard_get_text gives line breaks as "\n" and U+FFFD for bytes that are no UTF-8;
 //   clipboard_set_text refuses text that is no UTF-8 or holds a zero character, and then leaves the clipboard as it was.
 // - key_pressed, key_repeating, key_released, key_down, get_characters and clear_input are InputState's functions, and the lists keys_pressed,
-//   keys_repeating, keys_released and keys_down hold the numbers of the keys, lowest first. Without an open window, also before main()
-//   starts, every key is up and nothing is unread. Closing the window lets go of all keys and drops what is unread. A number that is no key
-//   is never down.
+//   keys_repeating, keys_released and keys_down hold the numbers of the keys, lowest first. A list leaves behind what asking the function of
+//   the same name for each of its keys leaves, so it uses up what it returns, and keys_down uses up nothing; a list that gets no memory uses
+//   up nothing either. Without an open window, also before main() starts, every key is up and nothing is unread. Closing the window lets go
+//   of all keys and drops what is unread. A number that is no key is never down. Keys are int, as in NVGT.
 //
 // end_game() closes the window: a game's window does not outlive its run, however it ends. When Windows is shutting down, the part
 // keeps it waiting until the host is destroyed (window_part.hpp), so the host goes behind everything a game may still save in.
@@ -65,16 +66,16 @@ bool window_close_requested() noexcept;
 String clipboard_text();
 bool set_clipboard_text(const String& text);
 
-// The script functions themselves (keyboard_binding.cpp), which take whatever number a script makes a key_code of. The lists and
+// The script functions themselves (keyboard_binding.cpp), which take whatever number a script passes. The lists and
 // get_characters raise "out of memory" on the active context.
 bool key_pressed(int key) noexcept;
 bool key_repeating(int key) noexcept;
 bool key_released(int key) noexcept;
 bool key_down(int key) const noexcept;
 bool key_up(int key) const noexcept;
-ScriptArray* keys_pressed() const noexcept;
-ScriptArray* keys_repeating() const noexcept;
-ScriptArray* keys_released() const noexcept;
+ScriptArray* keys_pressed() noexcept;
+ScriptArray* keys_repeating() noexcept;
+ScriptArray* keys_released() noexcept;
 ScriptArray* keys_down() const noexcept;
 String get_characters() noexcept;
 void clear_input() noexcept;
@@ -83,8 +84,8 @@ void end_game() noexcept;
 private:
 friend void register_keyboard(asIScriptEngine* engine,GameHost& host);
 bool is_open() const noexcept{return part_&&part_->is_open();}
-// The keys answer says yes to.
-ScriptArray* keys_that(bool (InputState::*answer)(std::uint16_t) const noexcept) const noexcept;
+// The keys answer says yes to, each of which is then handed to take, if there is one.
+ScriptArray* keys_that(bool (InputState::*answer)(std::uint16_t) const noexcept,bool (InputState::*take)(std::uint16_t) noexcept) const noexcept;
 Diagnostics& diagnostics_;
 platform::Sleeper sleeper_;
 window::WindowPartFactory factory_=nullptr;
@@ -97,7 +98,7 @@ bool close_requested_=false;
 std::string last_failure_;
 // Empty between two turns.
 std::vector<window::InputEvent> events_;
-// Set by register_keyboard: whether show_window makes input_, and the type array<key_code>.
+// Set by register_keyboard: whether show_window makes input_, and the type array<int>.
 bool has_keyboard_=false;
 asITypeInfo* key_array_=nullptr;
 // Null before the first show_window, and always in a game that excludes the keyboard.
