@@ -556,11 +556,21 @@ Two older faults of the engine that nothing in the kit reaches, recorded only: a
 
 2026-12-29, decided by the owner after the fault of small numbers in Linux release builds was explained (servers run on Linux and store data): it is fixed before the keyboard. The work has started in a clone of its own. In the six failing tests only texts made from `bool`, `int8` and `int16` values are wrong; the stored values are right there. Whether another path stores a wrong value is part of the task, and so is a run of the tests in a Linux release build on CI.
 
+Both nits are done in cee8617, not reviewed yet.
+
+The small numbers are done in ec166b6 (a new engine patch, `angelscript-small-arguments.patch`, and `test_native_calls`) and c8e5460 (CI builds and tests the linux-release preset), not reviewed yet; CI run 52467165254.
+
+- Cause, proven: the engine gave a native function a small argument without extending it to 32 bits. Functions compiled by clang for x86-64 Linux rely on their caller for that, and use it in a release build. Windows and arm64 Linux are not affected (from disassembly).
+- Affected: `bool`, 8 and 16 bit integers and enums with such a base type, given by value to a native function in a register, also to a plugin's own from `register_native_function`. Not affected: `int` and larger, `float`, `double`, `string`, and functions registered with `register_function`.
+- Stored values: variables, arrays, dictionaries, serialized dictionaries and files kept the right value in release before the fix. Wrong could be a text made from a small value and then saved, and what a plugin's native function did with one, such as one that writes to a database.
+- Reported: 49 of 49 tests in linux-debug and in linux-release (42 of 48 in release before), AddressSanitizer clean, 18 planted faults, of which 3 change nothing. A small argument costs 2 to 3 ns.
+- For macOS on Apple silicon, which the kit does not build, the arm64 code of the engine would need the same change.
+
 Refused since this round, because the host cannot give such a result and the script went on with garbage or crashed: value types other than `string`, a plain `T`, `@ &`. Still accepted: `int &f()` and `string &f()`, which crash or raise when the script uses the result; ignoring the result works, as for `opAssign`.
 
-An older fault, proven again and not fixed: in a Linux release build `test_string_binding`, `test_array`, `test_dictionary`, `test_files`, `test_pack` and `test_pack_mount` fail, on eaec80a too. `string(int16(-300))` gives 65236 and `""+false` can give "true"; the likely cause, not proven, is that the upper bits of small arguments of native functions are not set. CI does not run the tests in a Linux release build. Games shipped for Linux are probably affected.
+An older fault, proven again in this round and fixed since (see the small numbers above): in a Linux release build `test_string_binding`, `test_array`, `test_dictionary`, `test_files`, `test_pack` and `test_pack_mount` fail, on eaec80a too. `string(int16(-300))` gives 65236 and `""+false` can give "true"; the likely cause, not proven, is that the upper bits of small arguments of native functions are not set. CI does not run the tests in a Linux release build. Games shipped for Linux are probably affected.
 
-Two declarations that registered before are refused now, for the owner to know: `T@ &out`, which no function could set properly, and `T@+ ...`, which crashed when called without arguments.
+Another declaration that registered before is refused now, for the owner to know: `T@ &out`, which no function could set properly. `T@+ ...`, refused for a while because it crashed without arguments, is allowed again since cee8617.
 
 For the owner:
 
