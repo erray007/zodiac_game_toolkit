@@ -653,6 +653,8 @@ Built in d67e78e, 8cc3388, 8e25e8d and a6ecf99, not reviewed yet. A second threa
 - Cost: no difference beyond the noise in five script benches with the limit at 0 and at 250; about 0.4 ms more for starting and ending an empty game in `zodiac run`; a release holds none of it.
 - Decided while building, in the design's section 9: what is watched, what counts as the same place, and that time in which the whole process stood still does not count.
 
+CI 52582710744 on 73128c6 stopped before it built anything: the unit tests of the tools count the keys of the project file, and `watchdog_ms` is the twentieth. The commit that adds this line sets the count. These tests (`python -I -m unittest discover -s tools -p "test_*.py"`) are not part of ctest, so run them before a push as well.
+
 For the owner:
 
 1. After one long native call the warning names the next statement, which may be the `wait()` itself. Naming the call would slow down every script, in releases too. Recommended: leave it, as `loop.md` says.

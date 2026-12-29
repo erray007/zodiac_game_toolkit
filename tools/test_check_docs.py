@@ -257,7 +257,7 @@ class DocsTest(unittest.TestCase):
         header = (Path(__file__).resolve().parents[1] / "src" / "core" / "project_file.hpp").read_text(encoding="utf-8")
         _, keys = check_docs.project_file_keys(header)
         self.assertTrue(check_docs.KNOWN_KEYS <= keys)
-        self.assertEqual(len(keys), 19)
+        self.assertEqual(len(keys), 20)
 
     def test_project_file_page_needs_every_section_and_key(self):
         header = self.folder / "project_file.hpp"
