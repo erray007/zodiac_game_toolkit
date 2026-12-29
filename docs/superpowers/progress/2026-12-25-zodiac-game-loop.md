@@ -592,7 +592,7 @@ Found, not fixed, different causes:
 - A function that sets its result with `ret_array` or `ret_object` and then raises leaks the result when the script catches the exception; a debug engine stops on an assertion.
 - `array<string>@ &in` can be registered, but the plugin gets the address of the handle instead of the array and reads wrong memory.
 
-## Task 5, the keyboard (written, waiting for CI and its review)
+## Task 5, the keyboard (written, being reviewed)
 
 6826d58, the nits of the last review: CI 52482809976 is green on every job.
 
@@ -611,6 +611,8 @@ CI 52494352602 on fbd8628: Windows failed on one test of 58, `build_e2e`. A game
 - `keys_repeating`, which NVGT does not have, takes the press and the repeats, as `key_repeating` does. A list that gets no memory uses nothing up. `keyboard.md` has a section "Coming from NVGT".
 - Reported: 50 of 50 in linux-debug; in linux-release 49, then 50 of 50, again only `test_pack_mount`; the three input and loop tests clean under AddressSanitizer in the final state; 14 of 15 new planted faults caught, the other changes nothing. `key_pressed` costs the same, `keys_pressed()` about 445 ns.
 - Seen on the way, older, for the owner: `length()` of an array is `int` here and `uint` in NVGT, so `for(uint i=0;i<keys.length();i++)` warns "Signed/Unsigned mismatch". It works. To be decided separately, since it touches every script. And there is no `install_keyhook`, so a game that calls it does not compile until the call is taken out.
+
+CI 52507816706 on 72866e3 is green on every job: 50 tests on Linux in debug and in release, 58 and 59 on Windows; geometric mean 1.0024 against main, hello 4 681 216 bytes, 14 336 more than before the keyboard. The review of c8e5460..72866e3 by a new reviewer has started.
 
 For the owner, all built as recommended:
 
