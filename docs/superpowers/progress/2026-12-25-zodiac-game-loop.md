@@ -642,3 +642,10 @@ Another difference from NVGT: there, letting go of a key drops its unread press,
 ## After the plan
 
 After the whole game loop plan, decided by the owner on 2026-12-28: a small task of its own that adds more checkers to CI, to find memory and undefined behaviour faults early. Static analysis (such as clang-tidy or clang's analyzer), UndefinedBehaviorSanitizer, ThreadSanitizer, and libc++'s hardened mode in the tests. Hardening in shipped games only after its speed has been measured, and the owner decides. Today CI has `-Wall -Wextra` and AddressSanitizer.
+
+2026-12-29, decided by the owner, what comes after that:
+
+1. The next plan as the design has it: workers, threads, asynchronous operations, `verbose` and the crash handler.
+2. Then sound: first played through a plugin, later built into the engine.
+
+Not decided: where the screen reader module comes in.
