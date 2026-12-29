@@ -98,6 +98,25 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertRegex(err, r"main\.zs:3:\d+: error: .*show_window")
 
+    def test_run_has_the_keyboard_unless_the_project_excludes_it(self):
+        project = self.root / "keyboard"
+        self.make_project(project, ["example"], 'void main()\n{\nshow_window("Game");\nwait(1);\nexample_print(key_up(KEY_SPACE) && get_characters() == "" ? "quiet" : "failed");\n}\n')
+        self.addCleanup(restore_environment, "SDL_VIDEO_DRIVER", os.environ.get("SDL_VIDEO_DRIVER"))
+        os.environ["SDL_VIDEO_DRIVER"] = "dummy"
+        code, out, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual((code, out.splitlines(), err), (0, ["quiet"], ""))
+        toml = project / "zodiac.toml"
+        text = toml.read_text(encoding="utf-8")
+        write(toml, text + '\n[core]\nexclude = ["keyboard"]\n')
+        code, _, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual(code, 1)
+        self.assertRegex(err, r"main\.zs:5:\d+: error: .*key_up")
+        self.assertNotIn("show_window", err)
+        write(toml, text + '\n[core]\nexclude = ["window"]\n')
+        code, _, err = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+        self.assertEqual(code, 1)
+        self.assertRegex(err, r"main\.zs:5:\d+: error: .*key_up")
+
     def test_run_warns_about_unknown_project_file_keys(self):
         project = self.root / "plain"
         code, _, err = zodiac("new", str(project))

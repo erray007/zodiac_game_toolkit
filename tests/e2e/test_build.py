@@ -1221,6 +1221,22 @@ class BuildTest(unittest.TestCase):
         print("a small game: %d bytes with the window, %d without" % (with_window, exe.stat().st_size), flush=True)
         self.assertLess(exe.stat().st_size, with_window - 200000)
 
+    def test_build_leaves_the_keyboard_out_when_the_project_excludes_it(self):
+        script = 'int main()\n{\nif (!show_window("Game")) return 3;\nwait(1);\nreturn key_up(KEY_SPACE) ? 7 : 4;\n}\n'
+        project = self.new_project(self.root / "game", script=script)
+        exe = project / "release" / "game.exe"
+        self.assert_built(self.build(str(project)), exe)
+        env = dict(os.environ)
+        env["SDL_VIDEO_DRIVER"] = "dummy"
+        self.assertEqual(run_exe(exe, env=env), (7, "", ""))
+        self.append_toml(project, '\n[core]\nexclude = ["keyboard"]\n')
+        code, _, err = self.build(str(project))
+        self.assertEqual(code, 1)
+        self.assertRegex(err, r"main\.zs:5:\d+: error: .*key_up")
+        write(project / "main.zs", 'int main()\n{\nif (!show_window("Game")) return 3;\nwait(1);\nreturn is_window_active() ? 5 : 4;\n}\n')
+        self.assert_built(self.build(str(project)), exe)
+        self.assertEqual(run_exe(exe, env=env), (5, "", ""))
+
     def test_hello_imports_no_toolchain_runtime(self):
         exe = self.build_hello()
         imports = pe_imports(exe)
