@@ -429,7 +429,7 @@ Settings for running the game while you work on it.
 
 - Type: whole number from 0 to 2147483647, in milliseconds.
 - Default: 250.
-- `zodiac run` warns where a script works for longer than this without waiting, so that the rest of the game stands still: `<file>:<line>: warning: the script ran for more than <n> ms without wait()`. 0 turns the warning off. What it means and how to fix what it finds: [The warning about a missing wait](loop.md#the-warning-about-a-missing-wait).
+- `zodiac run` warns where a script works for longer than this without waiting, so that the rest of the game stands still: `<file>:<line>: warning: the script ran for more than <n> ms without wait()`. `<n>` is this limit, or up to 1000 times as much for a script that goes on for so long. 0 turns the warning off. What it means and how to fix what it finds: [The warning about a missing wait](loop.md#the-warning-about-a-missing-wait).
 - A release has no such warning, whatever this key says.
 - Errors: `zodiac.toml: error: [runtime] watchdog_ms must be a whole number from 0 to 2147483647`.
 

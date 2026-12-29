@@ -57,26 +57,35 @@ Loops can be nested. A menu can have a `while(true)` loop of its own, with its o
 
 ## The warning about a missing wait
 
-While your script works, everything else stands still: no other coroutine runs, and no key reaches the game. When that lasts for more than a quarter of a second in `zodiac run`, a warning names the file and the line your script is at:
+While your script works, everything else stands still: no other coroutine runs, and no key reaches the game. When that lasts for more than a quarter of a second in `zodiac run`, a warning names the file and the line to look at:
 
 ```text
 main.zs:14: warning: the script ran for more than 250 ms without wait()
 ```
 
+The line is where the loop begins that your script is in. When that loop calls a function with a loop of its own, the outer one is named, because that is where a `wait` belongs. When there is no loop, it is the line your script is at.
+
 It comes while the script is still working, so you also find a loop that never ends. It only tells you: nothing is stopped, and your script does exactly what it would do without it.
 
 What to do about it:
 
-- A loop that runs until something happens has no `wait` in it, or one it never comes to, for example behind a `continue`. Put `wait(5)` into it.
-- A long calculation, or a loop that loads many files: call [yield](#yield) in it now and then, so that the game goes on meanwhile.
+- The loop runs until something happens, and has no `wait` in it, or one it never comes to, for example behind a `continue`. Put `wait(5)` into it.
+- The loop ends by itself, but takes long, such as a long calculation or the loading of many files: call [yield](#yield) in it now and then, so that the game goes on meanwhile.
+- The loop ends by itself and is a short one: something around it calls it again and again without a `wait`, and one round of that takes long. Look at the functions that call it, for the loop that has no `wait`. If that one never ends, a second warning with a longer time names it.
 - One single call that takes long, such as one that reads a very large file: the warning comes once the call is done, and names the line your script goes on at. So look at the lines before it, too, above all when the line it names is a `wait`. Load such things at the start, or in smaller parts.
 - The work is short enough for you, for example while the game starts and nothing can be heard yet: ignore the warning, or change the limit with [`[runtime] watchdog_ms`](project-file.md#runtime-watchdog_ms) in `zodiac.toml`. 0 turns the warning off.
 
 Good to know:
 
-- Each place is named once in a run, however often your script comes back to it. A slow loop is one place, with all its lines and the functions it calls. The line is the one your script was at in that loop, so it need not be the slowest one.
+- The number is the time that is over for certain, and it can be longer than the limit: 2, 4, 10, 20, 40, 100, 200, 400 or 1000 times as long. When your script still works after such a time, Zodiac looks again where it is, and names a place it has not named yet.
+- Each place is named once in a run, however often your script comes back to it. A slow loop is one place, with all its lines and the functions it calls.
+- After 10 times and after 100 times the limit, 2.5 and 25 seconds, a place is named once more, even when it is known. So a loop that never ends gives three lines, and a warning with such a long time means more than something slow: most likely that loop never ends.
+- When two warnings come one after the other without a `wait` between them, trust the one with the longer time. Zodiac has watched for longer then.
 - The time counts anew after every `wait` and `yield`, and for `main()` and each coroutine separately. Destructors that run between two turns count as well, see [When objects go](#when-objects-go).
-- The warning comes a little after the limit, up to about a quarter of it. How long your script needs depends on the computer, so a slower one can give a warning yours does not.
+- The warning comes a little after the time it names: at most about three quarters of the limit later, and about four and a half times the limit later for the 10 and 100 times as long ones. For a part of this, Zodiac watches each step your script takes, which makes the script slower meanwhile. Then it runs at its full speed again.
+- How long your script needs depends on the computer, so a slower one can give a warning yours does not.
+- When nobody reads what the game writes any more, the warning is lost and the game goes on. A line your script writes itself then stops it, see [When a game is stopped from outside](#when-a-game-is-stopped-from-outside).
+- `warning: the watchdog cannot start: <reason>` at the start of the game means that the system gave Zodiac no thread to watch your script with. The game runs as ever, but this run has no warnings about a missing `wait`.
 - The first values of global variables, [on_exit](#saving-at-the-end-with-on_exit) and the cleaning up at the end of the game cannot wait and are not watched.
 - A release never gives this warning; nothing of it is in there.
 

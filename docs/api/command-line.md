@@ -126,7 +126,7 @@ Errors (exit code 2 unless noted):
 - `error: --config cannot be combined with a project folder`
 - `error: script "<path>" does not exist`
 - A project file error, `zodiac.toml: error: ...` (see [zodiac.toml](project-file.md#errors-of-the-project-file)), or `error: config file "<file>" does not exist` with `--config`. The project file's warnings, such as `zodiac.toml: warning: unknown key "[pack] writeable"`, never stop the run; `zodiac build` reports them too.
-- `<file>:<line>: warning: the script ran for more than <n> ms without wait()`, while the game goes on: see [The warning about a missing wait](loop.md#the-warning-about-a-missing-wait).
+- `<file>:<line>: warning: the script ran for more than <n> ms without wait()`, while the game goes on: see [The warning about a missing wait](loop.md#the-warning-about-a-missing-wait). `warning: the watchdog cannot start: <reason>` when the system gives no thread for it; the game runs without that warning then.
 - `error: script "<script>" is outside the project folder "<root>"` for a script given with `--config`.
 - `error: cannot use "<root>" as the working directory: <reason>`
 - A module error, such as `module "<name>" not found in: <folders>` or `module "<name>" failed to register: <reason>`.
