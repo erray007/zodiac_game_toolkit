@@ -655,7 +655,15 @@ Built in d67e78e, 8cc3388, 8e25e8d and a6ecf99, not reviewed yet. A second threa
 
 CI 52582710744 on 73128c6 stopped before it built anything: the unit tests of the tools count the keys of the project file, and `watchdog_ms` is the twentieth. The commit that adds this line sets the count. These tests (`python -I -m unittest discover -s tools -p "test_*.py"`) are not part of ctest, so run them before a push as well.
 
-CI 52583879572 on d13324a is green on every job: 52 tests on Linux in debug and in release, 60 and 61 on Windows; `test_watchdog` takes 2 to 5 seconds and is clean under AddressSanitizer there too; geometric mean 1.0024 against main; hello 4 682 240 bytes, the same as before the watchdog. The review of 6624920..d13324a is under way.
+CI 52583879572 on d13324a is green on every job: 52 tests on Linux in debug and in release, 60 and 61 on Windows; `test_watchdog` takes 2 to 5 seconds and is clean under AddressSanitizer there too; geometric mean 1.0024 against main; hello 4 682 240 bytes, the same as before the watchdog.
+
+Review of 6624920..d13324a: **not ready**. The mechanism holds: 3234 random stops on real runs, none lost, the slowest 3 ms; 8400 random scripts gave the same with and without about 55 million looks. But the watchdog says too little, being fixed now:
+
+- Important: an endless loop is not reported when something slow was reported before it, in the same turn or near a place that is known.
+- Important: when the loop without a `wait` calls a function again and again, the warning names a loop inside that function, and `loop.md` then puts the `wait` in the wrong place.
+- Minor: the warning can end a game with SIGPIPE when nobody reads its output; the warning that the watchdog cannot start is not documented; `test_cli.py` and `test_build.py` depend on the machine's speed; a note in `loop.md` is untrue below 8 ms; one planted fault needs a test.
+
+Found again on the way, older: the leak of locals behind a caught exception (see "two AngelScript bugs" above) needs less than was thought. One `try` that catches is enough when a block before it in the same function had a local variable of the same type: 2000 calls destroyed 2000 of 4000 objects. That matters for servers. Recommended: fix it; the owner is being asked.
 
 For the owner:
 
