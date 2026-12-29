@@ -360,7 +360,7 @@ The text the player has typed since you last asked, and empties it. It is empty 
 - Repeats of a held key are in it.
 - Enter, Tab, Escape, Backspace, the arrows and Ctrl with a letter write nothing. Ask for them with [key_repeating](#key_repeating) and [key_pressed](#key_pressed).
 - Typing does not use up the keys, and asking for keys does not use up the text: the letter `a` is there as `KEY_A` and as text. So call [clear_input](#clear_input) before and behind a place where the player types.
-- The first 4096 bytes nobody has read are kept, up to a whole character. What is typed beyond that is lost.
+- The first 4096 bytes nobody has read are kept, up to a whole character. What is typed beyond that is lost, until the text is read or dropped.
 
 A line of text:
 
@@ -423,7 +423,7 @@ if(key_pressed(KEY_RETURN))
 - When the player leaves the window, as with Alt+Tab, every key counts as let go, everything unread is dropped, and [key_released](#key_released) stays false. So nobody runs on into a wall while the player is elsewhere. The same happens when the window closes.
 - A key that was already held when the player came to the window does nothing until it is pressed again. The Enter that starts your game from the desktop does not choose the first entry of your menu. On Linux this holds for a short press only: a key held long enough to repeat counts as pressed then, and Shift, Ctrl and Alt count as pressed at once.
 - A key code is a place on the keyboard, named after what the US layout writes there. `KEY_SEMICOLON` is the key right of L on every keyboard, which writes `ş` on a Turkish one, and `KEY_I` on a Turkish keyboard writes `ı`. This keeps W, A, S and D together whatever the layout.
-- Your game gets the keys the screen reader leaves alone. NVDA keeps the keys it is given commands with, such as Insert and everything pressed together with it, and Caps Lock when it is set as the NVDA key. Do not use those in a game. In NVDA, Insert+F2 passes the next key on to the game.
+- Your game gets the keys the screen reader leaves alone. NVDA keeps its own key, which is Insert (the one on the number pad too, while Num Lock is off) or Caps Lock, as the player has set it, and every combination that is one of its commands, such as Insert+T. A combination that is no command reaches your game without the Insert: of Insert and a letter NVDA has no use for, the game sees the letter alone. Add-ons and the player's own settings can add commands, so do not use Insert or Caps Lock in a game. In NVDA, Insert+F2 passes the next key on to the game.
 - Ctrl silences the screen reader and Shift pauses it, and both reach your game as well.
 - AltGr is `KEY_RALT`. On layouts that have it, Windows can report `KEY_LCTRL` together with it.
 - Alt alone does not open the window's menu, so it can be a key of the game. Alt+Tab and the Windows key belong to the system, and Alt+F4 asks to close; see [window_close_requested](window.md#window_close_requested).
@@ -439,8 +439,20 @@ The functions of this page have the names, the parameters and the key numbers th
 - A short tap is kept. In NVGT, letting go of a key erases its press, so a tap that begins and ends within one `wait` is never seen. Here [key_pressed](#key_pressed) sees it.
 - What nobody reads goes after half a second; see [How long a key press waits for you](#how-long-a-key-press-waits-for-you). In NVGT typed text, and the press of a key that is still held, wait until they are read.
 - [key_pressed](#key_pressed) and [keys_pressed](#keys_pressed) use up the waiting repeats of the key too. In NVGT these stay for `key_repeating`.
-- There is no `install_keyhook` and no `uninstall_keyhook`. Take the calls out.
+- A new press does not erase a release that waits to be read. When a key is pressed, let go and pressed again before your script looks, [key_released](#key_released) is true here although the key is down again. In NVGT the new press erases the release.
+- A script that uses one of the functions in the list below does not compile.
 - [keys_repeating](#keys_repeating) and [clear_input](#clear_input) are new. Lines such as `keys_pressed();` and `get_characters();` that only throw away old input still work.
+
+What NVGT has for the keyboard and Zodiac does not:
+
+- `get_key_name`, `get_key_code` and `set_key_name`, which turn a key into its name and back. A game that lets the player choose keys needs a list of names of its own.
+- `total_keys_down`. Ask `keys_down().length()` instead.
+- `simulate_key_down` and `simulate_key_up`, which press and let go of a key from the script, and `insure_key_up`, which makes a held key count as let go.
+- `reset_keyboard`, which makes every held key count as let go. [clear_input](#clear_input) drops what is unread, but keys that are held stay held.
+- `keyboard_modifiers` with the enum `key_modifier` and its names `KEYMOD_SHIFT`, `KEYMOD_CTRL` and so on. Ask for the keys themselves: `key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT)`.
+- `start_text_input`, `stop_text_input` and `text_input_active`. Text is taken in as long as the window is open, so take the calls out.
+- `KEYBOARD_AVAILABLE`, `get_keyboards` and `get_keyboard_name`, which tell of the keyboards that are connected, and `is_screen_keyboard_shown` and `SCREEN_KEYBOARD_SUPPORTED`.
+- `install_keyhook` and `uninstall_keyhook`. Take the calls out.
 
 [Back to contents](#contents)
 

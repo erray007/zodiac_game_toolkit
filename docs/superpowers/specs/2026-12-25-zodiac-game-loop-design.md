@@ -145,6 +145,12 @@ Keys are passed and returned as `int`, and the lists use up what they return, bo
 
 **Losing the focus** (Alt+Tab): every held key counts as up at once, so the character does not keep walking, and unread input is dropped. `key_released` does not report these keys, because the player did not let go of them to do something (my call). A script that must notice uses `key_up`.
 
+**Built as recommended, not yet confirmed by the owner:**
+
+- A key that is already held when the window gets the focus does nothing until it is pressed again, so the Enter that starts the game chooses nothing in its first menu. On Linux this holds only until the key repeats, and not for Shift, Ctrl, Alt and the Windows key.
+- Two presses of a key before the script asks for it count as one.
+- `key_pressed` and `keys_pressed` use up the waiting repeats of the key as well as its press, so the arrow that closed a menu does not move something behind it.
+
 ### 8.6 Leaving parts out
 
 `[core] exclude` in `zodiac.toml` already accepts `window` and `keyboard` and starts to work now:
