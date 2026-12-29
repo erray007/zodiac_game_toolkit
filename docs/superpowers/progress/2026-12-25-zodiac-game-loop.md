@@ -558,7 +558,9 @@ Two older faults of the engine that nothing in the kit reaches, recorded only: a
 
 Both nits are done in cee8617, not reviewed yet.
 
-The small numbers are done in ec166b6 (a new engine patch, `angelscript-small-arguments.patch`, and `test_native_calls`) and c8e5460 (CI builds and tests the linux-release preset), not reviewed yet; CI run 52467165254.
+The small numbers are done in ec166b6 (a new engine patch, `angelscript-small-arguments.patch`, and `test_native_calls`) and c8e5460 (CI builds and tests the linux-release preset), not reviewed yet.
+
+CI 52467165254 on c8e5460 is green on every job: 49 tests on Linux in debug and, for the first time, 49 in release; 57 and 58 on Windows; geometric mean 0.9986 against main, hello 4 666 880 bytes. The Linux job took 32 minutes. The review of 581d6ba..c8e5460, with the two nits above, has started.
 
 - Cause, proven: the engine gave a native function a small argument without extending it to 32 bits. Functions compiled by clang for x86-64 Linux rely on their caller for that, and use it in a release build. Windows and arm64 Linux are not affected (from disassembly).
 - Affected: `bool`, 8 and 16 bit integers and enums with such a base type, given by value to a native function in a register, also to a plugin's own from `register_native_function`. Not affected: `int` and larger, `float`, `double`, `string`, and functions registered with `register_function`.
