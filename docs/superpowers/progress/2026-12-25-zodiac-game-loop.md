@@ -729,7 +729,7 @@ Second review, of 5e74264..ca89dd7: **ready**. All seven findings are closed; 36
 
 ## Older faults of AngelScript
 
-2026-12-30, decided by the owner: `coroutine_function(f)();` and the first two below are fixed in one small task before task 7. The other three were found by the review afterwards and go into the same task, as they are of the same kind and two of them crash. Under way.
+2026-12-30, decided by the owner: `coroutine_function(f)();` and the first two below are fixed in one small task before task 7. The other three were found by the review afterwards and go into the same task, as they are of the same kind and two of them crash.
 
 1. `f(yes?a:b)` with a script class taken by value hands over the variable itself and not a copy: when `f` changes its parameter, the caller's `a` changes. Confirmed by running. `f(a)` copies. Recommended: fix it in the same small task as `coroutine_function(f)();`, whose cause is now known: the compiler gives a function's name turned into a funcdef no place on the stack and then calls whatever stands at place 0.
 2. The constant -9223372036854775808 is saved in the bytecode as 0, so a release sees 0. Confirmed by reading `asCWriter::WriteEncodedInt64`.
@@ -737,16 +737,24 @@ Second review, of 5e74264..ca89dd7: **ready**. All seven findings are closed; 36
 4. A crash: a call with an `&out` argument within the arguments of another such call, as in `outer(first,q[inner(second)])`. The two share a place for the value, which is then used after it was freed. Confirmed by running.
 5. A leak of one object when an execution is aborted inside a native constructor whose argument read a member of a temporary object. Confirmed by running.
 
-2026-12-30, written: d4f3838..e998e2e, six patches and two new test programs, `tests/test_script_expressions.cpp` and `tests/test_stopped_scripts.cpp`. The random scripts of `test_caught_exceptions` are now also stopped anywhere and have output arguments. The review is under way.
+2026-12-30, written: d4f3838..e998e2e, six patches and two new test programs, `tests/test_script_expressions.cpp` and `tests/test_stopped_scripts.cpp`. The random scripts of `test_caught_exceptions` are now also stopped anywhere and have output arguments. The review is done, its findings are below.
 
 - CI run 52806272967 on 3632a93 is green: 55 of 55 on Linux in debug and in release, 63 and 64 on Windows. The benchmark's geometric mean is 0.9894 (limit 1.03), and hello.exe has 4,688,384 bytes, 4,096 more than before.
 - Local results: 55 of 55 tests in debug and in release, 13 test programs clean under AddressSanitizer, 4,200 random scripts clean on the final engine. The Windows build was compiled but not run.
 - Found and fixed on the way: a `return` statement wrote output arguments into local variables that were already destroyed, and a value to be returned was destroyed at the wrong address when writing an output argument failed.
-- What a game developer can notice: an object passed by value is now always a copy, so a function that returns a handle costs one copy more there. In a `return` statement the output arguments are written before the local variables go, so the order of destructors can shift a little.
+- What a game developer can notice: an object passed by value is now always a copy (only a type that cannot be copied is passed as it is), so a function that returns a handle costs one copy more there. In a `return` statement the output arguments are written before the local variables go, so the order of destructors can shift a little.
 - Point 3 is cured by the new engine alone. The others are in what the compiler writes, so a game that is already compiled keeps them until it is built again.
-- Compared bytecode is the same except where a script uses what was broken, and `bench_types` shows no change beyond noise.
-- Not tested: compile time of large scripts, and new bytecode in an older kit.
+- The instructions in the compared bytecode are the same except where a script uses what was broken. What is recorded about the objects changes in ordinary scripts too, at the same size. `bench_types` shows no change beyond noise.
+- Measured by the review: large scripts compile as fast as before (30,000 calls in one function 246 ms before, 245 ms after). Only calls with output arguments nested very deep are slower, 115 ms before and 156 ms after at a depth of 200. An older engine loads and runs the new bytecode; only -0.0 arrives there as 0.
 - Seen and left alone: a 64 bit enum constant does not convert to `int64` ("No conversion from 'const e64' to 'const int64' available").
+
+2026-12-30, the review of 3f27809..3632a93: not ready. No regression found, but point 4 is only partly cured. All of these are older faults or gaps in the tests, and all are being fixed:
+
+1. Important: an `&out` argument that is written into an indexed property, such as `inner(p.i[string("abc").length()])`, still uses freed memory and ends a release with an abort.
+2. Minor: an `&out` argument written into a property of a returned object, `inner(p.self().v)`, fails an assertion in debug builds. In release the result was right.
+3. Important, and in every released game: arrays of script classes copy their elements by the copy constructor in `zodiac run`, but by the default constructor and `opAssign` when loaded from bytecode. A derived object put into an array of its base class loses its values there.
+4. Minor: `array<base> k={derived_object};` is refused with an unreadable message when the base class has no copy constructor.
+5. Minor: three changes to the new code survive the tests, and four pieces of it may not be needed.
 
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
