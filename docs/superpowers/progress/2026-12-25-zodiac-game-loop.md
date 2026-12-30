@@ -737,8 +737,9 @@ Second review, of 5e74264..ca89dd7: **ready**. All seven findings are closed; 36
 4. A crash: a call with an `&out` argument within the arguments of another such call, as in `outer(first,q[inner(second)])`. The two share a place for the value, which is then used after it was freed. Confirmed by running.
 5. A leak of one object when an execution is aborted inside a native constructor whose argument read a member of a temporary object. Confirmed by running.
 
-2026-12-30, written: d4f3838..e998e2e, six patches and two new test programs, `tests/test_script_expressions.cpp` and `tests/test_stopped_scripts.cpp`. The random scripts of `test_caught_exceptions` are now also stopped anywhere and have output arguments. CI and the review are still to come.
+2026-12-30, written: d4f3838..e998e2e, six patches and two new test programs, `tests/test_script_expressions.cpp` and `tests/test_stopped_scripts.cpp`. The random scripts of `test_caught_exceptions` are now also stopped anywhere and have output arguments. The review is under way.
 
+- CI run 52806272967 on 3632a93 is green: 55 of 55 on Linux in debug and in release, 63 and 64 on Windows. The benchmark's geometric mean is 0.9894 (limit 1.03), and hello.exe has 4,688,384 bytes, 4,096 more than before.
 - Local results: 55 of 55 tests in debug and in release, 13 test programs clean under AddressSanitizer, 4,200 random scripts clean on the final engine. The Windows build was compiled but not run.
 - Found and fixed on the way: a `return` statement wrote output arguments into local variables that were already destroyed, and a value to be returned was destroyed at the wrong address when writing an output argument failed.
 - What a game developer can notice: an object passed by value is now always a copy, so a function that returns a handle costs one copy more there. In a `return` statement the output arguments are written before the local variables go, so the order of destructors can shift a little.
