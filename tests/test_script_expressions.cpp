@@ -123,6 +123,8 @@ const std::vector<Expression> expressions{
 // Whose own temporary objects must not have the copy's place.
 {"g_list[value(make(5))-5]",5},{"(yes()?g_list[value(make(5))-5]:make(value(make(3))))",5},{"(no()?g_a:make(value(make(3))))",3},
 {"(yes()?local:g_b)",7},{"(no()?make(3):local)",7},{"(yes()?g_const:g_b)",6},{"(yes()?g_const:g_const)",6},{"(yes()?make(3):make(4))",3},
+// The type's name stands in place of $.
+{"g_const",6},{"$(g_a)",1},{"$(g_const)",6},{"(yes()?$(g_a):make(3))",1},{"(no()?make(3):$(g_const))",6},{"(yes()?$(local):$(g_a))",7},
 {"same(g_a)",1,true},{"same(same(local))",7,true},{"(yes()?same(g_a):g_b)",1,true},{"(no()?make(3):same(g_b))",2,true},
 {"g_handle",1,true},{"g_handles[0]",2,true},{"(yes()?g_handle:g_handles[0])",1,true},{"(yes()?g_handle:g_b)",1,true},{"same(g_holder.member)",4,true}
 };
@@ -139,14 +141,17 @@ std::string body;
 int number=0;
 for(const Expression& expression:expressions){
 if(expression.handles&&!type.handles)continue;
-const std::string& e=expression.text;
+// An array or a dictionary cannot be constructed from another.
+const bool constructs=!name.starts_with("array")&&name!="dictionary";
+if(!constructs&&expression.text.contains('$'))continue;
+std::string e;
+for(const char letter:expression.text)letter=='$'?e.append(name):e.append(1,letter);
 ++number;
 const std::string returning="give"+std::to_string(number);
 script+=name+" "+returning+"(){"+name+" local=make(7);return "+e+";}\n";
 const std::string c="g_seen=value(c);"+changed("c");
 for(const std::string& way:std::vector<std::string>{"take("+e+");","take_in("+e+");","take_two("+e+","+e+");","g_holder.take("+e+");","int i=g_holder["+e+"];",name+" c="+e+";"+c,name+" c("+e+");"+c,name+" c;c="+e+";"+c,name+" c="+returning+"();"+c,"take("+returning+"());","array<"+name+"> l={"+e+",make(8)};g_seen=value(l[0]);"+changed("l[0]"),"array<"+name+"> l;l.insert_last("+e+");g_seen=value(l[0]);"+changed("l[0]")}){
-// An array or a dictionary cannot be constructed from another.
-if((name.starts_with("array")||name=="dictionary")&&way.starts_with(name+" c("))continue;
+if(!constructs&&way.starts_with(name+" c("))continue;
 // The text of the way, as it is written in the script.
 std::string quoted;
 for(const char letter:way)letter=='"'?quoted.append("\\\""):quoted.append(1,letter);
@@ -160,6 +165,14 @@ calls+=body.substr(at+5,body.find('(',at)-at-5)+"();";
 }
 expect(script+body+"void main(){"+calls+"}","");
 }
+}
+
+TEST_CASE("an object from a handle to a derived class is copied like any other when it is one side of a condition")
+{
+// The handle becomes an object of the base class, and that a handle again, which must not pass for one that nothing else has.
+const std::string types="class thing{int n;thing(){n=0;}thing(int k){n=k;}}class derived:thing{derived(){n=1;}derived@ self(){return this;}}thing make(int n){return thing(n);}derived g_a;derived@ kept(){return g_a;}derived@ g_handle=g_a;\n"
+"void take(thing v){v.n=99;}void take_in(thing&in v){v.n=99;}void unchanged(){note(\"\"+g_a.n);g_a.n=1;}\n";
+expect(types+"void main(){take(yes()?g_a.self():make(3));unchanged();take(no()?make(3):kept());unchanged();take(yes()?g_handle:thing(3));unchanged();take_in(yes()?g_a.self():make(3));unchanged();take_in(no()?thing(3):g_a.self());unchanged();thing t=yes()?kept():make(3);t.n=99;unchanged();array<thing> l={yes()?g_a.self():make(3)};l[0].n=99;unchanged();}","1 1 1 1 1 1 1");
 }
 
 TEST_CASE("an object that an expression has just made is passed by value without a copy")
@@ -181,6 +194,31 @@ expect(thing+"void main(){change(thing(4));change(thing());change(5);change(make
 expect(thing+"void main(){change(yes()?thing(7):thing(8));change(no()?make(3):thing(7));change(yes()?(no()?make(3):thing(7)):thing(8));change_in(yes()?thing(7):make(8));array<thing> l={thing(1),make(2),yes()?thing(3):make(4)};copies();}","0");
 // One that has a handle elsewhere, or may have one, is copied once. A function that cannot change it gets it as it is.
 expect(thing+"void main(){change(kept());copies();change(handle(3));copies();change(yes()?g_kept:thing(3));copies();change_in(yes()?thing(3):g_kept);copies();read(kept());read(yes()?g_kept:thing(3));copies();}","1 1 1 1 0");
+}
+
+TEST_CASE("an index given by value to a virtual property is a copy, also when the property is an output argument")
+{
+// The assignment to an output argument leaves the object that was copied to the clean-up of the whole statement, and the copy released it as well.
+// Whether it did depended on the constructors of the class.
+for(const std::string copies:{"","key(){}","key(){}key& opAssign(const key&in o){k=o.k;return this;}","key(){}key(const key&in o){k=o.k;}","key(){}key(string a){}"})
+expect("class key{int k=0;string s=text(1);"+copies+"key@ self(){return this;}}"+R"(
+class keyed{
+int got=0;
+void set_by_value(key x,int v)property{got=x.k*10+v;x.k=99;}
+void set_by_in(key&in x,int v)property{got=x.k*10+v;x.k=99;}
+}
+key ka,kb;
+key@ kh(){return ka;}
+key made(int n){key a;a.k=n;return a;}
+void give(int&out a){a=1;}
+void main(){
+ka.k=4;kb.k=5;
+keyed p;
+give(p.by_value[yes()?ka:kb]);note(p.got+"/"+ka.k);give(p.by_in[yes()?ka:kb]);note(p.got+"/"+ka.k);
+give(p.by_value[kh()]);note(p.got+"/"+ka.k);give(p.by_in[kh()]);note(p.got+"/"+ka.k);
+give(p.by_value[yes()?ka.self():kb]);note(p.got+"/"+ka.k);give(p.by_in[no()?ka:kb.self()]);note(p.got+"/"+kb.k);
+give(p.by_value[made(6)]);note(""+p.got);give(p.by_in[yes()?made(7):kb]);note(""+p.got);
+})","41/4 41/4 41/4 41/4 41/4 51/5 61 71");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")

@@ -8,7 +8,8 @@ that is passed by handle inside the engine: classes of the script, arrays and di
 The compiler keeps a handle to such an object in a temporary variable, and then treated whatever is in a temporary variable as made by the
 expression itself, which needs no copy. The expression's value now says which of the two it is:
 - isShared is set when the variable got its object from a handle. HoldsSharedObject asks for it where a value is needed: PrepareArgument and
-  PrepareTemporaryVariable then copy, and release the variable.
+  PrepareTemporaryVariable then copy. The variable goes with the copy constructor's arguments, or PrepareTemporaryVariable releases it, but
+  never both: while output arguments are written, what a copy constructor got is released only behind them.
 - isOwnHandle is set on a handle whose object nothing else has: a temporary object converted to a handle, what a factory returns, and a condition
   when both of its sides are such. It becomes the object again without a copy, so thing(4), f() with f returning by value, and
   yes?thing(1):f() are passed as they were, with the same bytecode. A parameter that is a const &in never gets a copy, as before.
@@ -32,24 +33,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  					{
  						if( ctx->type.dataType.IsFuncdef() || ((ctx->type.dataType.GetTypeInfo()->flags & asOBJ_REF) && param.IsReadOnly() && !(ctx->type.dataType.GetTypeInfo()->flags & asOBJ_SCOPED)) )
  						{
-@@ -1992,6 +1993,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
- 						{
- 							// Make a copy of the object to guarantee that the original isn't modified
- 							asASSERT(!dt.IsFuncdef());
-+							const int sharedOffset = ctx->type.isTemporary ? ctx->type.stackOffset : 0; // Zodiac (altered source)
-
- 							// Allocate and initialize a temporary local object
- 							dt.MakeReadOnly(false);
-@@ -1999,6 +2001,8 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
- 							asCExprContext tmp(engine);
- 							CompileInitAsCopy(dt, offset, &tmp, ctx, node, false);
- 							MergeExprBytecode(ctx, &tmp);
-+							if( sharedOffset && tempVariables.Exists(sharedOffset) ) // Zodiac (altered source)
-+								ReleaseTemporaryVariable(sharedOffset, &ctx->bc);
-
- 							// Push the object pointer on the stack
- 							ctx->bc.InstrSHORT(asBC_PSF, (short)offset);
-@@ -6049,6 +6053,21 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
+@@ -6049,6 +6050,21 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
  	}
  }
 
@@ -71,7 +55,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *ctx, bool forceOnHeap, bool forceValueCopy)
  {
  	// The input can be either an object or funcdef, either as handle or reference
-@@ -6057,7 +6076,9 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
+@@ -6057,7 +6073,9 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
  	// If the object already is stored in temporary variable then nothing needs to be done
  	// Note, a type can be temporary without being a variable, in which case it is holding off
  	// on releasing a previously used object.
@@ -81,7 +65,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  		!(forceOnHeap && !IsVariableOnHeap(ctx->type.stackOffset)) )
  	{
  		// If the temporary object is currently not a reference
-@@ -6087,7 +6108,11 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
+@@ -6087,7 +6105,11 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
  	dt.MakeReference(false);
  	dt.MakeReadOnly(false);
 
@@ -94,7 +78,18 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
  	// Objects stored on the stack are not considered references
  	dt.MakeReference(IsVariableOnHeap(offset) || dt.IsObjectHandle());
-@@ -6123,7 +6148,10 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
+@@ -6104,6 +6126,10 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
+ 	CompileInitAsCopy(dt, offset, &tmp, ctx, node, false);
+ 	MergeExprBytecode(ctx, &tmp);
+
++	// Zodiac (altered source): within ProcessDeferredParams the call leaves its argument to the deferred parameters of ctx, which release it
++	for( asUINT n = 0; prevIsTemp && n < ctx->deferredParams.GetLength(); n++ )
++		prevIsTemp = !(ctx->deferredParams[n].argType.isTemporary && ctx->deferredParams[n].argType.stackOffset == prevStackOffset);
++
+ 	// Release the previous temporary variable if it hasn't already been released
+ 	if( prevIsTemp && tempVariables.Exists(prevStackOffset) )
+ 		ReleaseTemporaryVariable(prevStackOffset, &ctx->bc);
+@@ -6123,7 +6149,10 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
  		// If the original was not a handle, then the temporary variable should also not be a handle
  		// In this case we don't need to check for null handle, since we original was already known not to be a null handle
  		if (!isHandle)
@@ -105,7 +100,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  		ctx->type.dataType.MakeReadOnly(isReadOnly);
  	}
  }
-@@ -8776,6 +8804,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+@@ -8776,6 +8805,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
  					if( ctx->type.isVariable )
  					{
  						bool isHandleToConst = ctx->type.dataType.IsReadOnly();
@@ -113,7 +108,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  						ctx->type.dataType.MakeReadOnly(false);
  						ctx->type.dataType.MakeHandle(true);
  						ctx->type.dataType.MakeReadOnly(true);
-@@ -8904,7 +8933,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+@@ -8904,7 +8934,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
  					}
  				}
 
@@ -122,7 +117,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  			}
 
  			// A const object can be converted to a non-const object through a copy
-@@ -8965,7 +8994,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+@@ -8965,7 +8995,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
  				// by first reading the address, then verifying that it is not null
  				if( !to.IsObjectHandle() && ctx->type.dataType.IsObjectHandle() && !ctx->type.isExplicitHandle )
  				{
@@ -131,7 +126,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  					if( generateCode )
  						ctx->bc.Instr(asBC_ChkRefS);
  				}
-@@ -9014,7 +9043,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+@@ -9014,7 +9044,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
  						else
  							ctx->bc.Instr(asBC_CHKREF);
  					}
@@ -140,11 +135,10 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  					ctx->type.dataType.MakeReference(true);
 
  					// Make sure a handle to const isn't converted to non-const reference
-@@ -10637,6 +10666,9 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
+@@ -10637,6 +10667,8 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
  					temp.dataType.MakeReference(false);
  					temp.dataType.MakeReadOnly(false);
 
-+					temp.isShared = false; // Zodiac (altered source)
 +					const bool isOwnHandle = temp.dataType.IsObjectHandle() && (le.type.isOwnHandle || le.type.IsNullConstant()) && (re.type.isOwnHandle || re.type.IsNullConstant());
 +
  					// Make sure the variable isn't used in any of the expressions,
