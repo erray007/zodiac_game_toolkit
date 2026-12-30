@@ -10,15 +10,16 @@
 // - Random scripts against a model: functions with blocks, loops, switches, try and catch, calls (nested ones from native code too), value types
 //   on the stack, reference types with destructors, handles, strings, arrays and temporary objects, and exceptions from script functions,
 //   constructors, native functions and the engine itself (null handles, divisions, powers, indexes) at random places, also in the middle of an
-//   expression. Each script is generated together with a C++ function that does the same on C++
-//   objects, whose lifetimes the compiler takes care of. Between any two statements both write down which objects are alive.
+//   expression: in conditional expressions passed by value, in output arguments, in && and || and in the conditions of loops. Each script is
+//   generated together with a C++ function that does the same on C++ objects, whose lifetimes the compiler takes care of. Between any two
+//   statements both write down which objects are alive. Then the script runs a few times more and is stopped each time at another step, also in
+//   a destructor, or suspended there: everything has to be destroyed once.
 //   ZODIAC_EXCEPTION_SEEDS=<first>:<count> runs other seeds than the fixed ones, for a longer search.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
 #include "script_fixture.hpp"
 #include <core/types/script_calls.hpp>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -45,11 +46,38 @@ std::vector<std::string> trace;
 std::uint32_t run=0;
 std::uint32_t rate=0;
 int broken=0;
+// The script's calls of these functions, at one of which it is aborted, as by exit(), or suspended and resumed.
+int steps=0;
+int stop_at=0;
+bool resumes=false;
+// The steps that were taken in a destructor.
+std::vector<int> destructions;
+void step()
+{
+if(++steps!=stop_at)return;
+asIScriptContext* const context=asGetActiveContext();
+if(!context)return;
+if(!resumes)context->Abort();
+else if(!context->IsNested())context->Suspend();
+}
 void made(int kind,int number)
 {
 ++live[{kind,number}];
+step();
 }
 void gone(int kind,int number)
+{
+destructions.push_back(steps+1);
+step();
+remove(kind,number);
+}
+// An assignment, which nothing can stop half way.
+void changed(int kind,int before,int number)
+{
+remove(kind,before);
+made(kind,number);
+}
+void remove(int kind,int number)
 {
 const auto found=live.find({kind,number});
 if(found==live.end()){
@@ -60,7 +88,13 @@ if(--found->second==0)live.erase(found);
 }
 // Whether the place numbered site throws, or goes one way and not the other. It depends on the trace's length and not on how often it was
 // asked, so the order in which an expression's parts are evaluated does not matter.
-bool decide(int site) const
+bool decide(int site)
+{
+if(decision(site))return true;
+step();
+return false;
+}
+bool decision(int site) const
 {
 if(rate==0)return false;
 std::uint32_t mixed=run*2654435761U^static_cast<std::uint32_t>(site)*2246822519U^static_cast<std::uint32_t>(trace.size())*3266489917U;
@@ -112,9 +146,8 @@ Mark& operator=(const Mark& other)
 {
 verify();
 other.verify();
-world->gone(kind_mark,number);
+world->changed(kind_mark,number,other.number);
 number=other.number;
-world->made(kind_mark,number);
 return *this;
 }
 ~Mark()
@@ -175,6 +208,7 @@ REQUIRE(engine->RegisterFuncdef("void callback()")>=0);
 REQUIRE(engine->RegisterGlobalFunction("void call_back(callback@+)",asFUNCTION(call_back),asCALL_GENERIC)>=0);
 REQUIRE(engine->RegisterGlobalFunction("void made(int)",asFUNCTION(+[](int number){world->made(kind_thing,number);}),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterGlobalFunction("void gone(int)",asFUNCTION(+[](int number){world->gone(kind_thing,number);}),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void changed(int,int)",asFUNCTION(+[](int before,int number){world->changed(kind_thing,before,number);}),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterGlobalFunction("bool pick(int)",asFUNCTION(+[](int site){return world->decide(site);}),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterGlobalFunction("void risk(int)",asFUNCTION(+[](int site){if(world->decide(site))raise();}),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterGlobalFunction("void check(int)",asFUNCTION(+[](int place){
@@ -198,7 +232,7 @@ thing(int n){number=n;made(number);}
 thing(int n,int site){number=n;made(number);risk(site);}
 thing(const thing&in other){number=other.number;made(number);}
 ~thing(){gone(number);}
-thing& opAssign(const thing&in other){gone(number);number=other.number;made(number);return this;}
+thing& opAssign(const thing&in other){int before=number;number=other.number;changed(before,number);return this;}
 int get(){return number;}
 int plus(string a,mark b,int n){return number+n;}
 void ping(){thing local(number);risk(900);}
@@ -219,6 +253,20 @@ counted@ first_counted(counted@ a,counted@ b,int site){risk(site);return a;}
 string first_text(const string&in a,string b,int site){risk(site);return a;}
 void out_mark(mark&out v,int n,int site){v=mark(n);risk(site);}
 void out_text(string&out v,int n,int site){v=text(n);risk(site);}
+mark take_mark(mark v,int site){mark a=v;v=mark(9);risk(site);return a;}
+thing@ take_thing(thing v,int site){thing a(v.number);v=thing(9);risk(site);return a;}
+thing@ same_thing(thing@ v){return v;}
+string take_text(string v,int site){string a=v;v=text(9);risk(site);return a;}
+mark spoil_mark(mark&in v,int site){mark a=v;v=mark(9);risk(site);return a;}
+thing@ spoil_thing(thing&in v,int site){thing a(v.number);v=thing(9);risk(site);return a;}
+string spoil_text(string&in v,int site){string a=v;v=text(9);risk(site);return a;}
+int fill_mark(mark&out v,int n,int site){v=mark(n);risk(site);return n;}
+int fill_thing(thing&out v,int n,int site){v=thing(n);script_risk(site);return n;}
+int fill_text(string&out v,int n,int site){v=text(n);risk(site);return n;}
+int fill_both(mark&out v,string&out w,int n,int site){v=mark(n);w=text(n);risk(site);return n;}
+string kept=text(8);
+string& keep_mark(mark&out v,int n,int site){v=mark(n);risk(site);return kept;}
+string& keep_text(string&out v,int n,int site){v=text(n);risk(site);return kept;}
 array<mark>@ marks_of(int n,int site){array<mark> a={mark(n),mark(n+1)};risk(site);return a;}
 array<thing@>@ things_of(int n,int site){array<thing@> a={thing(n),thing(n+1)};risk(site);return a;}
 funcdef int counting(int);
@@ -240,22 +288,6 @@ int number_of(const mark&in a,mark b){return a.number;}
 string cut(const string&in joined,int n){return text(n);}
 )";
 
-struct Stream:asIBinaryStream{
-std::string bytes;
-std::size_t position=0;
-int Read(void* place,asUINT size) override
-{
-if(size>bytes.size()-position)return -1;
-std::memcpy(place,bytes.data()+position,size);
-position+=size;
-return 0;
-}
-int Write(const void* data,asUINT size) override
-{
-bytes.append(static_cast<const char*>(data),size);
-return 0;
-}
-};
 // A script from source, from bytecode, and from bytecode without debug info.
 struct Forms{
 ScriptFixture fixture;
@@ -267,23 +299,7 @@ REQUIRE(fixture.engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES,!line_cue
 }
 void build(const std::string& body)
 {
-const std::string source=std::string(prelude)+body;
-modules.clear();
-asIScriptModule* const compiled=fixture.engine->GetModule("source",asGM_ALWAYS_CREATE);
-REQUIRE(compiled->AddScriptSection("source",source.c_str())>=0);
-fixture.messages.clear();
-const int built=compiled->Build();
-if(built<0)MESSAGE(body);
-CAPTURE(fixture.messages);
-REQUIRE(built>=0);
-modules.push_back(compiled);
-for(const bool strip:{false,true}){
-Stream stream;
-REQUIRE(compiled->SaveByteCode(&stream,strip)>=0);
-asIScriptModule* const loaded=fixture.engine->GetModule(strip?"stripped":"bytecode",asGM_ALWAYS_CREATE);
-REQUIRE(loaded->LoadByteCode(&stream)>=0);
-modules.push_back(loaded);
-}
+modules=zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,std::string(prelude)+body);
 }
 // Runs "void main()" of one of the three, or another function. The world then ends with the result and what is still alive.
 void run(asIScriptModule* module,World& into,const char* function="main")
@@ -293,10 +309,11 @@ asIScriptFunction* const entry=module->GetFunctionByName(function);
 REQUIRE(entry!=nullptr);
 asIScriptContext* const context=fixture.engine->CreateContext();
 REQUIRE(context->Prepare(entry)>=0);
-const int result=context->Execute();
+int result=context->Execute();
+while(result==asEXECUTION_SUSPENDED)result=context->Execute();
 context->Release();
 fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
-into.trace.push_back(result==asEXECUTION_FINISHED?"finished":result==asEXECUTION_EXCEPTION?"exception":"result "+std::to_string(result));
+into.trace.push_back(result==asEXECUTION_FINISHED?"finished":result==asEXECUTION_EXCEPTION?"exception":result==asEXECUTION_ABORTED?"aborted":"result "+std::to_string(result));
 into.check(0);
 world=nullptr;
 }
@@ -699,6 +716,15 @@ struct Amount{
 std::string text;
 std::function<int(Frame&)> evaluate;
 };
+struct Condition{
+std::string text;
+std::function<bool(Frame&)> evaluate;
+};
+// What an argument for a &out parameter may be.
+struct Target{
+std::string text;
+std::function<void(Frame&)> evaluate;
+};
 struct Statement{
 std::string text;
 Execute execute;
@@ -755,13 +781,15 @@ budget_=10+below(20);
 favourite_=below(4);
 Statement body=chance(25)?statements(0,true,&Generator::attempt,0):statements(0,!last&&chance(50));
 if(function->result>=0){
-const Expression value=expression(function->result,2);
-body.text+=before_+"return "+value.text+";\n";
-before_.clear();
-body.execute=[run=body.execute,evaluate=value.evaluate](Frame& frame){
-const Flow flow=run(frame);
-if(flow==Flow::next)frame.result=evaluate(frame);
+const Expression value=returned();
+const Statement last_one=with_prepared({"return "+value.text+";\n",[evaluate=value.evaluate](Frame& frame){
+frame.result=evaluate(frame);
 return Flow::leave_function;
+}});
+body.text+=last_one.text;
+body.execute=[run=body.execute,finish=last_one.execute](Frame& frame){
+const Flow flow=run(frame);
+return flow==Flow::next?finish(frame):Flow::leave_function;
 };
 }
 function->body=body.execute;
@@ -827,6 +855,91 @@ Statement with_prepared(Statement made)
 {
 made.text.insert(0,before_);
 before_.clear();
+if(!before_execute_.empty()){
+made.execute=[before=std::exchange(before_execute_,{}),after=made.execute](Frame& frame){
+for(const Execute& each:before)each(frame);
+return after(frame);
+};
+}
+return made;
+}
+// Something that has this number already, for a parameter that gives it the same: when that happens does not matter to the model. Its own
+// expression is evaluated behind the call, and may call others with such parameters.
+Target target(int kind,int n,int depth)
+{
+const std::string type_name=names[kind];
+const std::string made=kind==kind_text?"text("+std::to_string(n)+")":type_name+"("+std::to_string(n)+")";
+if(nothing_before_||chance(25)){
+// Into an object that nothing else has, or into a member of a null handle.
+const int s=site();
+const std::string arguments="("+std::to_string(n)+","+std::to_string(s)+")";
+if(kind==kind_thing)return {"things_of"+arguments+"[0]",[=](Frame& frame){frame.risk(s);}};
+return {"maybe_thing"+arguments+(kind==kind_mark?".member":".name"),[=](Frame& frame){frame.risk(s);}};
+}
+const std::string name="o"+std::to_string(site());
+const auto at=static_cast<std::size_t>(places_++);
+if(chance(40)){
+before_+=type_name+" "+name+"="+made+";\n";
+before_execute_.push_back([=](Frame& frame){frame.places[at]=frame.make(kind,n);return Flow::next;});
+return {name,[](Frame&){}};
+}
+const Amount index=depth>0&&chance(50)?filled(depth):amount(depth);
+before_+="array<"+type_name+"> "+name+"={"+made+"};\n";
+before_execute_.push_back([=](Frame& frame){
+frame.places[at]=frame.make(kind_array,0);
+frame.places[at]->parts.push_back(frame.make(kind,n));
+return Flow::next;
+});
+return {name+"["+index.text+"*0]",[=](Frame& frame){index.evaluate(frame);}};
+}
+// The number of a call that has &out parameters.
+Amount filled(int depth)
+{
+const int n=number();
+const int s=site();
+const std::string end=","+std::to_string(n)+","+std::to_string(s)+")";
+if(chance(35)){
+const Target one=target(kind_mark,n,depth-1);
+const Target other=target(kind_text,n,depth-1);
+return {"fill_both("+one.text+","+other.text+end,[=](Frame& frame){
+frame.risk(s);
+other.evaluate(frame);
+one.evaluate(frame);
+return n;
+}};
+}
+const int kind=chance(40)?kind_text:below(2);
+const Target only=target(kind,n,depth-1);
+return {"fill_"+std::string(helpers[kind])+"("+only.text+end,[=](Frame& frame){
+frame.risk(s);
+only.evaluate(frame);
+return n;
+}};
+}
+// Decides as pick(s) does, with other parts before or behind it, which may throw.
+Condition condition(int s,int depth)
+{
+const Condition plain{"pick("+std::to_string(s)+")",[=](Frame& frame){return frame.in.decide(s);}};
+if(depth<=0||!chance(40))return plain;
+if(chance(40)){
+const Condition more=condition(site(),depth-1);
+if(chance(50))return {"("+more.text+"||"+plain.text+")",[=](Frame& frame){return more.evaluate(frame)||plain.evaluate(frame);}};
+return {"("+plain.text+"&&"+more.text+")",[=](Frame& frame){return plain.evaluate(frame)&&more.evaluate(frame);}};
+}
+// Every amount is above 0.
+const Amount part=amount(depth);
+switch(below(3)){
+case 0:return {"("+part.text+">0&&"+plain.text+")",[=](Frame& frame){part.evaluate(frame);return plain.evaluate(frame);}};
+case 1:return {"("+plain.text+"&&"+part.text+">0)",[=](Frame& frame){return plain.evaluate(frame)&&part.evaluate(frame)>0;}};
+default:return {"("+plain.text+"||"+part.text+"<0)",[=](Frame& frame){return plain.evaluate(frame)||part.evaluate(frame)<0;}};
+}
+}
+// One that needs nothing before its statement: that would be the statement within, or happen once and not every time.
+Condition lone_condition(int s,int depth)
+{
+const bool before=std::exchange(nothing_before_,true);
+Condition made=condition(s,depth);
+nothing_before_=before;
 return made;
 }
 // A number that one of the engine's own instructions takes part in, which may throw: a division, a power, a member or a method of a handle that
@@ -835,6 +948,7 @@ Amount amount(int depth)
 {
 const int n=number();
 if(depth<=0||!chance(35))return {std::to_string(n),[=](Frame&){return n;}};
+if(chance(35))return filled(depth);
 const int s=site();
 // Mostly in a variable, too: a number in the script has an instruction of its own, which would stand in between.
 std::string plain=std::to_string(n);
@@ -916,6 +1030,35 @@ if(!chance(25))return {plain,[=](Frame&){return s;}};
 const Amount part=amount(depth);
 return {part.text+"*0+"+plain,[=](Frame& frame){part.evaluate(frame);return s;}};
 }
+// A variable's object, but reached in a way that leaves it in a temporary variable of the engine's.
+Expression shared_thing(int depth)
+{
+const Variable* const found=find(kind_thing,true,false);
+if(!found)return expression(kind_thing,depth);
+const Expression variable{found->name,[place=static_cast<std::size_t>(found->place)](Frame& frame){return frame.places[place];}};
+if(chance(30))return {"same_thing("+variable.text+")",variable.evaluate};
+const Condition which=condition(site(),depth);
+const Expression other=expression(kind_thing,depth);
+return {"("+which.text+"?"+other.text+":"+variable.text+")",[=](Frame& frame){return (which.evaluate(frame)?other:variable).evaluate(frame);}};
+}
+// A call that returns a reference and whose &out argument is assigned only at the end of the statement.
+Expression kept_text(int depth)
+{
+const int which=number();
+const int place=site();
+const int target_kind=chance(50)?kind_mark:kind_text;
+const Target only=target(target_kind,which,depth);
+return {"keep_"+std::string(helpers[target_kind])+"("+only.text+","+std::to_string(which)+","+std::to_string(place)+")",[=](Frame& frame){
+frame.risk(place);
+only.evaluate(frame);
+return frame.make(kind_text,8);
+}};
+}
+// What a function returns. The assignments to &out arguments stand between making that and leaving the function.
+Expression returned()
+{
+return current_->result==kind_text&&chance(60)?kept_text(2):expression(current_->result,2);
+}
 // An expression that gives an object of this kind, for a variable, an argument or nothing at all. It may throw, but writes no trace.
 Expression expression(int kind,int depth)
 {
@@ -946,6 +1089,7 @@ frame.risk(s.evaluate(frame));
 return frame.make(kind,member_number);
 }};
 }
+if(choice==9&&kind==kind_text&&chance(40))return kept_text(depth);
 if((choice==8||choice==9)&&kind==kind_text){
 // Strings joined with numbers: one temporary string after the other.
 const Amount middle=amount(depth);
@@ -960,16 +1104,15 @@ return frame.make(kind,kept.evaluate(frame));
 }};
 }
 if(choice==10){
-// Only one of the two is evaluated. Not a variable: the engine passes an object chosen like this without copying it.
-const Amount other=amount(depth);
-return {"first_"+name+"(pick("+s.text+")?"+name+start+"):"+name+"("+other.text+"),"+name+"(9),0)",[=](Frame& frame){
-const Ref value=frame.make(kind,(frame.in.decide(s.evaluate(frame))?n:other).evaluate(frame));
-frame.risk(0);
-return value;
-}};
+// Only one of the two is evaluated.
+const Condition which=condition(site(),depth-1);
+const Expression one=expression(kind,depth-1);
+const Expression other=expression(kind,depth-1);
+return {"("+which.text+"?"+one.text+":"+other.text+")",[=](Frame& frame){return (which.evaluate(frame)?one:other).evaluate(frame);}};
 }
-const Expression first=expression(kind,depth-1);
-if(choice==5)return {"pass_"+name+"("+first.text+end,[=](Frame& frame){
+const Expression first=choice==5&&kind==kind_thing&&chance(70)?shared_thing(depth-1):expression(kind,depth-1);
+// What some of these do to their parameter must not reach the variable it came from.
+if(choice==5)return {(kind==kind_counted||chance(40)?"pass_":chance(60)?"take_":"spoil_")+name+"("+first.text+end,[=](Frame& frame){
 Ref value=first.evaluate(frame);
 frame.risk(s.evaluate(frame));
 return kind==kind_counted?value:frame.copy(value);
@@ -1146,7 +1289,7 @@ Statement loop(int depth)
 const std::size_t visible_before=visible_.size();
 const int rounds=1+below(3);
 const std::string counter="i"+std::to_string(++variables_);
-const int choice=below(4);
+const int choice=below(5);
 ++loops_;
 Statement made;
 if(choice==0){
@@ -1197,10 +1340,12 @@ return Flow::next;
 }};
 }else{
 const Statement body=block(depth,chance(50));
-const std::string limit=counter+"<"+std::to_string(rounds);
-const std::string start=choice==2?"for(int "+counter+"=0;"+limit+";++"+counter+")\n"+body.text:"{int "+counter+"=0;\nwhile("+limit+")\n{++"+counter+";\n"+body.text+"}}\n";
+const Condition ends=lone_condition(site(),2);
+const std::string limit=counter+"<"+std::to_string(rounds)+"&&!"+ends.text;
+const std::string start=choice==2?"for(int "+counter+"=0;"+limit+";++"+counter+")\n"+body.text:choice==3?"{int "+counter+"=0;\nwhile("+limit+")\n{++"+counter+";\n"+body.text+"}}\n":"{int "+counter+"=0;\ndo\n{++"+counter+";\n"+body.text+"}while("+limit+");}\n";
 made={start,[=](Frame& frame){
 for(int round=0;round<rounds;++round){
+if((choice!=4||round>0)&&ends.evaluate(frame))return Flow::next;
 Flow flow=body.execute(frame);
 if(ends_loop(flow))return flow;
 }
@@ -1259,7 +1404,8 @@ const int s=site();
 if(chance(50)){
 const Statement one=block(depth,chance(50));
 const Statement other=block(depth,chance(50));
-return {"if(pick("+std::to_string(s)+"))\n"+one.text+"else\n"+other.text,[=](Frame& frame){return frame.in.decide(s)?one.execute(frame):other.execute(frame);}};
+const Condition which=lone_condition(s,2);
+return {"if("+which.text+")\n"+one.text+"else\n"+other.text,[=](Frame& frame){return which.evaluate(frame)?one.execute(frame):other.execute(frame);}};
 }
 // Falls through from the first case to the second.
 const int s2=site();
@@ -1361,16 +1507,16 @@ return Flow::next;
 }
 Statement leave()
 {
-const int s=site();
-const std::string start="if(pick("+std::to_string(s)+"))";
+const Condition leaves=condition(site(),2);
+const std::string start="if("+leaves.text+")";
 if(loops_>0&&chance(70)){
-if(chance(50))return {start+"continue;\n",[=](Frame& frame){return frame.in.decide(s)?Flow::next_round:Flow::next;}};
-return {start+"break;\n",[=](Frame& frame){return frame.in.decide(s)?Flow::leave_loop:Flow::next;}};
+if(chance(50))return {start+"continue;\n",[=](Frame& frame){return leaves.evaluate(frame)?Flow::next_round:Flow::next;}};
+return {start+"break;\n",[=](Frame& frame){return leaves.evaluate(frame)?Flow::leave_loop:Flow::next;}};
 }
-if(current_->result<0)return {start+"return;\n",[=](Frame& frame){return frame.in.decide(s)?Flow::leave_function:Flow::next;}};
-const Expression value=expression(current_->result,2);
+if(current_->result<0)return {start+"return;\n",[=](Frame& frame){return leaves.evaluate(frame)?Flow::leave_function:Flow::next;}};
+const Expression value=returned();
 return {start+"return "+value.text+";\n",[=](Frame& frame){
-if(!frame.in.decide(s))return Flow::next;
+if(!leaves.evaluate(frame))return Flow::next;
 frame.result=value.evaluate(frame);
 return Flow::leave_function;
 }};
@@ -1414,6 +1560,7 @@ int sites_=0;
 int budget_=0;
 int favourite_=0;
 std::string before_;
+std::vector<Execute> before_execute_;
 bool nothing_before_=false;
 int loops_=0;
 };
@@ -1421,6 +1568,7 @@ int loops_=0;
 struct Totals{
 int scripts=0;
 int runs=0;
+int stops=0;
 int lines=0;
 };
 // Generates the script of a seed and runs it with several choices of places that throw. False when something differed.
@@ -1461,11 +1609,30 @@ seen.rate=expected.rate;
 forms.run(module,seen);
 ++totals.runs;
 totals.lines+=static_cast<int>(seen.trace.size());
-if(seen.trace==expected.trace&&seen.broken==0)continue;
+const auto differs=[&](const World& script,const char* how){
+if(script.trace==expected.trace&&script.broken==0)return false;
 std::size_t line=0;
-while(line<seen.trace.size()&&line<expected.trace.size()&&seen.trace[line]==expected.trace[line])++line;
-FAIL_CHECK("seed ",seed,", run ",run,", ",std::string(module->GetName()),", broken ",seen.broken,", line ",line,"\nthe script: ",line<seen.trace.size()?seen.trace[line]:"-","\nthe model:  ",line<expected.trace.size()?expected.trace[line]:"-","\n",source);
-return false;
+while(line<script.trace.size()&&line<expected.trace.size()&&script.trace[line]==expected.trace[line])++line;
+FAIL_CHECK("seed ",seed,", run ",run,", ",std::string(module->GetName()),how,script.stop_at,", broken ",script.broken,", left ",script.trace.back(),", line ",line,"\nthe script: ",line<script.trace.size()?script.trace[line]:"-","\nthe model:  ",line<expected.trace.size()?expected.trace[line]:"-","\n",source);
+return true;
+};
+if(differs(seen,", not stopped "))return false;
+// Again, but stopped at one of its steps, whatever runs there: a function, a constructor, a destructor, also one of the clean-up. What it
+// did until then is the same, and everything is destroyed. Then suspended there and resumed, which changes nothing.
+for(int stop=0;stop<5&&seen.steps>0;++stop){
+World stopped;
+stopped.run=expected.run;
+stopped.rate=expected.rate;
+const std::size_t chosen=(expected.run*2654435761U+static_cast<std::uint32_t>(totals.runs)*2246822519U+static_cast<std::uint32_t>(stop)*3266489917U)>>8;
+stopped.stop_at=stop<2&&!seen.destructions.empty()?seen.destructions[chosen%seen.destructions.size()]:1+static_cast<int>(chosen%static_cast<std::size_t>(seen.steps));
+stopped.resumes=stop==4;
+forms.run(module,stopped);
+if(!stopped.resumes&&stopped.trace.size()>=2&&stopped.trace[stopped.trace.size()-2]=="aborted"&&stopped.trace.size()<=expected.trace.size()+1&&stopped.trace.back()==expected.trace.back()&&stopped.broken==0&&std::equal(stopped.trace.begin(),stopped.trace.end()-2,expected.trace.begin())){
+++totals.stops;
+continue;
+}
+if(differs(stopped,stopped.resumes?", suspended at ":", stopped at "))return false;
+}
 }
 }
 return true;
@@ -1486,5 +1653,5 @@ int different=0;
 for(std::uint32_t seed=first;seed-first<count&&different<3;++seed)
 if(!compare(seed,totals))++different;
 CHECK(different==0);
-MESSAGE(totals.scripts," random scripts, ",totals.runs," runs, ",totals.lines," lines of trace compared");
+MESSAGE(totals.scripts," random scripts, ",totals.runs," runs, ",totals.stops," of them stopped early once more, ",totals.lines," lines of trace compared");
 }
