@@ -692,6 +692,8 @@ CI 52657599605 on 42949f9 is green on every job: 52 tests on Linux in debug and 
 
 Review of 0cb0a56..42949f9: **ready**. The earlier findings are settled; in 3500 random programs the last line named was never wrong; 1617 real stops, none lost. Two minor points and a nit, being fixed now: an endless loop that works mostly in a place that was slow for 100 times the limit before stays silent; one test of the real thread can get a second line on a very busy machine; `loop.md` is exact only for the line after 25 s.
 
+Done in the three commits before the one that adds this line. At 100 times the limit the script is always traced to the end, and at 10 and 100 times two loops are the same place only when they begin at the same line: of 6000 random programs with slow stretches before the endless loop none is silent any more, and slow work in every turn still gives no stream of lines. The price: work of more than 25 s in every turn is traced for 5 s of each. Still so, as the contract says: after a place was slow for 10 times the limit, an endless loop around it is named only at the 25 s line; and it stays silent when the place was reported at 100 times the limit and a round takes longer than about 200 ms. Reported: 52 of 52 in both builds, 13 planted faults caught, clean under AddressSanitizer.
+
 Found again on the way, older: the leak of locals behind a caught exception (see "two AngelScript bugs" above) needs less than was thought. One `try` that catches is enough when a block before it in the same function had a local variable of the same type: 2000 calls destroyed 2000 of 4000 objects. That matters for servers. 2026-12-30, decided by the owner: fix it, right after the watchdog and before task 7.
 
 For the owner:
