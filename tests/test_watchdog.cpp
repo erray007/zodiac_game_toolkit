@@ -962,7 +962,7 @@ CHECK(!game.watchdog.tracing());
 
 TEST_CASE("watchdog: a stop at any moment of a check stops the script at that statement, without a line")
 {
-for(const char* body:{"while(true)step();","while(true)for(int i=0;i<3;++i)step();","array<int> a={3,1,2};while(true)a.sort(function(x,y){step();return x<y;});","while(true){steps s;}","while(true)run_apart(function(){step();});","coroutine(function(){while(true)step();});while(true)wait(1);"}){
+for(const char* body:{"while(true)step();","while(true)for(int i=0;i<3;++i)step();","array<int> a={3,1,2};while(true)a.sort(function(x,y){step();return x<y;});","while(true){steps s;}","string t=\"a text that is long enough that it is on the heap\";while(true){steps s;string u=t+t;if(u!=t)continue;}","while(true)run_apart(function(){step();});","coroutine(function(){while(true)step();});while(true)wait(1);"}){
 CAPTURE(body);
 for(int stop_ms=200;stop_ms<420;stop_ms+=5){
 CAPTURE(stop_ms);

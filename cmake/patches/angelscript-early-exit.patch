@@ -1,0 +1,86 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-lowest-integer.patch.
+
+A script that was stopped by the last destructor of an early return, a break or a continue destroyed everything that this had destroyed once more:
+a crash or a corrupted heap. exit() and coroutine.cancel do that, as well as the watchdog and the end of the game, whose request can reach any
+destructor. The clean-up of such a statement stands in a block of its own, as its objects are still alive for the code behind it.
+DetermineLiveObjects skips each block that has ended, since what it made is gone. When the execution stopped behind the last destructor, the
+position is the end of the block, which was skipped with all the destructions in it. It is now looked through for the objects from outside of it
+that it destroyed. They count as gone, whatever the code before the block says about them. The same goes for the blocks in it that end at the
+same place, but not for one that ended before, such as the block of another return, which did not run.
+FindVariableInSlot has always found the variable of an entry in a block that has not ended (the compiler writes the entry while the variable is
+in scope), so the case where it finds none is an assertion now. Until this patch a destruction there wrote in front of the array.
+Only the clean-up after an abort or an exception is different. The bytecode is the same, so scripts compiled before this patch are cured as well.
+AngelScript's SVN trunk (2026/12/30) has the fault, too.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -5623,6 +5623,7 @@ void asCContext::DetermineLiveObjects(asCArray<int> &liveObjects, asUINT stackLe
+ 	// Determine which object variables that are really live ones
+ 	liveObjects.SetLength(func->scriptData->variables.GetLength());
+ 	memset(liveObjects.AddressOf(), 0, sizeof(int)*liveObjects.GetLength());
++	asCArray<asUINT> goneObjects; // Zodiac (altered source)
+ 	for( int n = 0; n < (int)func->scriptData->objVariableInfo.GetLength(); n++ )
+ 	{
+ 		// Find the first variable info with a larger position than the current
+@@ -5637,17 +5638,14 @@ void asCContext::DetermineLiveObjects(asCArray<int> &liveObjects, asUINT stackLe
+ 				switch( func->scriptData->objVariableInfo[n].option )
+ 				{
+ 				case asOBJ_UNINIT: // Object was destroyed
+-					{
+-						asUINT var = FindVariableInSlot(func, func->scriptData->objVariableInfo[n].variableOffset, stackLevel); // Zodiac (altered source)
+-						asASSERT(var != asUINT(-1));
+-						liveObjects[var] -= 1;
+-					}
+-					break;
+ 				case asOBJ_INIT: // Object was created
+ 					{
+-						asUINT var = FindVariableInSlot(func, func->scriptData->objVariableInfo[n].variableOffset, stackLevel); // Zodiac (altered source)
+-						if( var != asUINT(-1) )
+-							liveObjects[var] += 1;
++						// Zodiac (altered source): the blocks that have ended are skipped, so the entry's variable is in scope
++						const asSObjectVariableInfo &info = func->scriptData->objVariableInfo[n];
++						const asUINT var = FindVariableInSlot(func, info.variableOffset, stackLevel);
++						asASSERT(var != asUINT(-1));
++						if( var != asUINT(-1) && !goneObjects.Exists(var) )
++							liveObjects[var] += info.option == asOBJ_INIT ? 1 : -1;
+ 					}
+ 					break;
+ 				case asBLOCK_BEGIN: // Start block
+@@ -5657,6 +5655,35 @@ void asCContext::DetermineLiveObjects(asCArray<int> &liveObjects, asUINT stackLe
+ 				case asBLOCK_END: // End block
+ 					// We need to skip the entire block, as the objects created
+ 					// and destroyed inside this block are already out of scope
++					// Zodiac (altered source): but a return, break or continue destroys objects from outside of its block. An execution that
++					// was stopped by the last destructor stands at the very end of the block, and those objects are gone as well
++					if( func->scriptData->objVariableInfo[n].programPos == pos )
++					{
++						int nested = 1;
++						int skipped = 0; // blocks within it that ended before are not at the end
++						for( int m = n; nested > 0; )
++						{
++							const asSObjectVariableInfo &info = func->scriptData->objVariableInfo[--m];
++							if( info.option == asBLOCK_END )
++							{
++								nested++;
++								if( skipped || info.programPos != pos )
++									skipped++;
++							}
++							else if( info.option == asBLOCK_BEGIN )
++							{
++								nested--;
++								if( skipped )
++									skipped--;
++							}
++							else if( info.option == asOBJ_UNINIT && !skipped )
++							{
++								const asUINT var = FindVariableInSlot(func, info.variableOffset, stackLevel);
++								if( !goneObjects.Exists(var) ) // -1 when the variable is of the block itself
++									goneObjects.PushLast(var);
++							}
++						}
++					}
+ 					{
+ 						int nested = 1;
+ 						while( nested > 0 )

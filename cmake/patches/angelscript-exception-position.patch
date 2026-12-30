@@ -22,7 +22,8 @@ has run, compares. Where the pointer stands for everything that raises an except
   today: behind a call that returns an object comes an instruction that takes it. Nothing should depend on that.)
 - Releasing and copying a handle (FREE, REFCPY, RefCpyV) and the line callback raise nothing: SetException refuses outside of a native call, and
   the destructor of a script class runs on its own.
-- An execution that was suspended or aborted: on the next instruction. Nothing is ignored, as before.
+- An execution that was suspended or aborted: on the next instruction. What stands at that position has happened, as before. When a block ends
+  there, that includes what it did to objects from outside of it, which DetermineLiveObjects learns in angelscript-early-exit.patch.
 The position of the instruction could not be told from the bytecode alone: behind a call that failed there may as well be a division.
 The same function now serves the others that go by the position:
 - IsVarInScope and GetAddressOfVar, for whoever looks at the variables: a native function that runs a script on this context has the program
@@ -151,8 +152,8 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 +//   destroyed was destroyed again, and one just made never was.
 +// - A call that raises one, or could not begin, has the program pointer moved behind itself then. What stands there did not happen, as with
 +//   the calls of the functions around the current one, which have not returned.
-+// - A native function that runs a script in this context has the program pointer on its call.
-+// - Without an exception the program pointer stands on the instruction to be executed next, or on the call of the native function that asks.
++// - Without an exception the program pointer stands on the instruction to be executed next, also when the execution was suspended or aborted,
++//   or on the call of the native function that asks or that runs a script in this context.
 +// internal
 +asUINT asCContext::GetReachedPos(asUINT stackLevel) const
 +{

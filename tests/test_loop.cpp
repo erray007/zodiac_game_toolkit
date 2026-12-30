@@ -768,6 +768,10 @@ Case{"array<same> v(3);array<same> w(3);w=v;","assign in "},
 Case{"{derived d;}","in still base "},
 // Native calls later in the same statement or in the condition of the loop.
 Case{"while(said(\"round\")){killer k;}","round in "},
+// The last destructor of an early return, a break and a continue: what they destroyed before it does not go again.
+Case{"early();","round in "},
+Case{"while(true){killer k;string s=text();if(said(\"round\"))break;}","round in "},
+Case{"while(true){killer k;string s=text();if(said(\"round\"))continue;}","round in "},
 Case{"if(last()&&said(\"late\"))note(\"late\");","in "},
 Case{"killer@ k=killer();if((@k=null)is null&&said(\"late\"))note(\"late\");","in "},
 Case{"coroutine_function@ f=coroutine_function(g_self.cancel);f();note(\"late\");",""},
@@ -793,6 +797,8 @@ CHECK(loop.run((std::string(
 "class base{~base(){note(\"base\");}}\n"
 "class derived:base{~derived(){killer k;throw(\"ignored\");}}\n"
 "bool last(){killer k;return true;}\n"
+"string text(){return \"a text that is long enough that it is on the heap \"+g_self.running;}\n"
+"void early(){killer k;string s=text();if(said(\"round\"))return;note(\"late\");}\n"
 "void job(){thing t;")+one.body+"note(\"after\");}\n"
 "void main(){@g_self=coroutine(job);wait(5);if(g_caught)note(\"caught\");note(g_self.running?\"alive\":\"dead\");note(g_self.error);}").c_str())==MainEnd::finished);
 CHECK(loop.noted==one.expected+"gone dead  ");
@@ -1567,6 +1573,11 @@ Case{"ender@ e=ender();@e=null;",once},
 Case{"{array<ender> v(3);}","in in in "},
 Case{"{derived d;}","in base "},
 Case{"knot();collect();",once},
+// The last destructor of an early return, a break and a continue: what they destroyed before it does not go again.
+Case{"early();","round more in "},
+Case{"while(true){ender e;thing b(\"more\");string s=b.s+b.s;if(said(\"round\"))break;note(\"late\");}","round more in "},
+Case{"while(true){ender e;thing b(\"more\");string s=b.s+b.s;if(said(\"round\"))continue;note(\"late\");}","round more in "},
+Case{"@g_waiting=coroutine(waiting);wait(1);while(true){canceller c;thing b(\"more\");if(said(\"round\"))break;}","round more in kept "},
 // While the stack is unwound to a catch block: on a context of its own, also two and three deep and inside a callback.
 Case{"try{ender e;throw(\"x\");}catch{note(\"caught\");}",once},
 Case{"try{nested n;throw(\"x\");}catch{note(\"caught\");}",once},
@@ -1610,6 +1621,7 @@ CHECK(loop.run((std::string(
 "bool less_late(const int&in a,const int&in b){ender e;return a<b;}\n"
 "bool pair_less(const string&in a,const dictionary_value&in x,const string&in b,const dictionary_value&in y){end();return a<b;}\n"
 "void scope(){ender e;}\n"
+"void early(){ender e;thing b(\"more\");string s=b.s+b.s;if(said(\"round\"))return;note(\"late\");}\n"
 "void waiting(){ender e;thing t(\"kept\");wait(100);note(\"late\");}\n"
 "void cancelling(){canceller c;wait(100);note(\"late\");}\n"
 "void job(){thing t(\"gone\");")+one.body+"note(\"after\");}\n"
