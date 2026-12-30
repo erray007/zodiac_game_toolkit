@@ -1,0 +1,41 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-property-index.patch.
+
+find(name("a")).take(kept(name("b"))), where kept returns a reference so that its arguments live until after the call, destroyed a temporary object
+twice and lost another, and an output argument (&out) within take's arguments could lose its value. The arguments are compiled first and the
+expression of the method's object is executed behind them, with the places of the temporary variables they had released. MakeFunctionCall gives an
+argument's own object another place when that expression uses the one it has. It now does the same for what the calls within the argument
+keep until after the call.
+Only functions with such calls compile to other code: with other temporary variables. A script compiled by an older kit has the fault until it is
+built again.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -15941,6 +15941,25 @@ int asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType
+ 	asUINT n;
+ 	for( n = 0; n < args.GetLength(); n++ )
+ 	{
++		// Zodiac (altered source): what the argument keeps until after the call must not be in a place that the object expression uses either
++		for( asUINT m = 0; m < args[n]->deferredParams.GetLength(); m++ )
++		{
++			asCExprValue &value = args[n]->deferredParams[m].argType;
++			if( !value.isTemporary || !objBC.IsVarUsed(value.stackOffset) )
++				continue;
++
++			const asUINT reserved = reservedVariables.GetLength();
++			objBC.GetVarsUsed(reservedVariables);
++			ctx->bc.GetVarsUsed(reservedVariables);
++			const int newOffset = AllocateVariableLike(value.stackOffset);
++			reservedVariables.SetLength(reserved);
++
++			ReleaseTemporaryVariable(value, 0);
++			ctx->bc.ExchangeVar(value.stackOffset, newOffset);
++			value.stackOffset = (short)newOffset;
++			value.isTemporary = true;
++		}
++
+ 		if( args[n]->type.isTemporary && objBC.IsVarUsed(args[n]->type.stackOffset) )
+ 		{
+ 			// Release the current temporary variable

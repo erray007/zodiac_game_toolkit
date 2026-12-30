@@ -7,6 +7,7 @@
 // - Calls with output arguments within each other, which also have to give each its own value (cmake/patches/angelscript-output-arguments.patch).
 // - Virtual properties of an object from a handle as output arguments (cmake/patches/angelscript-property-object.patch).
 // - Virtual properties with an index, as output arguments and elsewhere (cmake/patches/angelscript-property-index.patch).
+// - Methods whose arguments keep something until after the call (cmake/patches/angelscript-method-object.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
 #include "script_fixture.hpp"
@@ -456,8 +457,11 @@ int& kept(const string&in a){tick();g_number=a.length();return g_number;}
 int& kept_number(int&out a){a=77;tick();return g_number;}
 int zero(int a){tick();return a-a;}
 void number_out(int a,int&out b){b=a+7;tick();}
+void t_object(){int length=text(1).length();global(index(text(1))).set_count(kept(text(2)));same(g_props.n,length);g_props.me(text(1)).set_counts(text(2),kept(text(3)));same(g_props.n,length);}
+void t_object_with_a_property(){int length=text(1).length();global(index(text(1))).counts[text(3)]=kept(text(2));same(g_props.n,length);inner(global(index(text(1))).at[kept(text(2))]);same(g_props.s,INNER+length);}
 void t_element(){array<int> q={1,2,3};int length=text(1).length();number_out(kept(text(1)),q[text(2).length()-text(4).length()]);same(q[0],length+7);}
 void t_number(){array<int> q={1,2,3};int k=0;g_number=1;number_out(kept_number(k),q[zero(q[1])+zero(q[2])]);same(k,77);same(q[0],8);}
+void t_object_and_number(){int k=0;g_number=1;global(zero(2)+zero(3)).set_count(kept_number(k));same(k,77);same(g_props.n,1);}
 void t_number_beside_an_index(){props p;array<int> q={1,2,3};int k=0;g_number=1;number_out(kept_number(k),p.places[zero(q[1])+zero(q[2])]);same(k,77);same(p.n,8);}
 void t_handle_kept(){string s;props p;p.s=text(1);three(made(1).whole,p.at[index(text(1))],made(2).whole);keep_whole(made(3).whole,made(4).plain);keep_place(made(3).whole,made(4).me().plain,made(5).place);}
 void three(const string&in a,const string&in b,const string&in c){tick();same(a+b+c,text(1)+text(1)+0+text(2));}
@@ -472,6 +476,7 @@ void joined(const string&in a,const string&in b,string&out c){c=a+b;tick();}
 void t_index_of_a_reference(){array<string> a={""};refer(g_props.same_by[text(1)],a[index(text(2))]);same(a[0],g_props.s);}
 void t_object_of_a_reference(){array<string> a={""};refer(made(1).same,a[made(2).n-2]);same(a[0],text(1));}
 void t_both_of_a_reference(){array<string> a={""};refer(made(1).me().same_by[text(3)],made(2).me().at[index(text(4))]);refer(made(3).same_by[text(4)],a[made(2).n-2]);same(a[0],text(3));}
+void t_object_and_reference(){same(global(made(1).n).number_of(made(2).same),2);same(global(index(text(1))).number_of(made(3).same_by[text(2)]),3);}
 void refer(props&inout a,string&out b){b=a.s;tick();}
 // Two arguments with outputs of their own, whose temporary objects need places that none of the arguments has.
 void t_outputs_of_every_argument(){array<string> a={""},b={""},c={""};string s,t,u;all_out(hold_out(text(1),s),a[inner_length(text(2),b[inner(t)])],hold_out(text(3),c[inner(u)]));same(s+a[0]+b[0]+c[0]+t+u,text(1)+text(1)+text(3)+text(2)+text(3)+INNER+INNER);}
