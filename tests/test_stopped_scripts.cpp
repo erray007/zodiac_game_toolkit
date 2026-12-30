@@ -6,6 +6,7 @@
 // - Native constructors whose arguments have to be cleaned up behind them (cmake/patches/angelscript-constructed-value.patch).
 // - Calls with output arguments within each other, which also have to give each its own value (cmake/patches/angelscript-output-arguments.patch).
 // - Virtual properties of an object from a handle as output arguments (cmake/patches/angelscript-property-object.patch).
+// - Virtual properties with an index, as output arguments and elsewhere (cmake/patches/angelscript-property-index.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
 #include "script_fixture.hpp"
@@ -403,12 +404,47 @@ TEST_CASE("a virtual property can be an output argument")
 {
 run_all(accessors+R"(
 void t_plain(){props p,q;outer(p.plain,q.count);same(p.s,OUTER);same(q.n,5);outer_swapped(p.count,q.plain);same(q.s,OUTER);same(p.n,5);}
+void t_index(){props p;inner(p.at[index(text(1))]);same(p.s,INNER+0);inner(p[int(text(1).length()-text(2).length())]);same(p.s,INNER+0);inner(p.by[text(1)]);same(p.s,INNER+text(1));}
+void t_index_with_an_output(){props p,q;string a,b;outer(p.at[inner(a)],q.counts[hold_out(text(1),b)]);same(p.s,OUTER+0);same(q.n,5);same(a,INNER);same(b,text(1));outer_swapped(q.counts[hold_out(text(2),a)],p[inner(b)]);same(p.s,OUTER+0);same(a,text(2));same(b,INNER);}
 void t_objects_by_value(){props p;thing a(3);inner(p.of[a]);same(p.s,INNER+3);same(a.n,3);inner(p.of[make_thing(4)]);same(p.s,INNER+4);inner(p.of[yes()?a:thing(5)]);same(p.s,INNER+3);same(a.n,3);}
+void t_nested(){props p,q;string a;q.s="x";inner(p.by[q.by[text(1)]]);same(p.s,INNER+"x"+text(1));inner(p.at[q.counts[hold_out(text(1),a)]]);same(p.s,INNER+0);inner(p.by[q.at[inner(q[inner(a)])]]);same(a,INNER);same(p.s,INNER+INNER+"00");}
+void t_beside_an_element(){props p;array<string> a={""};array<int> q={1};string s,t;outer(a[inner(p.at[inner(s)])],q[inner(p.by[hold(text(2))])]);same(a[0],OUTER);same(q[0],5);same(s,INNER);same(p.s,INNER+0);}
+void t_beside_an_argument(){props p;string s;copy_out(text(1),p.by[text(2)]);same(p.s,text(1)+text(2));copy_out(text(1),p.at[index(text(2))]);same(p.s,text(1)+0);copy_out(text(1)+text(3),p.at[inner(s)]);same(p.s,text(1)+text(3)+0);copy_out(hold(text(4)),p[index(hold(text(5)))]);same(p.s,text(4)+0);copy_out(p.by[text(6)],p.by[text(7)]);same(p.s,text(4)+0+text(6)+text(7));}
+void t_dropped(){props p;both(void,p.at[index(text(1))]);same(p.s,OUTER+0);both(p.by[text(1)],void);same(p.s,INNER+text(1));}
+void t_object_from_a_handle(){props p;string s;inner(p.me().plain);same(p.s,INNER);outer(p.me(text(1)).plain,p.me().me().count);same(p.s,OUTER);same(p.n,5);inner(p.me().me(text(1)).by[text(2)]);same(p.s,INNER+text(2));inner(p.me().at[inner(s)]);same(p.s,INNER+0);inner(p.me()[index(text(1))]);same(p.s,INNER+0);inner(made(1).plain);outer(made(1).at[inner(made(2).plain)],made(3).counts[text(1)]);}
 void t_objects_from_handles_beside_each_other(){props p,q,r;array<string> a={""};string s=r.me().at[fill(q.me().plain,a[inner_text(p.me()[0],text(1))])];same(p.s,text(1)+0);same(q.s,INNER);same(a[0],OUTER);same(s,"0");fill(q.me().count,a[inner_text(p.me()[0],text(2))]);same(q.n,6);same(p.s,text(2)+0);}
 int fill(string&out a,string&out b){a=INNER;b=OUTER;tick();return 0;}
 int fill(int&out a,string&out b){a=6;b=OUTER;tick();return 0;}
 int inner_text(string&out a,const string&in b){a=b;tick();return 0;}
 void t_handles(){props p,q;@p.other=q;thing@ a;inner_handle(p.part);same(p.held.n,4);outer_handle(p.next.parts[inner_handle(a)],p.next.plain);same(q.held.n,3);same(q.s,OUTER);same(a.n,4);inner_handle(p.me().parts[index(text(1))]);same(p.held.n,4);inner(p.me(text(1)).next.me().plain);same(q.s,INNER);}
+string returned(props@ p){$1return hold_out(text(2),p.me().by[text(1)]);}
+void t_in_a_return(){props p;same(returned(p),text(2));same(p.s,text(2)+text(1));}
+)");
+}
+
+TEST_CASE("the index of a virtual property keeps its temporary objects apart from those of the rest of the expression")
+{
+run_all(accessors+R"(
+void three(const string&in a,const string&in b,const string&in c,const string&in all){same(a+b+c,all);tick();}
+// The first statement of a function has no places of earlier ones to choose from.
+void t_behind_a_member(){string r=g_props.s+g_props.at[index(text(1))];same(r,g_props.s+g_props.s+0);}
+void t_beside_a_default(){string r=with_default(g_props.at[index(text(1))]);same(r,g_props.s+0+text(5));}
+string with_default(const string&in a,const string&in b=text(5)){tick();return a+b;}
+void t_operator(){props p;p.s=text(0);same(p.at[index(text(1))]+p.at[index(text(1))],text(0)+0+text(0)+0);same(p[index(text(1))]+p.by[text(2)]+p[index(text(3))],text(0)+0+text(0)+text(2)+text(0)+0);}
+void t_comparison(){props p;p.s=text(0);same(p.at[index(text(1))]==p[index(text(2))]?1:0,1);same(p.counts[text(1)]-p.counts[text(2)]+p.counts[text(3)],0);}
+void t_arguments(){props p;p.s=text(0);three(p[index(text(1))],p.by[text(2)],p.at[index(text(3))],text(0)+0+text(0)+text(2)+text(0)+0);three(text(1),p[index(text(3))],p.by[p.by[text(1)]],text(1)+text(0)+0+text(0)+text(0)+text(1));}
+void t_named_and_default(){props p;p.s=text(0);same(joined(b:p.by[text(1)],a:p.at[index(text(2))]),text(0)+0+text(0)+text(1)+text(5));same(joined(p[index(text(1))],p.at[index(text(2))]),text(0)+0+text(0)+0+text(5));}
+void t_compound(){props p,q;p.n=1;q.n=20;p.count+=q.numbers[made(2).n-2];same(p.n,21);p.count-=q.numbers[made(1).n-1]+q.numbers[made(1).n-1];same(p.n,-19);}
+string joined(const string&in a,const string&in b,const string&in c=text(5)){tick();return a+b+c;}
+void t_assigned(){props p,q;p.s=text(0);q.at[p.counts[text(1)]]=p.at[index(text(1))];same(q.s,text(0)+0+0);q.by[text(3)]=p.by[text(4)];same(q.s,text(0)+text(4)+text(3));q[index(text(3))]=text(1)+p[index(text(4))];same(q.s,text(1)+text(0)+0+0);}
+void t_object(){props p;p.s=text(0);array<props@> l={p};l[index(text(1))].by[text(2)]=l[index(text(3))].by[text(4)];same(p.s,text(0)+text(4)+text(2));same(l[index(text(1))].me(text(2)).at[index(text(3))],p.s+0);}
+void t_by_value(){props p;thing a(1),b(2);p.s="x";same(length(p.of[yes()?a:b])+length(p.of[no()?a:b]),2);same(a.n+b.n,3);p.of[yes()?a:b]=text(1);same(p.s,text(1)+1);same(a.n,1);}
+int length(string s){tick();return s.length();}
+void t_handles(){props p,q;same(p.part is q.held?1:0,0);same(p.part is chosen(same_thing(q.held),same_thing(p.held))?1:0,1);same(p.parts[index(text(1))] is p.parts[index(text(2))]?1:0,1);}
+props@ same_props(props@ a){tick();return a;}
+props@ second(props@ a,props@ b){tick();return b;}
+thing@ same_thing(thing@ a){tick();return a;}
+thing@ chosen(thing@ a,thing@ b){tick();return b;}
 )");
 }
 
@@ -422,15 +458,20 @@ int zero(int a){tick();return a-a;}
 void number_out(int a,int&out b){b=a+7;tick();}
 void t_element(){array<int> q={1,2,3};int length=text(1).length();number_out(kept(text(1)),q[text(2).length()-text(4).length()]);same(q[0],length+7);}
 void t_number(){array<int> q={1,2,3};int k=0;g_number=1;number_out(kept_number(k),q[zero(q[1])+zero(q[2])]);same(k,77);same(q[0],8);}
+void t_number_beside_an_index(){props p;array<int> q={1,2,3};int k=0;g_number=1;number_out(kept_number(k),p.places[zero(q[1])+zero(q[2])]);same(k,77);same(p.n,8);}
+void t_handle_kept(){string s;props p;p.s=text(1);three(made(1).whole,p.at[index(text(1))],made(2).whole);keep_whole(made(3).whole,made(4).plain);keep_place(made(3).whole,made(4).me().plain,made(5).place);}
 void three(const string&in a,const string&in b,const string&in c){tick();same(a+b+c,text(1)+text(1)+0+text(2));}
 void keep_whole(const string&in a,string&out b){tick();same(a,text(3));b=a;}
 void keep_place(const string&in a,string&out b,const int&in c){tick();same(a+c,text(3)+5);b=a;}
 // The place that the second argument gets must not be one that the code of the first uses, which is executed after it.
 void t_place_of_another_argument(){array<string> a={""};number_and_text(index(text(1)),text(2),a[index(text(3))]);same(a[0],text(2));number_and_text(text(1).length()-text(4).length(),text(5)+text(6),a[inner_length(text(3),a[0])]);same(a[0],text(5)+text(6));}
 void number_and_text(int a,const string&in b,string&out c){c=b;tick();}
+void t_place_of_an_index(){props p;p.s=text(0);array<string> a={""};joined(p.at[index(text(1))],text(2),a[index(text(3))]);same(a[0],text(0)+0+text(2));}
 void joined(const string&in a,const string&in b,string&out c){c=a+b;tick();}
 // A property that gives a reference to an object keeps its own object and its index until after the call.
+void t_index_of_a_reference(){array<string> a={""};refer(g_props.same_by[text(1)],a[index(text(2))]);same(a[0],g_props.s);}
 void t_object_of_a_reference(){array<string> a={""};refer(made(1).same,a[made(2).n-2]);same(a[0],text(1));}
+void t_both_of_a_reference(){array<string> a={""};refer(made(1).me().same_by[text(3)],made(2).me().at[index(text(4))]);refer(made(3).same_by[text(4)],a[made(2).n-2]);same(a[0],text(3));}
 void refer(props&inout a,string&out b){b=a.s;tick();}
 // Two arguments with outputs of their own, whose temporary objects need places that none of the arguments has.
 void t_outputs_of_every_argument(){array<string> a={""},b={""},c={""};string s,t,u;all_out(hold_out(text(1),s),a[inner_length(text(2),b[inner(t)])],hold_out(text(3),c[inner(u)]));same(s+a[0]+b[0]+c[0]+t+u,text(1)+text(1)+text(3)+text(2)+text(3)+INNER+INNER);}

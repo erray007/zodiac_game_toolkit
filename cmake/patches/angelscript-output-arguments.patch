@@ -16,6 +16,7 @@ Two more faults came from the same expressions in a return statement:
   take has an output argument crashed or lost memory. The variables now go last.
 - When an expression of an output argument raised an exception, such as a member of a null handle, the value to be returned was already made.
   CleanStackFrame destroyed it at the wrong address, that of the pointer to it, and with a try block around the return statement not at all.
+The index of a virtual property is not looked at here, as its code is kept elsewhere: angelscript-property-index.patch does.
 Only functions with such calls compile to other code: with a variable more, or with the same instructions in another order. The last fault is in the
 clean-up alone, so scripts compiled before are cured of it.
 AngelScript's development version (2.40.0 in work, 2026/12/28) has these faults, too.

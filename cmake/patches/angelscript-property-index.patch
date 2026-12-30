@@ -1,0 +1,139 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-property-object.patch.
+
+take(p.names[string("abc").length()]), where the argument is an output argument (&out) and names a virtual property with an index, or p[...] with
+get_opIndex and set_opIndex, used freed memory. So did expressions without an output argument, such as p.name+p.names[make(1).number], a
+comparison or a compound assignment of two such properties, or one of them beside a default or a named argument.
+The compiler keeps the code of the index apart in property_arg until it knows whether the property is read or written. Wherever it asked which
+temporary variables an expression uses, so that another one does not get the same place, it asked only for those of the expression's own code.
+asCExprContext::GetVarsUsed now gives those of the index too, and of an index within it, and is asked in KeepArgumentsApart, HoldVariablesOf,
+PrepareFunctionCall, CompileDefaultAndNamedArgs, ProcessPropertyGetSetAccessor and CompileOverloadedDualOperator2.
+KeepArgumentsApart also gives another place to what the index itself keeps until after the call. A property that gives a reference to an object,
+passed on by reference, keeps both its object and its index that long.
+Only functions with such expressions compile to other code: with other temporary variables. A script compiled by an older kit has the fault until it
+is built again.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has these faults, too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -2332,24 +2332,25 @@ void asCCompiler::KeepArgumentsApart(asCScriptFunction *descr, asCArray<asCExprC
+ 			continue;
+
+ 		asCArray<int> used;
+-		args[out]->bc.GetVarsUsed(used);
++		args[out]->GetVarsUsed(used);
+ 		for( asUINT n = 0; n < args.GetLength() && used.GetLength(); n++ )
+ 		{
+ 			if( n == out ) continue;
+-			for( asUINT m = 0; m <= args[n]->deferredParams.GetLength(); m++ )
++			for( asCExprContext *part = args[n]; part; part = part->property_arg )
++			for( asUINT m = 0; m <= part->deferredParams.GetLength(); m++ )
+ 			{
+-				asCExprValue &value = m == 0 ? args[n]->type : args[n]->deferredParams[m-1].argType;
++				asCExprValue &value = m == 0 ? part->type : part->deferredParams[m-1].argType;
+ 				if( !value.isTemporary || (m == 0 && value.dataType.IsPrimitive()) || !used.Exists(value.stackOffset) )
+ 					continue;
+
+ 				const asUINT reserved = reservedVariables.GetLength();
+ 				for( asUINT a = 0; a < args.GetLength(); a++ )
+-					args[a]->bc.GetVarsUsed(reservedVariables);
++					args[a]->GetVarsUsed(reservedVariables);
+ 				const int offset = AllocateVariableLike(value.stackOffset);
+ 				reservedVariables.SetLength(reserved);
+
+ 				ReleaseTemporaryVariable(value, 0);
+-				args[n]->bc.ExchangeVar(value.stackOffset, offset);
++				part->bc.ExchangeVar(value.stackOffset, offset);
+ 				value.stackOffset = (short)offset;
+ 				value.isTemporary = true;
+ 			}
+@@ -2383,7 +2384,7 @@ int asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCEx
+ 		// being used by the argument or any of the following argument expressions
+ 		int l = int(reservedVariables.GetLength());
+ 		for( int m = n; m >= 0; m-- )
+-			args[m]->bc.GetVarsUsed(reservedVariables);
++			args[m]->GetVarsUsed(reservedVariables); // Zodiac (altered source)
+
+ 		asUINT realParamIdx = n;
+ 		if (descr->IsVariadic())
+@@ -2638,7 +2639,7 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
+ 	int explicitArgs = (int)args.GetLength();
+
+ 	for( int p = 0; p < explicitArgs; p++ )
+-		args[p]->bc.GetVarsUsed(reservedVariables);
++		args[p]->GetVarsUsed(reservedVariables); // Zodiac (altered source)
+
+ 	// Make space for all the new arguments
+ 	args.SetLength(func->parameterTypes.GetLength());
+@@ -2654,7 +2655,7 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
+ 			asASSERT( named.ctx);
+ 			if( named.ctx == 0 )
+ 				continue;
+-			named.ctx->bc.GetVarsUsed(reservedVariables);
++			named.ctx->GetVarsUsed(reservedVariables); // Zodiac (altered source)
+
+ 			// Find the right spot to put it in
+ 			asUINT index = asUINT(-1);
+@@ -6772,7 +6773,7 @@ void asCCompiler::DeallocateVariable(int offset)
+ void asCCompiler::HoldVariablesOf(asCExprContext *expr)
+ {
+ 	asCArray<int> used;
+-	expr->bc.GetVarsUsed(used);
++	expr->GetVarsUsed(used);
+ 	heldVariables.Concatenate(used);
+ 	while( heldVariablesOwner.GetLength() < heldVariables.GetLength() )
+ 		heldVariablesOwner.PushLast(expr);
+@@ -14559,7 +14560,7 @@ int asCCompiler::ProcessPropertyGetSetAccessor(asCExprContext *ctx, asCExprConte
+ 		before.bc.AddCode(&lctx->bc);
+
+ 		asUINT len = reservedVariables.GetLength();
+-		rctx->bc.GetVarsUsed(reservedVariables);
++		rctx->GetVarsUsed(reservedVariables); // Zodiac (altered source)
+ 		before.bc.GetVarsUsed(reservedVariables);
+
+ 		asCDataType dt = asCDataType::CreateObjectHandle(func->objectType, false);
+@@ -15782,7 +15783,7 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char
+ 			// Reserve the variables used in the right expression so the new temporary
+ 			// variable allocated for the left operand isn't accidentally overwritten.
+ 			int l = int(reservedVariables.GetLength());
+-			rctx->bc.GetVarsUsed(reservedVariables);
++			rctx->GetVarsUsed(reservedVariables); // Zodiac (altered source)
+
+ 			// Process the lctx expression as get accessor
+ 			if( ProcessPropertyGetAccessor(lctx, node) < 0 )
+@@ -15800,7 +15801,7 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char
+ 					// Reserve the variables used in the right expression so the new temporary
+ 					// variable allocated for the left operand isn't accidentally overwritten.
+ 					l = int(reservedVariables.GetLength());
+-					rctx->bc.GetVarsUsed(reservedVariables);
++					rctx->GetVarsUsed(reservedVariables); // Zodiac (altered source)
+
+ 					if (engine->ep.allowUnsafeReferences && lctx->type.dataType.IsObject() && (lctx->type.dataType.GetTypeInfo()->flags & asOBJ_VALUE))
+ 					{
+@@ -18640,6 +18641,14 @@ void asCExprContext::Clear()
+ 	next = 0;
+ }
+
++// Zodiac (altered source): the variables of all the code of the expression. The index of a virtual property has
++// its code in property_arg until it is known whether the property is read or written, that is until the call.
++void asCExprContext::GetVarsUsed(asCArray<int> &vars)
++{
++	for( asCExprContext *part = this; part; part = part->property_arg )
++		part->bc.GetVarsUsed(vars);
++}
++
+ bool asCExprContext::IsClassMethod() const
+ {
+ 	if (type.dataType.GetTypeInfo() == 0) return false;
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -151,6 +151,7 @@ struct asCExprContext
+ 	asCExprContext(asCScriptEngine *engine);
+ 	~asCExprContext();
+ 	void Clear();
++	void GetVarsUsed(asCArray<int> &vars); // Zodiac (altered source): those of property_arg too
+ 	bool IsClassMethod() const;
+ 	bool IsGlobalFunc() const;
+ 	void SetLambda(asCScriptNode *funcDecl);
