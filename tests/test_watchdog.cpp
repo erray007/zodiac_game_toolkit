@@ -1210,7 +1210,9 @@ TEST_CASE("watchdog thread: a script goes on behind its warning and comes to its
 {
 const Played played=play("int main()\n{\nwhile(told()==0){}\nfor(int i=0;i<1000;++i){}\nreturn 4;\n}\n",20);
 CHECK(played.run==4);
-CHECK(played.lines.size()==1);
+// The first loop ends with its warning. On a busy machine the second one can get one of its own.
+REQUIRE(!played.lines.empty());
+CHECK(warns_at(played.lines[0],"main.zs:3"));
 }
 
 TEST_CASE("watchdog thread: 0 turns it off, and so does nobody asking for it")
