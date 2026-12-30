@@ -5,6 +5,7 @@
 // - Destructors that run because of an early return, break or continue (cmake/patches/angelscript-early-exit.patch).
 // - Native constructors whose arguments have to be cleaned up behind them (cmake/patches/angelscript-constructed-value.patch).
 // - Calls with output arguments within each other, which also have to give each its own value (cmake/patches/angelscript-output-arguments.patch).
+// - Virtual properties of an object from a handle as output arguments (cmake/patches/angelscript-property-object.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
 #include "script_fixture.hpp"
@@ -398,6 +399,19 @@ props@ global(int n){tick();return g_props;}
 )";
 }
 
+TEST_CASE("a virtual property can be an output argument")
+{
+run_all(accessors+R"(
+void t_plain(){props p,q;outer(p.plain,q.count);same(p.s,OUTER);same(q.n,5);outer_swapped(p.count,q.plain);same(q.s,OUTER);same(p.n,5);}
+void t_objects_by_value(){props p;thing a(3);inner(p.of[a]);same(p.s,INNER+3);same(a.n,3);inner(p.of[make_thing(4)]);same(p.s,INNER+4);inner(p.of[yes()?a:thing(5)]);same(p.s,INNER+3);same(a.n,3);}
+void t_objects_from_handles_beside_each_other(){props p,q,r;array<string> a={""};string s=r.me().at[fill(q.me().plain,a[inner_text(p.me()[0],text(1))])];same(p.s,text(1)+0);same(q.s,INNER);same(a[0],OUTER);same(s,"0");fill(q.me().count,a[inner_text(p.me()[0],text(2))]);same(q.n,6);same(p.s,text(2)+0);}
+int fill(string&out a,string&out b){a=INNER;b=OUTER;tick();return 0;}
+int fill(int&out a,string&out b){a=6;b=OUTER;tick();return 0;}
+int inner_text(string&out a,const string&in b){a=b;tick();return 0;}
+void t_handles(){props p,q;@p.other=q;thing@ a;inner_handle(p.part);same(p.held.n,4);outer_handle(p.next.parts[inner_handle(a)],p.next.plain);same(q.held.n,3);same(q.s,OUTER);same(a.n,4);inner_handle(p.me().parts[index(text(1))]);same(p.held.n,4);inner(p.me(text(1)).next.me().plain);same(q.s,INNER);}
+)");
+}
+
 TEST_CASE("what an argument keeps until after the call stays apart from the object of the method and from the other arguments")
 {
 run_all(accessors+R"(
@@ -416,6 +430,7 @@ void t_place_of_another_argument(){array<string> a={""};number_and_text(index(te
 void number_and_text(int a,const string&in b,string&out c){c=b;tick();}
 void joined(const string&in a,const string&in b,string&out c){c=a+b;tick();}
 // A property that gives a reference to an object keeps its own object and its index until after the call.
+void t_object_of_a_reference(){array<string> a={""};refer(made(1).same,a[made(2).n-2]);same(a[0],text(1));}
 void refer(props&inout a,string&out b){b=a.s;tick();}
 // Two arguments with outputs of their own, whose temporary objects need places that none of the arguments has.
 void t_outputs_of_every_argument(){array<string> a={""},b={""},c={""};string s,t,u;all_out(hold_out(text(1),s),a[inner_length(text(2),b[inner(t)])],hold_out(text(3),c[inner(u)]));same(s+a[0]+b[0]+c[0]+t+u,text(1)+text(1)+text(3)+text(2)+text(3)+INNER+INNER);}

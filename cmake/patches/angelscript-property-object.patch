@@ -1,0 +1,25 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-constructed-value.patch.
+
+take(find().name), where the argument is an output argument (&out), name a virtual property and find() gives a handle, compiled to code that
+released the object twice, or failed an assertion of a debug build of the engine. The temporary variable that keeps the object is released by the
+assignment to the property, and ProcessDeferredParams released it once more. It now does so only when there was nothing to assign to.
+In a release build of the engine the second release found an empty variable, unless something else had got its place by then.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -12884,9 +12884,10 @@ void asCCompiler::ProcessDeferredParams(asCExprContext *ctx, bool processOnlyOut
+ 					Error(TXT_ARG_NOT_LVALUE, outParam.argNode);
+
+ 				ReleaseTemporaryVariable(outParam.argType, &ctx->bc);
+-			}
+
+-			ReleaseTemporaryVariable(expr->type, &ctx->bc);
++				// Zodiac (altered source): only here, as an assignment releases what the expression holds, e.g. the object of a virtual property
++				ReleaseTemporaryVariable(expr->type, &ctx->bc);
++			}
+
+ 			// Delete the original expression context
+ 			DropVariablesOf(expr); // Zodiac (altered source)
