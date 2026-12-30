@@ -818,8 +818,9 @@ CHECK(game.lines==Lines{warning(12),warning(12,2500),warning(21,25000)});
 
 TEST_CASE("watchdog: a loop that never ends is reported around a place that was slow for 100 times the limit before")
 {
-// In a function it calls, and in its own.
+// In a function it calls, also when the check comes in what that one calls, and in its own.
 CHECK(first_lines("void find(int n){\nfor(int i=0;i<n;++i)\npass(10);\n}\nvoid main()\n{\nfind(3000);\nwait(5);\nwhile(true){\nfind(2);\n}\n}\n",4)==Lines{warning(2),warning(2,2500),warning(2,25000),warning(9,25000)});
+CHECK(first_lines("void one(){\npass(5);\npass(5);\n}\nvoid find(int n){\nfor(int i=0;i<n;++i)\none();\n}\nvoid main()\n{\nfind(3000);\nwait(5);\nwhile(true){\nfind(2);\n}\n}\n",4)==Lines{warning(6),warning(6,2500),warning(6,25000),warning(13,25000)});
 CHECK(first_lines("void main()\n{\nint n=3000;\nwhile(true){\nfor(int i=0;i<n;++i)\npass(10);\nif(n==3000)wait(5);\nn=2;\n}\n}\n",4)==Lines{warning(5),warning(5,2500),warning(5,25000),warning(4,25000)});
 }
 
