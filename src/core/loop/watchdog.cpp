@@ -30,6 +30,7 @@ constexpr std::size_t check_count=std::size(checks);
 // How long a check of each grade traces, in halves of the limit. After 100 times the limit the script is most likely stuck, so finding a loop
 // with long rounds matters more than its speed.
 constexpr std::int64_t trace_halves[]{1,8,40};
+constexpr int last_grade=2;
 // Native code that called the same function this often again is in a loop. Twice can also be f()+f()+f() in one statement, but then the line
 // is that statement's, and no wrong one to name.
 constexpr std::uint32_t native_rounds=2;
@@ -403,12 +404,13 @@ narrow(frames,count==frames.size()?count-1:count,check);
 if(phase==Phase::sampling)return false;
 const int grade=checks[check&((1u<<check_bits)-1)].grade;
 const std::size_t known=known_frame(frames,count,grade);
-if(known<count&&(grade==0||known==count-1)){
+if(known<count&&(grade==0||(grade<last_grade&&known==count-1))){
 settled_.store(check<<phase_bits,std::memory_order_relaxed);
 return false;
 }
 // Of a stack that is too deep, the frame behind the last but one is not the function it calls.
-start_trace(known==count?0:known+2==frames.size()?frames[known].depth+1:frames[known+1].depth);
+start_trace(known==count||grade==last_grade?0:known+2==frames.size()?frames[known].depth+1:frames[known+1].depth);
+from_known_=known<count&&grade==last_grade;
 trace(context,coroutine);
 if(phase==Phase::tracing)return true;
 decide();
@@ -427,18 +429,29 @@ tracing_=false;
 settled_.store(placed_<<phase_bits,std::memory_order_relaxed);
 const Check& due=checks[placed_&((1u<<check_bits)-1)];
 const Loop& loop=has_longest_&&longest_.steps()>loop_.steps()?longest_:loop_;
-if(has_loop_&&2*loop.steps()>=steps_&&(loop.place.depth<=place_.depth||!came_back_))place_=loop.place;
+const bool looped=has_loop_&&2*loop.steps()>=steps_&&(loop.place.depth<=place_.depth||!came_back_);
+if(!looped&&from_known_)return;
+if(looped)place_=loop.place;
 else if(came_back_)place_.frames[place_.depth].line=place_.first;
 place_.grade=due.grade;
+place_.looped=looped;
 bool known=false;
 bool kept=false;
 for(Place& place:known_){
 if(overlap(place,place_)){
+if(due.grade==0){
+known=true;
+// One that was reported for longer stays as it is: what it grew by was not.
+if(place.grade>0)continue;
+place.first=std::min(place.first,place_.first);
+place.last=std::max(place.last,place_.last);
+}else if(looped?place.looped&&place.first==place_.first:!place.looped){
 known=known||place.grade>=due.grade;
 kept=true;
 place.first=std::min(place.first,place_.first);
 place.last=std::max(place.last,place_.last);
 place.grade=std::max(place.grade,due.grade);
+}
 }else if(due.grade==0&&(within(place,place_)||within(place_,place)))known=true;
 }
 if(known)return;

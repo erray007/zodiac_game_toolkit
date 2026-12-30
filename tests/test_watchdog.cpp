@@ -748,18 +748,20 @@ CHECK(other.run("void load(int n){\nfor(int i=0;i<n;++i)\npass(10);\n}\nvoid mai
 CHECK(other.lines.size()<=6);
 }
 
-TEST_CASE("watchdog: what is slow in every turn is traced in the first turn, and later only until it comes back to the known place")
+TEST_CASE("watchdog: what is slow in every turn is traced in the first turn, and later only until it comes back to the known place, or after 100 times the limit")
 {
 struct Case{
 const char* load;
 Lines lines;
 // How often one() is called in one round of the known loop.
 int round;
+// And while a check at 100 times the limit traces, when there is one: 20 times the limit.
+int last=0;
 };
 const Case cases[]={
 // In a function that the loop calls, for 10 and for 100 times the limit.
 {"void parse(){\nfor(int i=0;i<5;++i)\none();\n}\nvoid load(){\nfor(int i=0;i<200;++i)\nparse();\n}\n",{warning(6),warning(6,2500)},5},
-{"void parse(){\nfor(int i=0;i<5;++i)\none();\n}\nvoid load(){\nfor(int i=0;i<1300;++i)\nparse();\n}\n",{warning(6),warning(6,2500),warning(6,25000)},5},
+{"void parse(){\nfor(int i=0;i<5;++i)\none();\n}\nvoid load(){\nfor(int i=0;i<1300;++i)\nparse();\n}\n",{warning(6),warning(6,2500),warning(6,25000)},5,1000},
 // In one that native code calls.
 {"bool less(const int&in a,const int&in b){\none();\nreturn a<b;\n}\nvoid load(){\narray<int> a;\nfor(int i=0;i<200;++i)a.insert_last(i*77%200);\na.sort(less);\n}\n",{warning(8),warning(8,2500)},1},
 // On a context of its own.
@@ -788,8 +790,8 @@ Lines all=each.lines;
 all.push_back(warning(static_cast<int>(std::count(source.begin(),source.end(),'\n'))+1));
 CHECK(game.lines==all);
 CHECK(traced[0]>=100);
-// At each length that is known, for a round at most.
-for(std::size_t later=1;later<traced.size();++later)CHECK(traced[later]<=2*each.round);
+// At 10 times the limit, for a round at most.
+for(std::size_t later=1;later<traced.size();++later)CHECK(traced[later]<=2*each.round+each.last);
 }
 }
 
@@ -812,6 +814,80 @@ game.on_line=[&]{if(game.lines.size()==3)game.scheduler.request_stop();};
 CHECK(game.run("bool hang=false;\nbool done=false;\nvoid parse(){\npass(5);\npass(5);\nif(hang&&watched()){\ndone=true;\npass(23000);\n}\n}\nvoid load(){\nfor(int i=0;i<260&&!done;++i)\nparse();\n}\n"
 "void main()\n{\nload();\nwait(5);\nhang=true;\nload();\nwhile(true)\npass(1);\n}\n")==MainEnd::stopped);
 CHECK(game.lines==Lines{warning(12),warning(12,2500),warning(21,25000)});
+}
+
+TEST_CASE("watchdog: a loop that never ends is reported around a place that was slow for 100 times the limit before")
+{
+// In a function it calls, and in its own.
+CHECK(first_lines("void find(int n){\nfor(int i=0;i<n;++i)\npass(10);\n}\nvoid main()\n{\nfind(3000);\nwait(5);\nwhile(true){\nfind(2);\n}\n}\n",4)==Lines{warning(2),warning(2,2500),warning(2,25000),warning(9,25000)});
+CHECK(first_lines("void main()\n{\nint n=3000;\nwhile(true){\nfor(int i=0;i<n;++i)\npass(10);\nif(n==3000)wait(5);\nn=2;\n}\n}\n",4)==Lines{warning(5),warning(5,2500),warning(5,25000),warning(4,25000)});
+}
+
+TEST_CASE("watchdog: a loop that never ends is reported within a place that was slow for 100 times the limit before")
+{
+// In its own function, where the loop around it is the known one, and beside a loop of it that was slow.
+CHECK(first_lines("bool hang=false;\nvoid main()\n{\nfor(int turn=0;turn<2;++turn){\nfor(int i=0;i<3000;++i){\npass(10);\nwhile(hang)\npass(1);\n}\nwait(5);\nhang=true;\n}\n}\n",4)==Lines{warning(5),warning(5,2500),warning(5,25000),warning(7,25000)});
+const Lines lines=first_lines("int slow=0;\nint hang=0;\nvoid work(){\nfor(int i=0;i<2;++i){\npass(1);\nwhile(hang>0){pass(1);check_time();}\n\nfor(int j=0;j<slow;++j)\npass(10);\n}\n}\nvoid main()\n{\nfor(int i=0;i<130;++i)work();\nwait(5);\nfor(int i=0;i<500;++i)work();\nwait(5);\nslow=1500;\nwork();\nwait(5);\nhang=1;\nwork();\n}\n",100,70);
+CHECK(std::count(lines.begin(),lines.end(),warning(6,25000))==1);
+}
+
+TEST_CASE("watchdog: a known place that was seen as a part of another loop for a short time does not hide that loop when it never ends")
+{
+// The loop in line 3 is slow by itself, then the one around it for 400 ms, mostly in line 5, then that one never ends.
+CHECK(first_lines("void work(int rounds,int n,int rest){\nfor(int r=0;r!=rounds;++r){\nfor(int i=0;i<n;++i)\npass(10);\npass(rest);\n}\n}\nvoid main()\n{\nwork(1,3000,0);\nwait(5);\nwork(100,0,4);\nwait(5);\nwork(-1,0,4);\n}\n",5)==Lines{warning(3),warning(3,2500),warning(3,25000),warning(2,2500),warning(2,25000)});
+}
+
+TEST_CASE("watchdog: lines that were seen of a function without a loop do not hide one of its loops when it never ends")
+{
+// Line 3 is over after 24.8 seconds, so it is the first one that the check at 25 seconds sees. That is the line of the loop, too.
+std::string load="bool hang=false;\nvoid load(){\npass(11000);pass(500);pass(13300);while(hang){pass(1);check_time();}\n";
+for(int i=0;i<40;++i)load+="pass(500);\n";
+const Lines lines=first_lines(load+"}\nvoid main()\n{\nload();\nwait(5);\nhang=true;\nload();\n}\n",100,150);
+CHECK(std::count(lines.begin(),lines.end(),warning(5,25000))==1);
+CHECK(std::count(lines.begin(),lines.end(),warning(3,25000))==1);
+}
+
+TEST_CASE("watchdog: a loop is reported at 100 times the limit although only a line in it was before, when its rounds were too long")
+{
+const Lines lines=first_lines("void work(int rounds,int n){\nfor(int r=0;r!=rounds;++r){\npass(n);\npass(n);\npass(n);\npass(n);check_time();\n}\n}\nvoid main()\n{\nwork(120,8);\nwait(5);\nwork(2,4000);\nwait(5);\nwork(-1,5);\n}\n",100,75);
+REQUIRE(lines.size()>=3);
+CHECK(lines[1]==warning(2,2500));
+CHECK(lines[2]!=warning(2,25000));
+CHECK(lines.back()==warning(2,25000));
+}
+
+TEST_CASE("watchdog: a loop with long rounds in what a known place calls is reported at 10 times the limit by a line within it")
+{
+CHECK(first_lines("bool hang=false;\nvoid search(){\nwhile(hang){\npass(1500);\npass(1500);\n}\n}\nvoid load(){\nfor(int i=0;i<300;++i){\npass(10);\nsearch();\n}\n}\nvoid main()\n{\nload();\nwait(5);\nhang=true;\nload();\n}\n",3)==Lines{warning(9),warning(9,2500),warning(3,2500)});
+}
+
+TEST_CASE("watchdog: work without a loop that is slow for 10 times the limit in every turn gives one line for it, not one for each line it is seen at")
+{
+std::string source="void load(int first){\npass(first);\n";
+for(int i=0;i<16;++i)source+="pass(250);\n";
+WatchFixture game;
+CHECK(game.run(source+"}\nvoid main()\n{\nfor(int turn=0;turn<20;++turn){\nload(1000-turn*50);\nwait(5);\n}\n}\n")==MainEnd::finished);
+CHECK(std::count_if(game.lines.begin(),game.lines.end(),[](const std::string& line){return line.find("than 2500 ms")!=std::string::npos;})==1);
+}
+
+TEST_CASE("watchdog: work that is slow for 100 times the limit in every turn gives no line twice, and none that is only a sample")
+{
+// The known loop is in line 5. In the later turns a round of it takes longer than is traced, so the tracing sees only what it calls: a loop,
+// which gets its lines once, or no loop and another line in each turn.
+struct Case{
+const char* part;
+std::size_t most;
+};
+for(const Case& one:{Case{"for(int i=0;i<n;++i)pass(10);",5},Case{"pass(n);\npass(n);\npass(n);\npass(n);\npass(n);\npass(n);\npass(n);\npass(n);\npass(n);\npass(n);",3}}){
+CAPTURE(one.part);
+WatchFixture game;
+CHECK(game.run("void main()\n{\nload(3000,1,0);\nwait(5);\nfor(int turn=0;turn<12;++turn){\nload(6,550,turn*370);\nwait(5);\n}\n}\nvoid load(int rounds,int n,int first){\npass(first);\nfor(int i=0;i<rounds;++i)\npart(n);\n}\nvoid part(int n){\n"+std::string(one.part)+"\n}\n")==MainEnd::finished);
+const Lines& lines=game.lines;
+CHECK(std::count_if(lines.begin(),lines.end(),[](const std::string& line){return line.find("than 25000 ms")!=std::string::npos;})<=(one.most==5?2:1));
+Lines sorted=lines;
+std::sort(sorted.begin(),sorted.end());
+CHECK(std::adjacent_find(sorted.begin(),sorted.end())==sorted.end());
+}
 }
 
 TEST_CASE("watchdog: a loop in a function that is called again and again is named, though each call is short")

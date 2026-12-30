@@ -16,8 +16,10 @@
 // - The first ones, and those between, say what is new: a place near no other one that was reported (near).
 // - Those at 10 and at 100 times the limit (grade) say it also of a place that is known, unless that very place was reported for so long a
 //   time before. So a loop that never ends is reported even where a short one was, a load of some seconds in every turn is not reported in
-//   every turn, and one loop that never ends gives three lines, not a stream. Within such a place, or around it, something else that never
-//   ends is reported at the next of these times at the latest, as long as the place was not reported at 100 times the limit itself.
+//   every turn, and one loop that never ends gives three lines, not a stream. A loop is that very place when it begins at the same line, so
+//   another one that never ends, within a known place or around it, is reported at 100 times the limit at the latest. That can take so long
+//   when the script works mostly in a place that was reported at 10 times the limit before. Only when that place was reported at 100 times
+//   the limit, and one round of the other loop takes longer than the tracing sees, there is no line.
 //
 // How the time is measured: the game's thread only counts up a number when a stretch begins and when it ends (begin, end), so a script that is
 // never slow pays for two stores and a look a turn. Another thread (WatchdogThread) looks at that number eight times within the limit, but
@@ -36,8 +38,11 @@
 //   without waiting, so its first line is the one to name. A jump back alone is not enough: a loop that waits in every round has one in each
 //   turn, too. Native code that calls the same function again and again, such as a sort, is a loop as well, at the line that calls it.
 //   The tracing is left out where the script is at a known place, so one that is slow in every turn is not slowed down further each time. In
-//   a function that a known place calls, a graded check cannot tell at once whether that is the usual work or something that never ends. So
-//   it traces, and stops when the script comes back to the place (back_at_known_), which takes one round of that loop at most.
+//   a function that a known place calls, the check at 10 times the limit cannot tell at once whether that is the usual work or something that
+//   never ends. So it traces, and stops when the script comes back to the place (back_at_known_), which takes one round of that loop at most.
+//   The check at 100 times the limit always traces to its end, because it is the last that reports a known place: a loop around it may never
+//   end. When it began at a place that was reported for so long before, it reports only a loop, not a sampled line, which would be another
+//   one in each turn (from_known_).
 // - deciding (decide): the loop that took the most statements, when that was at least half of them all, unless the samples show that the
 //   function around it came back to an earlier line, which means a round that takes longer than the tracing. Then that function is named, by the
 //   first of its lines seen. Without such a loop, it is the line the last sample was at. The end of the stretch decides at once.
@@ -117,6 +122,8 @@ int first;
 int last;
 // The highest grade it was reported at.
 int grade;
+// Whether it is a loop, and not only the lines that were seen of a function.
+bool looped;
 };
 // A statement that the script jumped back to, and where from and at which step it last did.
 struct Head{
@@ -221,6 +228,8 @@ std::uint32_t live_depth_=0;
 // left it since, be it for the next call.
 std::uint32_t inside_known_=0;
 bool back_at_known_=false;
+// Whether the tracing began at a place that was reported at 100 times the limit before, so that only a loop is worth a line.
+bool from_known_=false;
 // How many statements the tracing has seen, the latest loop, and the longest of those that were over before it began.
 std::uint64_t steps_=0;
 bool has_loop_=false;
