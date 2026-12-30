@@ -10,10 +10,11 @@
 // - Random scripts against a model: functions with blocks, loops, switches, try and catch, calls (nested ones from native code too), value types
 //   on the stack, reference types with destructors, handles, strings, arrays and temporary objects, and exceptions from script functions,
 //   constructors, native functions and the engine itself (null handles, divisions, powers, indexes) at random places, also in the middle of an
-//   expression: in conditional expressions passed by value, in output arguments, in && and || and in the conditions of loops. Each script is
-//   generated together with a C++ function that does the same on C++ objects, whose lifetimes the compiler takes care of. Between any two
-//   statements both write down which objects are alive. Then the script runs a few times more and is stopped each time at another step, also in
-//   a destructor, or suspended there: everything has to be destroyed once.
+//   expression: in conditional expressions passed by value, in output arguments, in && and || and in the conditions of loops. What is read and
+//   what an output argument is written to can be a virtual property, with and without an index. Each script is generated together with a C++
+//   function that does the same on C++ objects, whose lifetimes the compiler takes care of. Between any two statements both write down which
+//   objects are alive. Then the script runs a few times more and is stopped each time at another step, also in a destructor, or suspended
+//   there: everything has to be destroyed once.
 //   ZODIAC_EXCEPTION_SEEDS=<first>:<count> runs other seeds than the fixed ones, for a longer search.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
 #include "script_fixture.hpp"
@@ -287,6 +288,24 @@ array<int>@ maybe_zeros(int site){if(pick(site))return null;return zeros;}
 int number_of(const mark&in a,mark b){return a.number;}
 string cut(const string&in joined,int n){return text(n);}
 )";
+// Virtual properties and index accessors that lead to the element of an array: view_mark, view_thing and view_text. Those with an index get it
+// as a number, a string or an object by value, and none looks at it.
+std::string views()
+{
+std::string all;
+for(const char* name:{"mark","thing","text"}){
+const std::string type=std::string(name)=="text"?"string":name;
+const std::string read="{return held[0];}\n";
+const std::string write="{held[0]=v;}\n";
+all+="class view_"+std::string(name)+"\n{\narray<"+type+">@ held;\nview_"+name+"(array<"+type+">@ a){@held=a;}\nview_"+name+"@ me(){return this;}\nview_"+name+"@ me(const string&in a){return this;}\n";
+all+=type+" get_it() const property"+read+"void set_it(const "+type+"&in v) property"+write;
+all+=type+" get_at(int i) const property"+read+"void set_at(int i,const "+type+"&in v) property"+write;
+all+=type+" get_by(const string&in i) const property"+read+"void set_by(const string&in i,"+type+" v) property"+write;
+all+=type+" get_of(thing i) const property{i=thing(9);return held[0];}\nvoid set_of(thing i,"+type+"&in v) property{i=thing(9);held[0]=v;}\n";
+all+=type+" get_opIndex(int i) const property"+read+"void set_opIndex(int i,const "+type+"&in v) property"+write+"}\n";
+}
+return all;
+}
 
 // A script from source, from bytecode, and from bytecode without debug info.
 struct Forms{
@@ -299,7 +318,7 @@ REQUIRE(fixture.engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES,!line_cue
 }
 void build(const std::string& body)
 {
-modules=zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,std::string(prelude)+body);
+modules=zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,std::string(prelude)+views()+body);
 }
 // Runs "void main()" of one of the three, or another function. The world then ends with the result and what is still alive.
 void run(asIScriptModule* module,World& into,const char* function="main")
@@ -883,14 +902,70 @@ before_+=type_name+" "+name+"="+made+";\n";
 before_execute_.push_back([=](Frame& frame){frame.places[at]=frame.make(kind,n);return Flow::next;});
 return {name,[](Frame&){}};
 }
-const Amount index=depth>0&&chance(50)?filled(depth):amount(depth);
 before_+="array<"+type_name+"> "+name+"={"+made+"};\n";
 before_execute_.push_back([=](Frame& frame){
 frame.places[at]=frame.make(kind_array,0);
 frame.places[at]->parts.push_back(frame.make(kind,n));
 return Flow::next;
 });
+if(chance(50))return property_of(kind,name,depth);
+const Amount index=index_amount(depth);
 return {name+"["+index.text+"*0]",[=](Frame& frame){index.evaluate(frame);}};
+}
+Amount index_amount(int depth)
+{
+return depth>0&&chance(50)?filled(depth):amount(depth);
+}
+// The element of this array as a virtual property of a view of it, which has a variable or comes from a call. Its getter or setter is called
+// only where the expression's value is needed or assigned, and until then the engine keeps the code of its index apart.
+Target property_of(int kind,const std::string& array,int depth)
+{
+const std::string view="view_"+std::string(helpers[kind]);
+const std::string name="w"+array;
+before_+=view+" "+name+"("+array+");\n";
+Target made{name,[](Frame&){}};
+if(chance(30))made.text+=".me()";
+else if(depth>0&&chance(50)){
+const Expression one=expression(kind_text,depth-1);
+made={name+".me("+one.text+")",[=](Frame& frame){one.evaluate(frame);}};
+}
+const auto behind=[&](const std::string& text,std::function<void(Frame&)> evaluate){
+return Target{made.text+text,[first=made.evaluate,evaluate=std::move(evaluate)](Frame& frame){first(frame);evaluate(frame);}};
+};
+switch(below(5)){
+case 0:return behind(".it",[](Frame&){});
+case 1:{
+const Expression index=expression(kind_text,depth-1);
+return behind(".by["+index.text+"]",[=](Frame& frame){index.evaluate(frame);});
+}
+case 2:{
+const Expression index=chance(50)?shared_thing(depth-1):argument(kind_thing,depth-1);
+return behind(".of["+index.text+"]",[=](Frame& frame){frame.copy(index.evaluate(frame));});
+}
+default:{
+const Amount index=index_amount(depth);
+return behind((chance(50)?".at[":"[")+index.text+"]",[=](Frame& frame){index.evaluate(frame);});
+}
+}
+}
+// The object that such a property gives.
+Expression property(int kind,int depth)
+{
+const int n=number();
+const std::string name="o"+std::to_string(site());
+const auto at=static_cast<std::size_t>(places_++);
+const std::string type_name=names[kind];
+before_+="array<"+type_name+"> "+name+"={"+(kind==kind_text?"text":type_name)+"("+std::to_string(n)+")};\n";
+before_execute_.push_back([=](Frame& frame){
+frame.places[at]=frame.make(kind_array,0);
+frame.places[at]->parts.push_back(frame.make(kind,n));
+return Flow::next;
+});
+const Target from=property_of(kind,name,depth);
+return {from.text,[=](Frame& frame){
+from.evaluate(frame);
+return frame.make(kind,n);
+}};
 }
 // The number of a call that has &out parameters.
 Amount filled(int depth)
@@ -1059,9 +1134,15 @@ Expression returned()
 {
 return current_->result==kind_text&&chance(60)?kept_text(2):expression(current_->result,2);
 }
+// For a parameter that is no handle: what a virtual property gives is constant, so no handle can be made of it.
+Expression argument(int kind,int depth)
+{
+return kind==kind_thing&&depth>0&&!nothing_before_&&chance(20)?property(kind,depth):expression(kind,depth);
+}
 // An expression that gives an object of this kind, for a variable, an argument or nothing at all. It may throw, but writes no trace.
 Expression expression(int kind,int depth)
 {
+if(depth>0&&!nothing_before_&&(kind==kind_mark||kind==kind_text)&&chance(10))return property(kind,depth);
 const std::string name=helpers[kind];
 const Amount n=amount(depth);
 const Amount s=place_of(site(),depth);
@@ -1110,14 +1191,14 @@ const Expression one=expression(kind,depth-1);
 const Expression other=expression(kind,depth-1);
 return {"("+which.text+"?"+one.text+":"+other.text+")",[=](Frame& frame){return (which.evaluate(frame)?one:other).evaluate(frame);}};
 }
-const Expression first=choice==5&&kind==kind_thing&&chance(70)?shared_thing(depth-1):expression(kind,depth-1);
+const Expression first=choice==5&&kind==kind_thing&&chance(70)?shared_thing(depth-1):argument(kind,depth-1);
 // What some of these do to their parameter must not reach the variable it came from.
 if(choice==5)return {(kind==kind_counted||chance(40)?"pass_":chance(60)?"take_":"spoil_")+name+"("+first.text+end,[=](Frame& frame){
 Ref value=first.evaluate(frame);
 frame.risk(s.evaluate(frame));
 return kind==kind_counted?value:frame.copy(value);
 }};
-const Expression second=expression(kind,depth-1);
+const Expression second=argument(kind,depth-1);
 return {"first_"+name+"("+first.text+","+second.text+end,[=](Frame& frame){
 Ref value=first.evaluate(frame);
 second.evaluate(frame);
