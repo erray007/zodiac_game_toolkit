@@ -49,6 +49,33 @@ The range rules are the same for every method:
 
 Arrays of `bool`, integer, `float`, `double`, enum and `string` elements are searched, compared and sorted directly in native code. Arrays of other types use the type's `opEquals` and `opCmp` methods. While such a search, comparison or sort runs (`opEquals` and `opCmp` are script code), the array may not shrink: `remove_at`, `remove_last`, `remove_range`, `clear`, a shrinking `resize` and an assignment throw `the array changed while it was searched` or `the array changed while it was sorted` and change nothing.
 
+Some objects cannot be copied: a `file` or a `pack`; an object of a class whose `opAssign` for its own type is deleted, or that has an `opAssign` for other types only; and an object of a class that inherits from such a class or has such an object as a member. A script that copies one (`a = b`, a parameter or a result by value) does not compile, and the message names the class, says why and what to write. Most often that is one of these two in your class, copying what a copy should have: the constructor `enemy(const enemy&in other)` or the method `enemy& opAssign(const enemy&in other)`. An array of such a class works as long as nothing copies its elements: `resize` it and fill the elements in place, or use an array of handles. The methods that store or make a copy (`insert_last`, `insert_at`, `slice`, `=` and the factory with a value) throw the same text as an exception, and nothing changes. With the constructor alone you can make new objects (`enemy b = a;`), but `b = a` for an object or an array that is there already needs the `opAssign`.
+
+```angelscript
+class enemy
+{
+int health = 10;
+file sounds; // A file cannot be copied, so an enemy cannot either.
+}
+void main()
+{
+array<enemy> pack_of_wolves(3); // Makes new ones: no copy.
+pack_of_wolves[1].health = 5;
+array<enemy@> all;
+all.insert_last(pack_of_wolves[1]); // A handle to the same enemy: no copy.
+try
+{
+pack_of_wolves.insert_last(all[0]);
+}
+catch
+{
+// "An object of class 'enemy' cannot be copied: its member 'sounds' of type 'file' cannot be assigned. Give 'enemy' the constructor
+// 'enemy(const enemy &in)' or the method 'enemy &opAssign(const enemy &in)'"
+string reason = exception_info();
+}
+}
+```
+
 [Back to contents](#contents)
 
 ### class array
@@ -170,7 +197,7 @@ array<T>& array<T>::opAssign(const array<T>&in)
 `a = b` makes `a` hold a copy of every element of `b`: values are copied, and handle elements are copied as handles to the same objects.
 
 - Returns: the array itself.
-- Errors: `out of memory`; the busy-array texts of [About arrays](#about-arrays).
+- Errors: `out of memory`; the texts of [About arrays](#about-arrays) for elements that cannot be copied and for a busy array.
 
 ```angelscript
 void main()

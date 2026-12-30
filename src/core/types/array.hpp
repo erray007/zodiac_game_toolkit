@@ -37,7 +37,9 @@
 //   T[] works) with native calling conventions, keeping the add-on's template callback, type-info cache (opCmp/opEquals
 //   found once per instance), garbage-collector behaviours (reference count, flag, enumerate and release references; an
 //   instance is only garbage collected when its elements can form cycles) and copy semantics (opAssign copies elements:
-//   values by their opAssign, handles by reference). Script API: factories array<T>(), array<T>(int length) explicit,
+//   values by their opAssign, handles by reference). Elements that cannot be copied or assigned (asOBJ_SCRIPT_NOT_ASSIGNABLE,
+//   cmake/patches/angelscript-not-copyable.patch) raise the engine's text where a copy would be made, and the array stays as
+//   it was. Script API: factories array<T>(), array<T>(int length) explicit,
 //   array<T>(int length, const T &in value), initializer lists {a, b, c}; T &opIndex(int) (and const), foreach with value and
 //   int index, opAssign, opEquals, length, empty, resize, reserve, clear, insert_at(index, value), insert_at(index, array),
 //   insert_last, remove_at, remove_last, remove_range(start, count=-1), find(value, start=0), find_by_ref(handle, start=0),

@@ -61,6 +61,9 @@ asIScriptFunction* handle_assign=nullptr;
 int compare_result=0;
 int equals_result=0;
 bool strings=false;
+// An element type of the engine's own without an opAssign. (A script class says so by asOBJ_SCRIPT_NOT_ASSIGNABLE, which is not known yet
+// when the script that is being compiled first uses the array.)
+bool unassignable=false;
 };
 
 namespace {
@@ -175,6 +178,13 @@ const std::string name=sub_type->GetName();
 cache.handle_assign=sub_type->GetMethodByDecl((name+"& opHndlAssign(const "+name+"&in)").c_str());
 }
 catch(...){
+}
+}else if(!handles&&!(sub_type->GetFlags()&(asOBJ_SCRIPT_OBJECT|asOBJ_POD))){
+cache.unassignable=true;
+for(asUINT index=0;index<sub_type->GetMethodCount();++index){
+asIScriptFunction* function=sub_type->GetMethodByIndex(index);
+int parameter_type_id=0;
+if(function->GetParamCount()==1&&std::strcmp(function->GetName(),"opAssign")==0&&function->GetParam(0,&parameter_type_id)>=0&&(parameter_type_id&~(asTYPEID_OBJHANDLE|asTYPEID_HANDLETOCONST))==sub_type_id)cache.unassignable=false;
 }
 }
 }
@@ -992,9 +1002,15 @@ if(count)std::memcpy(data_,other.data_,static_cast<std::size_t>(count)*element_s
 count_=count;
 return *this;
 }
-resize(static_cast<int>(other.count_));
 asIScriptEngine* owner=engine();
 asITypeInfo* element_type=sub_type();
+// Elements that cannot be assigned: the engine raises why, before the array changes. (Assigned to itself, the object stays as it is.)
+if(other.count_&&kind_!=Kind::handle&&((element_type->GetFlags()&asOBJ_SCRIPT_NOT_ASSIGNABLE)||(cache_&&cache_->unassignable))){
+void* const element=load_pointer(other.slot(0));
+owner->AssignScriptObject(element,element,element_type);
+return *this;
+}
+resize(static_cast<int>(other.count_));
 // Bounds are read again on every element: releases and assignments may run script code that changes either array.
 for(std::uint32_t index=0;index<count_&&index<other.count_;++index){
 if(kind_==Kind::handle){

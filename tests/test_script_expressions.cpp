@@ -5,6 +5,7 @@
 // - Copies that the engine makes of an object of a script loaded from bytecode (cmake/patches/angelscript-loaded-copies.patch).
 // - An object of a derived class in an array's list (cmake/patches/angelscript-list-element.patch).
 // - An opAssign that a class gets from a mixin class (cmake/patches/angelscript-mixin-assignment.patch).
+// - Copies of an object of a class that cannot be copied (cmake/patches/angelscript-not-copyable.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -30,12 +31,13 @@ int number_in(const string&in a){for(int n=0;n<10;++n)if(a==text(n))return n;ret
 bool yes(){return true;}
 bool no(){return false;}
 )";
-// Runs "void main()" of the script in every form and expects these notes.
-void expect(const std::string& body,const std::string& notes)
+// Runs "void main()" of the script in every form and expects these notes. prepare can register more for the script.
+void expect(const std::string& body,const std::string& notes,void (*prepare)(asIScriptEngine*)=nullptr)
 {
 for(const bool line_cues:{true,false}){
 ScriptFixture fixture;
 REQUIRE(fixture.engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES,!line_cues)>=0);
+if(prepare)prepare(fixture.engine);
 for(asIScriptModule* module:zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,std::string(prelude)+body)){
 CAPTURE(body);
 CAPTURE(line_cues);
@@ -256,6 +258,251 @@ TEST_CASE("a mixin class can bring the opAssign of the class that includes it")
 for(const std::string own:{"","counted& opAssign(int k){n=k;return this;}"})
 expect("mixin class counting{int n;counted& opAssign(const counted&in o){n=o.n+1;return this;}}class counted:counting{"+own+"}class from_counted:counted{}class holder{counted c;}\n"
 "void main(){counted a,b;a.n=1;b=a;from_counted c,d;c.n=3;d=c;holder e,f;e.c.n=6;f=e;array<counted> l(1);l[0]=a;note(\"\"+b.n+d.n+f.c.n+l[0].n);}","2472");
+}
+
+namespace {
+// Classes whose objects cannot be assigned, each with an int n: by their own hand, through a base class and through a member. Those of the first
+// part can be copied by their copy constructor, which AngelScript makes when the script has none; those of the second cannot be copied at all.
+constexpr std::string_view uncopyable=R"(
+class holds_other{other f;int get_n()const property{return f.n;}void set_n(int v)property{f.n=v;}}
+class other{int n;other& opAssign(int k){n=k;return this;}}
+class from_other:other{string s=text(1);}
+class unassignable{int n;unassignable& opAssign(const unassignable&in)delete;}
+class from_unassignable:unassignable{string s=text(1);}
+class holds_unassignable{string s=text(1);unassignable f;int get_n()const property{return f.n;}void set_n(int v)property{f.n=v;}}
+class constructed{int n;constructed(){}constructed(const constructed&in o){n=o.n;}constructed& opAssign(const constructed&in)delete;}
+
+class holds_unique{string s=text(1);unique f;int get_n()const property{return f.n;}void set_n(int v)property{f.n=v;}}
+class from_holder:holds_unique{int m;}
+class unique{int n;string s=text(1);unique(){++g_live;}~unique(){--g_live;}unique(const unique&in)delete;unique& opAssign(const unique&in)delete;}
+class from_unique:unique{int m;}
+int g_live=0;
+)";
+const std::vector<std::string> only_constructed{"other","from_other","holds_other","unassignable","from_unassignable","holds_unassignable","constructed"};
+const std::vector<std::string> never_copied{"unique","from_unique","holds_unique","from_holder"};
+// Puts name in place of $.
+std::string with_name(std::string_view text,const std::string& name)
+{
+std::string all;
+for(const char letter:text)letter=='$'?all.append(name):all.append(1,letter);
+return all;
+}
+// The script must not compile, and one of the engine's messages must be this one.
+void refuse(const std::string& body,const std::string& message)
+{
+CAPTURE(body);
+ScriptFixture fixture;
+asIScriptModule* const module=fixture.engine->GetModule("source",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("source",(std::string(prelude)+body).c_str())>=0);
+CHECK(module->Build()<0);
+if(!fixture.messages.contains(": "+message+"\n"))CHECK(fixture.messages==message);
+}
+std::string give_assignment(const std::string& name)
+{
+return with_name(". Give '$' the method '$ &opAssign(const $ &in)'",name);
+}
+std::string give_copy(const std::string& name)
+{
+return with_name(". Give '$' the constructor '$(const $ &in)' or the method '$ &opAssign(const $ &in)'",name);
+}
+}
+
+TEST_CASE("a script that copies an object of a class that cannot be copied does not compile")
+{
+const std::string classes(uncopyable);
+const std::vector<std::pair<std::string,std::string>> reasons{
+{"other","no opAssign of the class takes a 'const other &in'"},
+{"from_other","its base class 'other' cannot be assigned"},
+{"holds_other","its member 'f' of type 'other' cannot be assigned"},
+{"unassignable","the opAssign of the class is deleted"},
+{"from_unassignable","its base class 'unassignable' cannot be assigned"},
+{"holds_unassignable","its member 'f' of type 'unassignable' cannot be assigned"},
+{"constructed","the opAssign of the class is deleted"},
+{"unique","the opAssign of the class is deleted"},
+{"from_unique","its base class 'unique' cannot be assigned"},
+{"holds_unique","its member 'f' of type 'unique' cannot be assigned"},
+{"from_holder","its base class 'holds_unique' cannot be assigned"}};
+for(const auto& [name,reason]:reasons){
+const std::string text="An object of class '"+name+"' cannot be assigned by value: "+reason+give_assignment(name);
+for(const std::string_view way:{
+"void main(){$ a,b;a=b;}",
+"void main(){$ a;$@ b=a;a=b;}",
+"void main(){array<$> l(2);l[0]=l[1];}",
+"void main(){$ a;dictionary d;d.get(\"a\",a);}",
+"void give($&out a){}void main(){$ a;give(a);}"})refuse(classes+with_name(way,name),text);
+refuse(classes+with_name("class holder{int i;$ part;}void main(){holder a,b;a=b;}",name),"An object of class 'holder' cannot be assigned by value: its member 'part' of type '"+name+"' cannot be assigned"+give_assignment("holder"));
+}
+for(const std::string& name:never_copied){
+std::string reason;
+for(const auto& [other,why]:reasons)if(other==name)reason=why;
+const std::string text="An object of class '"+name+"' cannot be copied: "+reason;
+for(const std::string_view way:{
+"void take($ a){}void main(){$ a;take(a);}",
+"void take($&in a){}void main(){$ a;take(a);}",
+"$ give(){$ a;return a;}void main(){give();}",
+"$ g_a;$ give(){return g_a;}void main(){give();}",
+"class holder{$ part;$ give(){return part;}}void main(){}",
+"funcdef void taking($);void take($ a){}void main(){$ a;taking@ t=take;t(a);}",
+"void main(){$ a;array<$> l={a};}",
+"void main(){$ a;dictionary d={{\"a\",a}};}"})refuse(classes+with_name(way,name),text+give_copy(name));
+refuse(classes+with_name("void main(){$ a;$ b(a);}",name),text+with_name(". Give '$' the constructor '$(const $ &in)'",name));
+for(const std::string_view way:{"void main(){$ a;$ b=a;}","void main(){$ a=$();}","void main(){$ a,b;$ c=yes()?a:b;}","void main(){$ a;$@ b=a;$ c=b;}"})refuse(classes+with_name(way,name),"An object of class '"+name+"' cannot be assigned by value: "+reason+give_assignment(name));
+}
+// Without a constructor for a new object, an opAssign alone would not do.
+refuse("class numbered{numbered(int,int){}numbered(const numbered&in)delete;numbered& opAssign(const numbered&in)delete;}void take(numbered a){}void main(){numbered a(1,2);take(a);}","An object of class 'numbered' cannot be copied: the opAssign of the class is deleted. Give 'numbered' the constructor 'numbered(const numbered &in)'");
+refuse("class assigned{int n;assigned(){}assigned(const assigned&in)delete;}void main(){assigned a;assigned b(a);}","An object of class 'assigned' cannot be copied: the class has no copy constructor. Give 'assigned' the constructor 'assigned(const assigned &in)'");
+// A member of a type of the engine that cannot be copied.
+refuse("class logger{file log;}void main(){logger a,b;a=b;}","An object of class 'logger' cannot be assigned by value: its member 'log' of type 'file' cannot be assigned"+give_assignment("logger"));
+}
+
+TEST_CASE("an object of a class that cannot be assigned is copied by its copy constructor")
+{
+const std::string classes(uncopyable);
+for(const std::string& name:only_constructed){
+CAPTURE(name);
+expect(classes+with_name(R"(
+class holder{$ part;$ give(){return part;}}
+$ make(){$ a;a.n=4;return a;}
+int take($ a){int n=a.n;a.n=9;return n;}
+int take_in($&in a){int n=a.n;a.n=9;return n;}
+void main(){
+$ a;a.n=4;holder h;h.part.n=5;
+note(""+take(a)+take_in(a)+a.n+take(make())+take(h.give())+h.part.n);
+$ b=a;$ c(a);b.n=6;c.n=7;note(""+a.n+b.n+c.n);
+array<$> l={a,b};l.insert_last(c);l.insert_at(0,l);l[0].n=8;array<$>@ part=l.slice(2,3);a.n=1;c.n=2;note(""+l[0].n+l[1].n+l[2].n+l[3].n+part[0].n+part.length());
+dictionary d;d.set("a",a);d["b"]=a;dictionary e=d;a.n=2;$@ kept;note(""+d.get("a",@kept)+kept.n+e.get("b",@kept)+kept.n);
+holder i(h);h.part.n=1;note(""+i.part.n);
+// From a returned object, a handle, a condition, a property and an object of a derived class.
+$ m=make();@kept=m;$ o=kept;$ p=no()?a:m;$ q=i.give();$ r=l[0];more s;s.n=6;$ t=s;m.n=1;note(""+o.n+p.n+q.n+r.n+t.n+g_first.n+other_holder().first.n);
+$@ none;try{$ u=none;note("made");}catch{note(exception_info());}
+}
+class more:${int extra=1;}
+$ g_first=make();
+class other_holder{$ first=make();}
+)",name),"444455 467 867473 true1true1 5 4458644 Null pointer access");
+}
+}
+
+TEST_CASE("a copy constructor of a class that cannot be assigned makes its objects")
+{
+// A class with a file, and a copy constructor that opens nothing: the same calls whatever the object comes from.
+expect(R"(
+class logger{file log;int n;logger(int k){n=k;}logger(const logger&in o){n=o.n+1;}}
+logger make(){logger a(10);return a;}
+logger@ made(){return logger(20);}
+int take(logger a){return a.n;}
+void main(){
+logger a(1);logger b=a;logger c(b);logger d=logger(5);logger e=make();logger f=made();logger@ g=a;logger h=g;
+note(""+b.n+" "+c.n+" "+d.n+" "+e.n+" "+f.n+" "+h.n+" "+take(a)+" "+take(made()));
+}
+)","2 3 6 12 21 2 2 21");
+}
+
+TEST_CASE("what needs no copy works with a class that cannot be copied")
+{
+const std::string classes(uncopyable);
+std::vector<std::string> names=only_constructed;
+names.insert(names.end(),never_copied.begin(),never_copied.end());
+for(const std::string& name:names){
+CAPTURE(name);
+expect(classes+with_name(R"(
+class holder{$ part;array<$> parts(2);$@ handle;$& at(int i){return parts[i];}}
+int read(const $&in a){return a.n;}
+void change($& a){a.n=a.n+1;}
+$@ make(int n){$ a;a.n=n;return a;}
+void main(){
+array<$> l(3);l.resize(5);for(int i=0;i<5;++i)l[i].n=5-i;
+l.remove_at(0);l.reverse();change(l[0]);note(""+l.length()+l[0].n+l[3].n);
+l.sort(function(a,b){return a.n>b.n;});note(""+l[0].n+l[3].n+read(l[0]));
+array<$@> handles={make(7),l[0]};handles.insert_last(make(8));array<$@> more=handles;more.sort(function(a,b){return a.n<b.n;});note(""+more[0].n+more[2].n);
+dictionary d;d.set("a",@handles[0]);$@ back;d.get("a",@back);dictionary e=d;note(""+back.n+(back is handles[0]));
+holder h;@h.handle=make(3);h.part.n=2;h.at(1).n=1;note(""+h.handle.n+h.part.n+h.parts[1].n);
+array<$> none;l=none;note(""+l.length());
+holder@ g=holder();$ a;@h.handle=a;note(""+(h.handle is a)+g.parts.length());
+}
+)",name),"424 424 48 7true 321 0 true2");
+}
+}
+
+TEST_CASE("a copy that the engine makes of an object that cannot be copied is an exception that names the class, and changes nothing")
+{
+const std::string script=std::string(uncopyable)+R"(
+string kind(const string&in text){return text=="An object of class '$' cannot be copied: "+g_why+". Give '$' the constructor '$(const $ &in)' or the method '$ &opAssign(const $ &in)'"?"copy":text=="An object of class '$' cannot be assigned by value: "+g_why+". Give '$' the method '$ &opAssign(const $ &in)'"?"assign":text;}
+string g_why="@";
+funcdef void action();
+array<$> g_list(2);
+array<$> g_other(3);
+dictionary g_kept;
+class holder{int before=1;array<$> parts;int after=1;}
+void run(action@ a)
+{
+int live=g_live;
+try{a();note("done");}catch{note(kind(exception_info()));}
+if(g_live!=live)note("live "+(g_live-live));
+if(g_list.length()!=2||g_list[0].n!=1||g_list[1].n!=2||g_other.length()!=3||g_other[0].n!=5||g_kept.length()!=1||!g_kept.exists("kept"))note("changed "+g_list.length()+g_list[0].n+g_other.length()+g_kept.length());
+}
+void main()
+{
+g_list[0].n=1;g_list[1].n=2;g_other[0].n=5;g_kept.set("kept",1);
+CALLS
+}
+)";
+const auto run=[&](const std::string& name,const std::string& why,const std::vector<std::string>& actions,const std::string& notes){
+std::string calls;
+for(const std::string& action:actions)calls+="run(function(){"+action+"});";
+std::string text=with_name(script,name);
+text.replace(text.find("CALLS"),5,with_name(calls,name));
+text.replace(text.find("\"@\""),3,"\""+why+"\"");
+CAPTURE(name);
+expect(text,notes);
+};
+const std::vector<std::string> assignments{"g_list=g_other;","g_other=g_list;","array<$> l=g_list;","array<$> l;l=g_list;","array<array<$>> l(1);l[0]=g_list;"};
+const std::string all_assigned="assign assign assign assign assign";
+const std::vector<std::string> copies{"$ a;g_list.insert_last(a);","g_list.insert_last(g_list[0]);","$ a;g_list.insert_at(1,a);","g_list.insert_at(1,g_other);","array<$>@ l=g_list.slice(0,2);","array<$>@ l=g_list.slice(1);","$ a;g_kept.set(\"a\",a);","$ a;g_kept[\"kept\"]=a;","$ a;g_kept.set(\"kept\",a);","$ a;array<$> l(2,a);"};
+const std::string all_copied="copy copy copy copy copy copy copy copy copy copy";
+run("other","no opAssign of the class takes a 'const other &in'",assignments,all_assigned);
+run("from_other","its base class 'other' cannot be assigned",assignments,all_assigned);
+run("holds_unassignable","its member 'f' of type 'unassignable' cannot be assigned",assignments,all_assigned);
+run("constructed","the opAssign of the class is deleted",assignments,all_assigned);
+for(const auto& [name,why]:std::vector<std::pair<std::string,std::string>>{{"unique","the opAssign of the class is deleted"},{"from_unique","its base class 'unique' cannot be assigned"},{"holds_unique","its member 'f' of type 'unique' cannot be assigned"},{"from_holder","its base class 'holds_unique' cannot be assigned"}}){
+run(name,why,assignments,all_assigned);
+run(name,why,copies,all_copied);
+// An array in a class is copied with it: an empty one, as every other array, can be.
+run(name,why,{"holder a,b;b.after=2;a=b;holder c=b;holder d(b);array<holder> l={b};note(\"\"+a.after+c.after+d.after+l[0].after);","holder a,b;b.parts.resize(1);a=b;"},"2222 done assign");
+}
+// Types of the engine that cannot be copied, one that a script can have an array of among them.
+expect("class logger{file log;device output;}int state(const array<device>&in f){return f.length()*10+f[0].number;}\n"
+"void run(int way){array<device> f(1),g(2);f[0].number=7;array<logger> l(1),m;logger a;file b;dictionary d;try{if(way==0)f=g;if(way==1)f.insert_last(g[0]);if(way==2)m=l;if(way==3)m.insert_last(a);if(way==4)d.set(\"a\",b);if(way==5)d.set(\"a\",g[0]);}catch{note(exception_info()+\":\"+state(f)+m.length()+d.length());}}\n"
+"void main(){for(int way=0;way<6;++way)run(way);array<device> f,g(2);g=f;note(\"\"+g.length());}",
+"An object of type 'device' cannot be assigned by value:1700 An object of type 'device' cannot be copied:1700 An object of class 'logger' cannot be assigned by value: its member 'log' of type 'file' cannot be assigned"+give_assignment("logger")+":1700 An object of class 'logger' cannot be copied: its member 'log' of type 'file' cannot be assigned"+give_copy("logger")+":1700 An object of type 'file' cannot be copied:1700 An object of type 'device' cannot be copied:1700 0",
+[](asIScriptEngine* engine){
+struct Device{
+int number=0;
+int references=1;
+};
+REQUIRE(engine->RegisterObjectType("device",0,asOBJ_REF)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("device",asBEHAVE_FACTORY,"device@ f()",asFUNCTION(+[]{return new Device;}),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("device",asBEHAVE_ADDREF,"void f()",asFUNCTION(+[](Device* device){++device->references;}),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("device",asBEHAVE_RELEASE,"void f()",asFUNCTION(+[](Device* device){if(--device->references==0)delete device;}),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectProperty("device","int number",asOFFSET(Device,number))>=0);
+});
+}
+
+TEST_CASE("a class with an opAssign or a copy constructor of its own is copied by it, whatever its base class and members are")
+{
+expect(std::string(uncopyable)+R"(
+class assigned:unique{string word;assigned& opAssign(const assigned&in o){n=o.n;return this;}}
+class holds_assigned{assigned a;timer t;int k;}
+class copied:unique{copied(){}copied(const copied&in o){n=o.n;}}
+class either{unique u;either(){}either(const either&in o){u.n=o.u.n;}either& opAssign(const either&in o){u.n=o.u.n;return this;}}
+int take(assigned a){return a.n;}int take(holds_assigned a){return a.a.n+a.k;}int take(copied a){return a.n;}int take(either a){return a.u.n;}
+void main(){
+assigned a,b;a.n=1;b=a;array<assigned> l={a};l.insert_last(b);array<assigned> m=l;note(""+b.n+take(a)+m[1].n);
+holds_assigned c,d;c.a.n=2;c.k=3;d=c;holds_assigned e=c;array<holds_assigned> p={c,d};array<holds_assigned> q;q=p;note(""+take(d)+take(e)+q[1].a.n);
+copied f;f.n=4;copied g=f;array<copied> r={f};r.insert_last(g);note(""+take(g)+r[1].n);
+either h,i;h.u.n=5;i=h;either j=h;array<either> s={h};array<either> t=s;dictionary o;o.set("a",h);o.get("a",i);note(""+take(i)+j.u.n+t[0].u.n);
+}
+)","111 552 44 555");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")

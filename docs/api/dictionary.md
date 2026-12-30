@@ -50,7 +50,7 @@ A `dictionary` maps string keys to values of any type, and keeps its keys in the
 How values are stored:
 
 - Every integer type and every enum is stored as `int64`; `float` and `double` as `double`; `bool` as `bool`.
-- An object is stored as its own copy, and a handle as a handle to the same object (a null handle included).
+- An object is stored as its own copy, and a handle as a handle to the same object (a null handle included). An object that [cannot be copied](array.md#about-arrays) can only be stored as a handle: storing the object itself throws a text that says why.
 - A key made by `d[key]` before anything is stored has an empty value.
 
 Reading converts between all the number types and `bool`: integers wrap, doubles are cut toward zero and saturate, and `NaN` reads as 0. An object reads only into the same type, or into a handle of a type it can be cast to. Nothing else converts.
