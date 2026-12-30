@@ -12,7 +12,7 @@ set(FETCHCONTENT_QUIET ON)
 # an exception destroys every variable made within it, and none of the function's older ones. An exception that an instruction raises itself,
 # such as a division, destroys the temporary object before it once.
 # The hashes of the patches and of the script that applies them are on the command line (the script ignores them) so that FetchContent
-# applies the patches again when one changes.
+# applies the patches again when one changes. A build configures again when one of these files changes, or it would not notice.
 find_package(Git REQUIRED)
 set(ZODIAC_AS_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-exact-literals.patch")
 set(ZODIAC_AS_NESTED_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-nested-exception.patch")
@@ -27,6 +27,7 @@ set(ZODIAC_AS_SMALL_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-small-a
 set(ZODIAC_AS_CAUGHT_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-caught-exception.patch")
 set(ZODIAC_AS_POSITION_PATCH "${CMAKE_CURRENT_LIST_DIR}/patches/angelscript-exception-position.patch")
 set(ZODIAC_APPLY_PATCH "${CMAKE_CURRENT_LIST_DIR}/ZodiacApplyPatch.cmake")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ZODIAC_AS_PATCH}" "${ZODIAC_AS_NESTED_PATCH}" "${ZODIAC_AS_FORMAT_PATCH}" "${ZODIAC_AS_SECTION_PATCH}" "${ZODIAC_AS_ABORT_PATCH}" "${ZODIAC_AS_COLLECTION_PATCH}" "${ZODIAC_AS_MEMBERS_PATCH}" "${ZODIAC_AS_INTERRUPT_PATCH}" "${ZODIAC_AS_NULL_PATCH}" "${ZODIAC_AS_SMALL_PATCH}" "${ZODIAC_AS_CAUGHT_PATCH}" "${ZODIAC_AS_POSITION_PATCH}" "${ZODIAC_APPLY_PATCH}")
 file(SHA256 "${ZODIAC_AS_PATCH}" ZODIAC_AS_PATCH_SHA256)
 file(SHA256 "${ZODIAC_AS_NESTED_PATCH}" ZODIAC_AS_NESTED_PATCH_SHA256)
 file(SHA256 "${ZODIAC_AS_FORMAT_PATCH}" ZODIAC_AS_FORMAT_PATCH_SHA256)
