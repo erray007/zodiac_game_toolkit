@@ -4,6 +4,7 @@
 // - The lowest 64 bit integer and the double -0.0 in a script loaded from bytecode (cmake/patches/angelscript-lowest-integer.patch).
 // - Copies that the engine makes of an object of a script loaded from bytecode (cmake/patches/angelscript-loaded-copies.patch).
 // - An object of a derived class in an array's list (cmake/patches/angelscript-list-element.patch).
+// - An opAssign that a class gets from a mixin class (cmake/patches/angelscript-mixin-assignment.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -247,6 +248,14 @@ TEST_CASE("an array's list takes an object of a derived class, whatever its base
 for(const std::string members:{"","base(){}","base(int k){n=k;}base(){}","base(){}base(const base&in o){n=o.n;}","base& opAssign(const base&in o){n=o.n;return this;}","base(){}base(int k){n=k;}base& opAssign(const base&in o){n=o.n;return this;}"})
 expect("class base{int n=1;string s;"+members+"}class derived:base{derived(){n=5;s=text(5);}}\n"
 "derived make(){return derived();}void main(){derived x;base y;y.n=2;array<base> a={x};array<base> b={y,x,make(),derived(),yes()?x:derived()};array<array<base>> c={{x},{y,x}};note(\"\"+a[0].n+\" \"+b[1].n+\" \"+b[2].n+\" \"+b[3].n+\" \"+b[4].n+\" \"+c[1][1].n+\" \"+x.n);a[0].n=8;note(\"\"+x.n);}","5 5 5 5 5 5 5 5");
+}
+
+TEST_CASE("a mixin class can bring the opAssign of the class that includes it")
+{
+// It crashed the compiler, alone and next to an opAssign for another type.
+for(const std::string own:{"","counted& opAssign(int k){n=k;return this;}"})
+expect("mixin class counting{int n;counted& opAssign(const counted&in o){n=o.n+1;return this;}}class counted:counting{"+own+"}class from_counted:counted{}class holder{counted c;}\n"
+"void main(){counted a,b;a.n=1;b=a;from_counted c,d;c.n=3;d=c;holder e,f;e.c.n=6;f=e;array<counted> l(1);l[0]=a;note(\"\"+b.n+d.n+f.c.n+l[0].n);}","2472");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")

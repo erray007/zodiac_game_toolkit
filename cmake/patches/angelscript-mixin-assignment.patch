@@ -1,0 +1,28 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-list-element.patch.
+
+A mixin class whose opAssign takes the class that includes it, mixin class part{enemy& opAssign(const enemy&in o){...}} class enemy:part{},
+crashed the compiler. RegisterScriptFunction puts such an opAssign in the place of the class's default one and then asks the class's declaration
+whether the default was deleted, and it gets no declaration for a method of a mixin class. When the class already had no default one, because it
+has an opAssign for another type, it released a function that is not there. The opAssign is now taken like one written in the class.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
+
+diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.cpp
+--- a/angelscript/source/as_builder.cpp
++++ b/angelscript/source/as_builder.cpp
+@@ -5722,11 +5722,13 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
+ 				f->parameterTypes[0].GetTypeInfo() == f->objectType &&
+ 				(f->inOutFlags[0] & asTM_INREF) )
+ 			{
+-				engine->scriptFunctions[objType->beh.copy]->ReleaseInternal();
++// Zodiac (altered source): an opAssign from a mixin class has no classDecl, and the default may have been taken from the class before it came.
++				if( objType->beh.copy )
++					engine->scriptFunctions[objType->beh.copy]->ReleaseInternal();
+ 				objType->beh.copy = funcId;
+ 				f->AddRefInternal();
+
+-				if (classDecl->isDefaultCopyDeleted)
++				if (classDecl && classDecl->isDefaultCopyDeleted)
+ 					WriteError(TXT_CANNOT_DEFINE_FUNC_THAT_IS_DELETED, file, node);
+ 			}
+
