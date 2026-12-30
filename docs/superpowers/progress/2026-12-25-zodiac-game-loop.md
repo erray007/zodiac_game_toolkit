@@ -692,7 +692,7 @@ CI 52657599605 on 42949f9 is green on every job: 52 tests on Linux in debug and 
 
 Review of 0cb0a56..42949f9: **ready**. The earlier findings are settled; in 3500 random programs the last line named was never wrong; 1617 real stops, none lost. Two minor points and a nit, being fixed now: an endless loop that works mostly in a place that was slow for 100 times the limit before stays silent; one test of the real thread can get a second line on a very busy machine; `loop.md` is exact only for the line after 25 s.
 
-Found again on the way, older: the leak of locals behind a caught exception (see "two AngelScript bugs" above) needs less than was thought. One `try` that catches is enough when a block before it in the same function had a local variable of the same type: 2000 calls destroyed 2000 of 4000 objects. That matters for servers. Recommended: fix it; the owner is being asked.
+Found again on the way, older: the leak of locals behind a caught exception (see "two AngelScript bugs" above) needs less than was thought. One `try` that catches is enough when a block before it in the same function had a local variable of the same type: 2000 calls destroyed 2000 of 4000 objects. That matters for servers. 2026-12-30, decided by the owner: fix it, right after the watchdog and before task 7.
 
 For the owner:
 
