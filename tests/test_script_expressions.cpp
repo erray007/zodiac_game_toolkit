@@ -3,6 +3,7 @@
 // - An object passed by value that comes from a handle or from one of the sides of a condition (cmake/patches/angelscript-by-value.patch).
 // - The lowest 64 bit integer and the double -0.0 in a script loaded from bytecode (cmake/patches/angelscript-lowest-integer.patch).
 // - Copies that the engine makes of an object of a script loaded from bytecode (cmake/patches/angelscript-loaded-copies.patch).
+// - An object of a derived class in an array's list (cmake/patches/angelscript-list-element.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -238,6 +239,14 @@ expect("class only_copied{int n=1;only_copied(){}only_copied(const only_copied&i
 "void main(){array<only_copied> a;only_copied x;x.n=2;a.insert_last(x);array<only_assigned> b;only_assigned y;y.n=3;b.insert_last(y);array<neither> c;neither z;z.n=4;z.s=text(1);c.insert_last(z);note(\"\"+a[0].n+b[0].n+c[0].n+(c[0].s==text(1)));}","copy 234true");
 expect("shared class base{int n=1;base(){}base(const base&in o){n=o.n+10;}}class derived:base{derived(){}derived(const derived&in o){super(o);n+=100;}}shared class of_handle{int n=1;of_handle(){}of_handle(of_handle@ o){n=o.n+20;}}\n"
 "void main(){array<base> a;derived x;x.n=2;a.insert_last(x);array<derived> b;b.insert_last(x);array<of_handle> c;of_handle y;y.n=3;c.insert_last(y);note(a[0].n+\" \"+b[0].n+\" \"+c[0].n);}","12 112 23");
+}
+
+TEST_CASE("an array's list takes an object of a derived class, whatever its base class has for copies")
+{
+// Without a copy constructor that the list could use, the engine lost the type of the value: "Can't implicitly convert from '<unrecognized token>'".
+for(const std::string members:{"","base(){}","base(int k){n=k;}base(){}","base(){}base(const base&in o){n=o.n;}","base& opAssign(const base&in o){n=o.n;return this;}","base(){}base(int k){n=k;}base& opAssign(const base&in o){n=o.n;return this;}"})
+expect("class base{int n=1;string s;"+members+"}class derived:base{derived(){n=5;s=text(5);}}\n"
+"derived make(){return derived();}void main(){derived x;base y;y.n=2;array<base> a={x};array<base> b={y,x,make(),derived(),yes()?x:derived()};array<array<base>> c={{x},{y,x}};note(\"\"+a[0].n+\" \"+b[1].n+\" \"+b[2].n+\" \"+b[3].n+\" \"+b[4].n+\" \"+c[1][1].n+\" \"+x.n);a[0].n=8;note(\"\"+x.n);}","5 5 5 5 5 5 5 5");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")

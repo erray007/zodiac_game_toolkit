@@ -1,0 +1,23 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-loaded-copies.patch.
+
+derived x; array<base> list={x}; did not compile when base has no copy constructor of its own that the compiler can use: "Can't implicitly convert
+from '<unrecognized token>' to 'base'", or a failed assertion in a debug build of the engine. list.insert_last(x) and base y=x did.
+CompileInitListElement makes a copy of the element first and then stores that in the list, and it took the type of the copy from the code
+that made it, which has none when the copy was made by an assignment. It now takes the type of the list's element, as a handle in the variable
+that the copy is in. Lists that compiled before compile to the same bytecode.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -4335,7 +4335,8 @@ int asCCompiler::CompileInitListElement(asSListPatternNode *&patternNode, asCScr
+
+ 					// Put the object on the stack
+ 					rctx.bc.InstrSHORT(asBC_PSF, (short)offset);
+-					rctx.type.SetVariable(ctx.type.dataType, offset, true);
++					rctx.type.SetVariable(asCDataType::CreateObjectHandle(dt.GetTypeInfo(), false), offset, true); // Zodiac (altered source): ctx has no type if the value was assigned, not copy constructed
++					rctx.type.dataType.MakeReference(true);
+ 				}
+
+ 				lctx.type.isExplicitHandle = true;
