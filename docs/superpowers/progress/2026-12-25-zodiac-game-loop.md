@@ -709,7 +709,17 @@ Found on the way, older, not changed: calling a function handle straight from it
 
 ## The leak behind a caught exception
 
-Under way since 2026-12-30, on the owner's word. Found by reading, not proven yet: `asCContext::CleanStackFrame` asks for each local variable whether it was declared before the `try` block, but takes the first declaration that used the same place on the stack. When an earlier block used the place, the variable in the `try` block counts as declared before it, and is neither destroyed nor released.
+Since 2026-12-30, on the owner's word. Proven cause: `asCContext::CleanStackFrame` asked for each local variable whether it was declared before the `try` block, but took the first declaration that had used the same place on the stack. Three faults came from it:
+
+1. The leak. When an earlier block had used the place, the variable of the `try` block was neither destroyed nor released.
+2. A crash, not known before. A declaration has no code of its own, so the parameters of a function that begins with a `try` block were taken for variables of the block and destroyed: `string f(string s){try{throw("x");}catch{} return s;}` ended the process. A handle declared right before such a block was null in the `catch` block.
+3. Parameters by value without a name were destroyed by the exception and not at the end of the function.
+
+Built: `cmake/patches/angelscript-caught-exception.patch`; the last declaration before the exception decides. The bytecode is unchanged. `tests/test_caught_exceptions.cpp` has a case for each way a place is used again, and random scripts against a C++ model, each from source, from bytecode and from stripped bytecode. Without the patch 34 of 200 random scripts fail; with it 19 000 more passed under AddressSanitizer. A throw that is caught costs as much as before or a little less, but for a function with 80 unused variables, 6 to 8 % more. 53 of 53 tests on Linux in debug and in release.
+
+CI and the review are to come.
+
+Found on the way, older, not changed: a build does not notice when only a patch file changes; CMake must be configured again by hand.
 
 ## After the plan
 
