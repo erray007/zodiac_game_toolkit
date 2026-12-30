@@ -723,12 +723,21 @@ Review of 988fe5c..ea16572: **not ready**. The patch does what it says and destr
 
 Fixed in a79678b..1e007e7. `cmake/patches/angelscript-exception-position.patch` notes where the program pointer stood when the exception was raised, and one function decides for all who ask how far a script function has run. Found and cured with it: a call that cannot begin (a null function handle) was reported with the next statement's line; a function that begins with `try` and has no room on the stack was said to catch the exception, and its callers were cleaned up twice. The random test now divides, indexes and uses null handles in the middle of expressions, and fails on the engine without the patch; 13 000 more scripts passed under AddressSanitizer. A caught throw is at most 1.5 % slower than in the engine before both patches, and up to 70 times faster with many variables and handles. A build now configures again when a patch file changes. 53 of 53 tests on Linux in debug and in release.
 
-CI 52742929632 on ca89dd7 is green on every job: 53 tests on Linux in debug and in release, 61 and 62 on Windows; geometric mean 1.0016 against main; hello 4 684 288 bytes, 1536 more. The second review is to come.
+CI 52742929632 on ca89dd7 is green on every job: 53 tests on Linux in debug and in release, 61 and 62 on Windows; geometric mean 1.0016 against main; hello 4 684 288 bytes, 1536 more.
 
-Found on the way, older, in AngelScript, not changed yet. 2026-12-30, decided by the owner: these two and `coroutine_function(f)();` are fixed in one small task, after this one's review and before task 7.
+Second review, of 5e74264..ca89dd7: **ready**. All seven findings are closed; 36 000 more random scripts and about 110 kinds of statement times 18 ways to fail showed no fault of the change. Two small points (a sentence in the patch's header that says too much about stopped executions, details no test holds) go into the next task. The leak behind a caught exception is done.
+
+## Older faults of AngelScript
+
+2026-12-30, decided by the owner: `coroutine_function(f)();` and the first two below are fixed in one small task before task 7. The other three were found by the review afterwards and go into the same task, as they are of the same kind and two of them crash. Under way.
 
 1. `f(yes?a:b)` with a script class taken by value hands over the variable itself and not a copy: when `f` changes its parameter, the caller's `a` changes. Confirmed by running. `f(a)` copies. Recommended: fix it in the same small task as `coroutine_function(f)();`, whose cause is now known: the compiler gives a function's name turned into a funcdef no place on the stack and then calls whatever stands at place 0.
-2. The constant -9223372036854775808 is saved in the bytecode as 0, so a release sees 0. Confirmed by reading `asCWriter::WriteEncodedInt64`. Recommended: the same small task.
+2. The constant -9223372036854775808 is saved in the bytecode as 0, so a release sees 0. Confirmed by reading `asCWriter::WriteEncodedInt64`.
+3. A crash: `exit()` in a destructor that runs because of an early `return`, `break` or `continue`. Objects already destroyed are destroyed again. Confirmed by running.
+4. A crash: a call with an `&out` argument within the arguments of another such call, as in `outer(first,q[inner(second)])`. The two share a place for the value, which is then used after it was freed. Confirmed by running.
+5. A leak of one object when an execution is aborted inside a native constructor whose argument read a member of a temporary object. Confirmed by running.
+
+For the owner, asked on 2026-12-30: endless recursion in a script is never reported and takes all memory. Recommended: a limit on the script's stack, which ends the recursion with a script error that names the line.
 
 ## After the plan
 
