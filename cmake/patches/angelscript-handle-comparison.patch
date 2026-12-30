@@ -1,0 +1,25 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-method-object.patch.
+
+p.next is second(first(a),first(b)), with next a virtual property that gives a handle, lost a handle: its object was never destroyed. The right
+side's code moved to another temporary variable when it used the place of the left side's handle, but that could be one that the right side also
+used, so that two of its handles got the same place. CompileOperatorOnHandles read which ones are used, and then did not say so when it
+asked for the new one.
+Only functions with such a comparison compile to other code: with another temporary variable. A script compiled by an older kit has the leak until
+it is built again.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -17719,9 +17719,7 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
+ 	// Make sure lctx doesn't end up with a variable used in rctx
+ 	if( lctx->type.isTemporary && rctx->bc.IsVarUsed(lctx->type.stackOffset) )
+ 	{
+-		asCArray<int> vars;
+-		rctx->bc.GetVarsUsed(vars);
+-		int offset = AllocateVariable(lctx->type.dataType, true);
++		int offset = AllocateVariableNotIn(lctx->type.dataType, true, false, rctx); // Zodiac (altered source)
+ 		rctx->bc.ExchangeVar(lctx->type.stackOffset, offset);
+ 		ReleaseTemporaryVariable(offset, 0);
+ 	}

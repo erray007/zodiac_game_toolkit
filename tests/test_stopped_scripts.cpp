@@ -8,6 +8,7 @@
 // - Virtual properties of an object from a handle as output arguments (cmake/patches/angelscript-property-object.patch).
 // - Virtual properties with an index, as output arguments and elsewhere (cmake/patches/angelscript-property-index.patch).
 // - Methods whose arguments keep something until after the call (cmake/patches/angelscript-method-object.patch).
+// - A handle compared with what a call gives (cmake/patches/angelscript-handle-comparison.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
 #include "script_fixture.hpp"
@@ -442,6 +443,7 @@ void t_object(){props p;p.s=text(0);array<props@> l={p};l[index(text(1))].by[tex
 void t_by_value(){props p;thing a(1),b(2);p.s="x";same(length(p.of[yes()?a:b])+length(p.of[no()?a:b]),2);same(a.n+b.n,3);p.of[yes()?a:b]=text(1);same(p.s,text(1)+1);same(a.n,1);}
 int length(string s){tick();return s.length();}
 void t_handles(){props p,q;same(p.part is q.held?1:0,0);same(p.part is chosen(same_thing(q.held),same_thing(p.held))?1:0,1);same(p.parts[index(text(1))] is p.parts[index(text(2))]?1:0,1);}
+void t_handle_beside_a_call(){props p,q;@p.other=q;same(p.next is second(same_props(p),same_props(q))?1:0,1);same(p.next is second(same_props(q),same_props(p))?1:0,0);}
 props@ same_props(props@ a){tick();return a;}
 props@ second(props@ a,props@ b){tick();return b;}
 thing@ same_thing(thing@ a){tick();return a;}
