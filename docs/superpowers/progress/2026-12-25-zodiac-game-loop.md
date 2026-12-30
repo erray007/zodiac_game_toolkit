@@ -769,6 +769,8 @@ Second review, of 5e74264..ca89dd7: **ready**. All seven findings are closed; 36
 
 Open, for the owner: a class that has an `opAssign` only for another type, or whose `opAssign` is deleted, cannot be copied by the engine when it runs from source. For a class derived from it, `a=b` crashes, and so do the elements of an array and `dictionary.get`; a member of such a class is silently not copied. From bytecode all of it is copied member by member. Older fault of AngelScript. 2.40.0 makes it a compile error.
 
+2026-12-30, decided by the owner: a compile error, as 2.40.0 will have it, with a message that says what to write. A copy that the engine makes itself and that cannot be seen while compiling, such as one of an array or a dictionary, raises a script exception that says the class cannot be copied. It behaves the same from source and from bytecode. A class without any `opAssign` of its own is copied as before.
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
