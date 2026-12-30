@@ -717,7 +717,9 @@ Since 2026-12-30, on the owner's word. Proven cause: `asCContext::CleanStackFram
 
 Built: `cmake/patches/angelscript-caught-exception.patch`; the last declaration before the exception decides. The bytecode is unchanged. `tests/test_caught_exceptions.cpp` has a case for each way a place is used again, and random scripts against a C++ model, each from source, from bytecode and from stripped bytecode. Without the patch 34 of 200 random scripts fail; with it 19 000 more passed under AddressSanitizer. A throw that is caught costs as much as before or a little less, but for a function with 80 unused variables, 6 to 8 % more. 53 of 53 tests on Linux in debug and in release.
 
-CI 52708494367 on ea16572 is green on every job: 53 tests on Linux in debug and in release, 61 and 62 on Windows, the AddressSanitizer run too; geometric mean 1.0019 against main; hello 4 682 752 bytes, 512 more. The review is to come.
+CI 52708494367 on ea16572 is green on every job: 53 tests on Linux in debug and in release, 61 and 62 on Windows, the AddressSanitizer run too; geometric mean 1.0019 against main; hello 4 682 752 bytes, 512 more.
+
+Review of 988fe5c..ea16572: **not ready**. The patch does what it says and destroys nothing wrongly, but a second, older fault in the same clean-up (`asCContext::DetermineLiveObjects`) is as bad. When the engine itself raises the exception in the middle of an expression (a null handle, a division by zero), the temporary object that the instruction before made or destroyed has the wrong state: it leaks, or it is destroyed twice. `try{string s="a long text "+i+" "+(o/z);}catch{}` with `z` 0 crashes the game. The random test could not see it, because its expressions only threw from calls. Smaller points: a caught throw is slower when many older handles are alive (24 % with 10), and claims in the patch's header and in `exceptions.md` go too far. All of it is being fixed.
 
 Found on the way, older, not changed: a build does not notice when only a patch file changes; CMake must be configured again by hand.
 
