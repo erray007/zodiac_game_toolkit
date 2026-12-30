@@ -688,7 +688,9 @@ Done in the three commits before the one that adds this line, not reviewed yet:
 - Reported: 52 of 52 in linux-debug and linux-release; in 12 000 random programs the line at 2.5 s was always right and one first line wrong; 12 000 the same with and without looks; 43 of 44 planted faults caught, the other has no visible effect; no measurable cost for scripts that are never slow. Two tests of the real thread were made independent of a busy machine: one now checks the second line instead of the first, the other has its loop in one line.
 - For the owner, recommended as built: the later third line, and not to look for longer rounds until a real game needs it.
 
-CI 52657599605 on 42949f9 is green on every job: 52 tests on Linux in debug and in release, 60 and 61 on Windows; geometric mean 1.0010 against main; hello unchanged. `test_watchdog` takes 26 to 30 s on Windows now, 6 to 13 s on Linux. The fixes 0cb0a56..42949f9 are being reviewed.
+CI 52657599605 on 42949f9 is green on every job: 52 tests on Linux in debug and in release, 60 and 61 on Windows; geometric mean 1.0010 against main; hello unchanged. `test_watchdog` takes 26 to 30 s on Windows now, 6 to 13 s on Linux.
+
+Review of 0cb0a56..42949f9: **ready**. The earlier findings are settled; in 3500 random programs the last line named was never wrong; 1617 real stops, none lost. Two minor points and a nit, being fixed now: an endless loop that works mostly in a place that was slow for 100 times the limit before stays silent; one test of the real thread can get a second line on a very busy machine; `loop.md` is exact only for the line after 25 s.
 
 Found again on the way, older: the leak of locals behind a caught exception (see "two AngelScript bugs" above) needs less than was thought. One `try` that catches is enough when a block before it in the same function had a local variable of the same type: 2000 calls destroyed 2000 of 4000 objects. That matters for servers. Recommended: fix it; the owner is being asked.
 
