@@ -1,0 +1,120 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-small-arguments.patch.
+
+When a try block catches an exception, the engine destroys what the function has made within the block, before the catch block runs, and leaves
+what is older alone. To tell them apart it looked up where the variable on each place of the stack was declared, but took the first declaration
+the function has for that place. The compiler gives the place of a variable whose block has ended to the next one of the same type, so:
+- A variable of a try block was never destroyed when an earlier block had one in the same place, for example the second of two try blocks. A
+  server that catches such an exception again and again ran out of memory.
+- A declaration has no code of its own, so the ones at the start of a function are at the same position in the code as a try block that follows at
+  once. They were taken for variables of the block: a string given to such a function was destroyed by the exception, and using it afterwards
+  crashed the program; a handle was null.
+With this patch the last declaration before the exception decides, and one at the very position of the try block is told by the end of the
+statement block it is in. Why that is right:
+- A place has one type for the whole function: the compiler only gives it to a variable of the same type (but for const), on the heap or the stack
+  as before, and to a temporary object only if it was one before. So nothing is ever destroyed as something else, and no temporary object has the
+  place of a declared variable, which the engine's source had asked.
+- The declarations are listed in the order of the code, and the code of a block is in one piece. A place is free again only when the block of its
+  variable has ended. So of the declarations before the exception, the last is that of the variable that is there now, if there is one; if that
+  one is gone as well, its handle or pointer is null, or DetermineLiveObjects does not count it, and nothing is destroyed.
+- When a place has several entries in the function's list of variables, all get the same answer. The first that destroys a heap object clears the
+  pointer, and DetermineLiveObjects counts an object on the stack for one entry only. So nothing is destroyed twice.
+- A temporary object, a list being made and the hidden copy of an argument have no declaration, and end with their statement. No statement begins
+  a try block while one is alive, so all that are alive belong to the block. The hidden variables of a foreach loop are declared like any other.
+- Parameters are older than any try block of their function. Those without a name have no declaration, and those that are objects given by value
+  were destroyed too early, by the exception and not at the end of the function.
+- The engine still takes the innermost try block, and an exception that no block of the function catches still destroys everything.
+The positions of declarations and blocks are part of the bytecode with and without debug information, in the form they always had. So a script
+that was compiled before this patch is cured as well, and a kit reads the bytecode of the one before it. Only an
+exception that is caught costs anything, about as much as before: a place that holds nothing is passed over without a search.
+AngelScript's SVN trunk (2026/12/30) has the fault, too.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -5809,6 +5809,42 @@
+ 	return false;
+ }
+
++// Zodiac (altered source): whether what the slot at stackOffset holds at currPos, a position within the try block, is a parameter or a
++// variable declared before the block, which outlives the exception. Otherwise it is a variable declared within the block, a temporary
++// object, or nothing. The engine took the slot's first declaration in the function for the current one, and one at the very start of the
++// block's code for one within the block. The declarations are listed in the order of the code, and a slot is only given to another variable
++// when the block of the one before has ended, so the last declaration up to currPos is that of the slot's owner. A temporary object never
++// shares a slot with a declared variable, and none lives on from one statement to the next, so none is older than the try block.
++static bool IsSlotOlderThanTryBlock(const asCArray<asSObjectVariableInfo> &infos, int stackOffset, const asSTryCatchInfo &tryBlock, asUINT currPos)
++{
++	// Parameters. Those without a name have no declaration
++	if( stackOffset <= 0 )
++		return true;
++
++	for( asUINT n = infos.GetLength(); n-- > 0; )
++	{
++		if( infos[n].option != asOBJ_VARDECL || infos[n].variableOffset != stackOffset || infos[n].programPos > currPos )
++			continue;
++
++		if( infos[n].programPos != tryBlock.tryPos )
++			return infos[n].programPos < tryBlock.tryPos;
++
++		// A declaration has no code of its own, so this one is either the last thing before the try block or the first within it.
++		// Within it, the statement block it is in ends before the catch block begins
++		int level = 0;
++		while( ++n < infos.GetLength() && infos[n].programPos <= tryBlock.catchPos )
++		{
++			if( infos[n].option == asBLOCK_BEGIN )
++				level++;
++			else if( infos[n].option == asBLOCK_END && --level < 0 )
++				return false;
++		}
++		return true;
++	}
++
++	return false;
++}
++
+ bool asCContext::CleanStackFrame(bool catchException)
+ {
+ 	bool exceptionCaught = false;
+@@ -5868,36 +5904,12 @@
+ 			// If the exception was caught, then only clean up objects within the try block
+ 			if (exceptionCaught)
+ 			{
+-				// Find out where the variable was declared, and skip cleaning of those that were declared before the try catch
+-				// Multiple variables in different scopes may occupy the same slot on the stack so it is necessary to search
+-				// the entire list to determine which variable occupies the slot now.
+-				int skipClean = 0;
+-				for( asUINT p = 0; p < m_currentFunction->scriptData->objVariableInfo.GetLength(); p++ )
+-				{
+-					asSObjectVariableInfo &info = m_currentFunction->scriptData->objVariableInfo[p];
+-					if (info.variableOffset == pos &&
+-						info.option == asOBJ_VARDECL )
+-					{
+-						asUINT progPos = info.programPos;
+-						if (progPos < tryCatchInfo->tryPos )
+-						{
+-							if( skipClean >= 0 )
+-								skipClean = 1;
+-							break;
+-						}
+-						else if( progPos < tryCatchInfo->catchPos )
+-						{
+-							skipClean = -1;
+-							break;
+-						}
+-					}
+-				}
+-
+-				// Skip only variables that have been declared before the try block. Variables declared
+-				// within the try block and variables whose declaration was not identified (temporary objects)
+-				// will not be skipped.
+-				// TODO: What if a temporary variable reuses a slot from a declared variable that is no longer in scope?
+-				if (skipClean > 0)
++// Zodiac (altered source): the variable that occupies the slot now decides, not the first one that ever did. Most slots hold nothing, and
++// need no search.
++				if( m_currentFunction->scriptData->variables[n]->onHeap ? *(asPWORD*)&m_regs.stackFramePointer[-pos] == 0 : liveObjects[n] <= 0 )
++					continue;
++				asUINT currPos = asUINT(m_regs.programPointer - m_currentFunction->scriptData->byteCode.AddressOf());
++				if( IsSlotOlderThanTryBlock(m_currentFunction->scriptData->objVariableInfo, pos, *tryCatchInfo, currPos) )
+ 					continue;
+ 			}
+
