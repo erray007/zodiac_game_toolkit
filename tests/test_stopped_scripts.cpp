@@ -3,6 +3,7 @@
 // and again, and each time ends one step later. A step is taken in every function, constructor and destructor. The last time it runs to its end.
 // The same with an execution that is suspended there and goes on, which must not change anything.
 // - Destructors that run because of an early return, break or continue (cmake/patches/angelscript-early-exit.patch).
+// - Calls with output arguments within each other, which also have to give each its own value (cmake/patches/angelscript-output-arguments.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
 #include "script_fixture.hpp"
@@ -115,7 +116,8 @@ REQUIRE(engine->RegisterObjectProperty("mark","const int number",asOFFSET(Mark,n
 REQUIRE(engine->RegisterGlobalFunction("bool step()",asFUNCTION(step),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterGlobalFunction("void same(const string&in,const string&in)",asFUNCTION(+[](const zodiac::String& a,const zodiac::String& b){if(a!=b)world.wrong.append(a.bytes()).append(" and not ").append(b.bytes()).append("; ");}),asCALL_CDECL)>=0);
 }
-// Runs every function whose name begins with "t_" to its end, and before that to each of its steps in every way.
+// Runs every function whose name begins with "t_", or with "fails_" when an exception ends it, to its end, and before that to each of its steps
+// in every way.
 void run_all(const std::string& body)
 {
 modules=zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,std::string(prelude)+body);
@@ -123,16 +125,18 @@ for(asIScriptModule* module:modules){
 int functions=0;
 for(asUINT place=0;place<module->GetFunctionCount();++place){
 asIScriptFunction* const function=module->GetFunctionByIndex(place);
-if(!std::string_view(function->GetName()).starts_with("t_"))continue;
+const std::string_view name=function->GetName();
+const bool fails=name.starts_with("fails_");
+if(!fails&&!name.starts_with("t_"))continue;
 ++functions;
 for(const Ending ending:endings)
-for(int steps=1;run(function,ending,steps);++steps);
+for(int steps=1;run(function,ending,steps,fails?asEXECUTION_EXCEPTION:asEXECUTION_FINISHED);++steps);
 }
 CHECK(functions>0);
 }
 }
 // False when the script reached its end before the step.
-bool run(asIScriptFunction* function,Ending ending,int steps)
+bool run(asIScriptFunction* function,Ending ending,int steps,int expected)
 {
 // What the script's global variables hold is alive all the time.
 const int marks=world.marks;
@@ -148,7 +152,7 @@ asInterruptScripts(nullptr);
 world.left=0;
 context->Release();
 fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
-if(world.marks!=marks||!world.wrong.empty()||(!reached&&result!=asEXECUTION_FINISHED))
+if(world.marks!=marks||!world.wrong.empty()||((!reached||ending==Ending::suspend)&&result!=expected))
 FAIL_CHECK(std::string(function->GetModuleName()),": ",std::string(function->GetName())," ended in way ",static_cast<int>(ending)," at step ",steps," with ",result,": ",world.marks-marks," marks too many; ",world.wrong);
 world.marks=marks;
 return reached;
@@ -236,5 +240,121 @@ mark out_of_a_try(){$1try{$2if(yes())return mark(1);}catch{tick();}return mark(8
 void t_kept(){mark a=a_mark();mark b=made_mark();string s=a_text();int i=an_int()+of_a_thing();bool x=a_bool();thing q=a_thing();thing@ h=a_handle();}
 void t_dropped(){a_mark();made_mark();a_text();an_int();of_a_thing();a_bool();a_thing();a_handle();}
 void t_out_of_blocks(){mark a=out_of_a_loop();a=out_of_a_loop();mark b=out_of_a_try();out_of_a_try();}
+)");
+}
+
+namespace {
+// Functions with output arguments of several types, and expressions such an argument can be within.
+const std::string outputs=R"(
+const string INNER="a text that is long enough for the heap, the inner one",OUTER="a text that is long enough for the heap, the outer one";
+void same(int a,int b){same(""+a,""+b);}
+int inner(string&out a){a=INNER;tick();return 0;}
+int inner_mark(mark&out a){a=mark(1);tick();return 0;}
+int inner_handle(thing@&out a){@a=thing(4);tick();return 0;}
+void outer(string&out a,int&out b){a=OUTER;b=5;tick();}
+void outer_swapped(int&out b,string&out a){a=OUTER;b=5;tick();}
+void outer_mark(mark&out a,int&out b){a=mark(2);b=5;tick();}
+void outer_handle(thing@&out a,string&out b){@a=thing(3);b=OUTER;tick();}
+void both(string&out a,string&out b){a=INNER;b=OUTER;tick();}
+void copy_out(const string&in a,string&out b){b=a;tick();}
+string g_held;
+string& hold(const string&in a){tick();g_held=a;return g_held;}
+string& hold_out(const string&in a,string&out b){tick();b=a;g_held=a;return g_held;}
+int index(const string&in a){tick();return 0;}
+class holder{
+string s;
+int i;
+thing t;
+array<string> list={"x","y"};
+void put(string&out x,int&out y){x=OUTER;y=7;tick();}
+string& at(string&out x,int&out y){x=INNER;y=0;tick();return s;}
+holder@ me(){tick();return this;}
+holder@ me(const string&in a){tick();return this;}
+int opIndex(const string&in a){s=a;tick();return 1;}
+void take(const string&in a){s=a;tick();}
+void put_in(string&out a,const string&in b){a=b;s=b;tick();}
+}
+holder@ none(){return null;}
+)";
+}
+
+TEST_CASE("output arguments within each other keep apart, and nothing is lost or destroyed twice when the script ends among them")
+{
+run_all(outputs+R"(
+void t_index(){string a,b;array<int> q={1};outer(a,q[inner(b)]);same(a,OUTER);same(b,INNER);same(q[0],5);}
+void t_index_first(){string a,b;array<int> q={1};outer_swapped(q[inner(b)],a);same(a,OUTER);same(b,INNER);same(q[0],5);}
+void t_value_type(){mark a,b;array<int> q={1};outer_mark(a,q[inner_mark(b)]);same(a.number,2);same(b.number,1);same(q[0],5);}
+void t_handles(){thing@ a,b;array<thing@> l(2);array<string> s={""};outer_handle(l[inner_handle(a)],s[inner_handle(b)]);same(l[0].n,3);same(a.n,4);same(b.n,4);same(s[0],OUTER);}
+void t_both_arguments(){string s1,s2;array<string> a={"p","q"};array<int> q={1};outer(a[inner(s1)],q[inner(s2)]);same(a[0],OUTER);same(s1,INNER);same(s2,INNER);same(q[0],5);}
+void t_deeper(){string s1,s2;array<string> a={"p"},b={"q"};array<int> q={1},r={1};outer(a[r[inner(s1)]-1],q[b[inner(s2)].length()-1]);same(a[0],OUTER);same(s1,INNER);same(s2,INNER);same(q[0],5);}
+void t_methods(){holder o;string s;o.me().put(o.me().at(s,o.i),o.me().i);same(o.s,OUTER);same(s,INNER);same(o.i,0);}
+void t_methods_and_index(){holder o;string s,t;array<int> q={1};o.me().put(o.me().at(s,q[inner(t)]),o.me().i);same(o.s,OUTER);same(s,INNER);same(t,INNER);same(o.i,7);same(q[0],0);}
+void t_in_an_operator(){holder o;string s,t;string r=text(1)+o.at(s,o.i)+text(2)+o.at(t,o.i);same(s,INNER);same(t,INNER);same(r,text(1)+text(2));}
+void t_in_a_condition(){holder o;array<int> q={1};string s,t;string r=o.at(s,q[inner(t)])+(yes()?hold_out(text(3),s):text(4));same(s,text(3));same(t,INNER);same(r,text(3));}
+void t_one_behind_the_other(){string s,t;both(s,t);same(s,INNER);same(t,OUTER);array<string> a={"",""};both(a[0],a[1]);same(a[0],INNER);same(a[1],OUTER);both(void,s);both(s,void);same(s,INNER);}
+void t_in_a_loop(){holder o;for(int i=0;i<2;i++)outer(o.list[i],o.i);same(o.list[1],OUTER);array<string> a={""};string s;int n=0;for(outer(a[inner(s)],n);n<6;outer(a[0],o.i))n+=1;same(a[0],OUTER);}
+void t_beside_a_temporary(){string s,t;array<string> a={""},b={""};string r=hold_out(text(1),a[inner(s)]);same(r+a[0]+s,text(1)+text(1)+INNER);r=hold_out(text(2),a[inner(s)])+hold_out(text(3),b[inner(t)]);same(r+a[0]+b[0],text(2)+text(3)+text(2)+text(3));}
+void t_beside_an_object(){thing@ x;thing y;array<thing> a(1);string s;y=hold_thing(make_thing(1),a[inner(s)]);same(y.n+a[0].n,2);y=hold_thing(hold_thing(make_thing(3),a[inner(s)]),y);same(y.n+a[0].n,6);}
+thing& hold_thing(const thing&in a,thing&out b){b=a;g_thing=a;tick();return g_thing;}
+thing g_thing;
+void t_with_input(){string s,t;array<string> a={"",""};copy_out(text(1)+text(2),a[inner(s)]);same(a[0],text(1)+text(2));copy_out(a[inner(t)],a[inner(s)]);same(s,INNER);same(t,INNER);same(a[0],text(1)+text(2));}
+)");
+}
+
+TEST_CASE("temporary values given to nested calls keep apart, in every form of call")
+{
+run_all(outputs+R"(
+array<holder@> listed(holder@ o){array<holder@> l={o};return l;}
+funcdef void copies(const string&in,string&out);
+void t_methods(){holder o;o.me(text(1)+"a").me(text(2)+"b").take(hold(text(6)+"y")+hold(text(7)));same(o.s,text(6)+"y"+text(7));}
+void t_object_in_a_list(){holder o;string z;array<string> a={""};listed(o)[index(text(5))].put_in(a[inner(z)],hold(text(6)));same(o.s,text(6));same(a[0],text(6));same(z,INNER);}
+void t_index_operator(){holder o;int i=o.me(text(3))[hold(text(4))]+o.me(text(5))[hold(text(6))];same(o.s,text(6));same(i,2);}
+void t_function_handle(){string z;array<copies@> f={copy_out};f[index(text(1))](hold(text(2)),z);same(z,text(2));array<string> q={""};f[index(text(1))](hold_out(text(2),z),q[inner(z)]);same(q[0],text(2));}
+void t_three_deep(){string a,b,c;holder o;array<string> l={""};o.me(hold_out(text(1),a)).me(hold_out(text(2),b)).put_in(l[inner(a)],hold_out(text(3),c));same(l[0],text(3));same(b,text(2));same(c,text(3));}
+void t_lists_and_dictionaries(){string z;array<string> l={hold_out(text(1),z),text(2),hold_out(z,z)};same(l[0],text(1));dictionary d;d[hold_out(text(1),z)]=hold_out(text(2),z);same(string(d[text(1)]),text(2));}
+void t_compound_assignment(){string z;holder o;o.s=text(0);o.me(text(9)).s+=hold_out(text(1),z);same(o.s,text(0)+text(1));same(z,text(1));}
+)");
+}
+
+TEST_CASE("an output argument whose target is a member of a null handle raises an exception, and nothing is lost")
+{
+// The function has run by then, and what it gave is still in its temporary place. In a return statement also the value to be returned is made.
+const std::string body=outputs+R"(
+void fails_index(){array<int> q={1};string s;outer(s,q[inner(none().s)]);}
+void fails_both(){outer(none().s,none().i);}
+void fails_second(){string s;outer(s,none().i);}
+void fails_assigned(){string s;holder o;o.at(none().s,o.i)=text(3)+s;}
+void fails_out_of_range(){array<int> q={1};string s;outer(s,q[7+inner(s)]);}
+void fails_class(){thing t;copy_thing(none().t);}
+void copy_thing(thing&out a){a=make_thing(2);tick();}
+mark g_mark;
+class marked{mark m;}
+marked@ unmarked(){return null;}
+mark& keep(mark&out a){a=mark(2);tick();return g_mark;}
+mark a_mark(){$1return keep(unmarked().m);}
+string a_text(){$1return hold_out(text(1),none().s);}
+int an_int(){$1return inner(none().s);}
+thing@ a_handle(){$1return a_handle(none().s);}
+thing@ a_handle(string&out s){s=INNER;return thing(1);}
+mark caught_mark(){$1try{return keep(unmarked().m);}catch{tick();}return mark(1);}
+string caught_text(){$1try{return hold_out(text(1),none().s);}catch{tick();}return text(1);}
+mark caught_in_a_loop(){$1for(int i=0;i<2;i++){try{$2return keep(unmarked().m);}catch{tick();}}return make_mark(1);}
+class methods{mark get(){$1try{return keep(unmarked().m);}catch{tick();}return mark(1);}mark get(int i){return keep(unmarked().m);}}
+void fails_return_int(){an_int();}
+void fails_return_handle(){a_handle();}
+)";
+run_all(body);
+}
+
+TEST_CASE("a return statement assigns its output arguments before the local variables go")
+{
+run_all(outputs+R"(
+int an_int(){string s;holder o;return inner(o.s);}
+mark a_mark(){array<string> a={""};$1return marked(a[inner(a[0])]);}
+mark marked(string&out s){s=INNER;tick();return mark(3);}
+string a_text(){holder o;$1return hold_out(text(2),o.list[inner(o.s)]);}
+thing@ a_handle(){array<thing@> l(1);string s;outer_handle(l[inner(s)],s);return handed(l[inner(s)]);}
+thing@ handed(thing@&out a){@a=thing(1);tick();return thing(2);}
+void t_all(){same(an_int(),0);mark m=a_mark();same(m.number,3);same(a_text(),text(2));same(a_handle().n,2);}
 )");
 }

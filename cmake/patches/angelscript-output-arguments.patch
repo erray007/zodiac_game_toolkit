@@ -1,0 +1,241 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-early-exit.patch.
+
+outer(first,list[inner(second)]) with output arguments (&out) in both calls gave first the text of second, and used freed memory. A function
+writes an output argument into a temporary variable, and the expression that says where the value goes is executed behind the call. It is
+compiled before the call, though, and gives the temporary variables it used back when it is compiled. Whatever came next got the same places, and
+was still there when the expression was executed:
+- The temporary variables that this call or a later one in the statement needs. HoldVariablesOf now keeps the places the expression uses until
+  ProcessDeferredParams has executed it.
+- The objects of the other arguments, as the arguments are compiled from the last to the first: name=pick("player "+n,list[inner(second)]), when
+  pick returns a reference, so that its arguments live on. KeepArgumentsApart gives such an object another place, as MakeFunctionCall has always
+  done when the place is used by the expression of the method's object.
+Two more faults came from the same expressions in a return statement:
+- It destroyed the function's variables first and wrote the output arguments then, into the variables that were gone: return take(name); where
+  take has an output argument crashed or lost memory. The variables now go last.
+- When an expression of an output argument raised an exception, such as a member of a null handle, the value to be returned was already made.
+  CleanStackFrame destroyed it at the wrong address, that of the pointer to it, and with a try block around the return statement not at all.
+Only functions with such calls compile to other code: with a variable more, or with the same instructions in another order. The last fault is in the
+clean-up alone, so scripts compiled before are cured of it.
+AngelScript's SVN trunk (2026/12/30) has these faults, too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -1489,6 +1489,7 @@ void asCCompiler::CompileStatementBlock(asCScriptNode *block, bool ownVariableSc
+ 		{
+ 			asASSERT( tempVariables.GetLength() == 0 );
+ 			asASSERT( reservedVariables.GetLength() == 0 );
++			asASSERT( heldVariables.GetLength() == 0 ); // Zodiac (altered source)
+ 		}
+
+ 		node = node->next;
+@@ -2327,6 +2328,47 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
+ 	return 0;
+ }
+
++// Zodiac (altered source): the arguments are compiled from the last to the first, each with the places of the temporary variables that those before
++// it have released. But the expression of an &out argument is executed after the call, when the objects of the other arguments can still be there.
++// Such an object gets a place of its own
++void asCCompiler::KeepArgumentsApart(asCScriptFunction *descr, asCArray<asCExprContext *> &args)
++{
++	for( asUINT out = 0; out < args.GetLength(); out++ )
++	{
++		const asUINT param = asUINT(out) < descr->parameterTypes.GetLength() ? out : descr->parameterTypes.GetLength() - 1; // the last one can be variadic
++		if( !descr->parameterTypes[param].IsReference() || (descr->inOutFlags[param] & asTM_INREF) || args[out]->isCleanArg )
++			continue;
++
++		asCArray<int> used;
++		args[out]->bc.GetVarsUsed(used);
++		for( asUINT n = 0; n < args.GetLength() && used.GetLength(); n++ )
++		{
++			if( n == out ) continue;
++			for( asUINT m = 0; m <= args[n]->deferredParams.GetLength(); m++ )
++			{
++				asCExprValue &value = m == 0 ? args[n]->type : args[n]->deferredParams[m-1].argType;
++				if( !value.isTemporary || value.dataType.IsPrimitive() || !used.Exists(value.stackOffset) )
++					continue;
++
++				const bool onHeap = IsVariableOnHeap(value.stackOffset);
++				asCDataType dt = value.dataType;
++				dt.MakeReference(false);
++				const asUINT reserved = reservedVariables.GetLength();
++				for( asUINT a = 0; a < args.GetLength(); a++ )
++					args[a]->bc.GetVarsUsed(reservedVariables);
++				const int offset = AllocateVariable(dt, true, onHeap);
++				reservedVariables.SetLength(reserved);
++				asASSERT( IsVariableOnHeap(offset) == onHeap );
++
++				ReleaseTemporaryVariable(value, 0);
++				args[n]->bc.ExchangeVar(value.stackOffset, offset);
++				value.stackOffset = (short)offset;
++				value.isTemporary = true;
++			}
++		}
++	}
++}
++
+ int asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args)
+ {
+ 	// When a match has been found, compile the final byte code using correct parameter types
+@@ -2343,6 +2385,8 @@ int asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCEx
+ 		 (descr->objectType == 0 && args[0]->type.dataType.GetTypeInfo() && descr->name == args[0]->type.dataType.GetTypeInfo()->name)) )
+ 		makingCopy = true;
+
++	KeepArgumentsApart(descr, args); // Zodiac (altered source)
++
+ 	// Add code for arguments
+ 	asCExprContext e(engine);
+ 	for( int n = (int)args.GetLength()-1; n >= 0; n-- )
+@@ -6322,9 +6366,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
+ 				{
+ 					ConvertToVariable(&expr);
+
+-					// Clean up the local variables and process deferred parameters
+-					DestroyVariables(&expr.bc);
++					// Zodiac (altered source): process deferred parameters, as they may assign to local variables, then clean up the local variables
+ 					ProcessDeferredParams(&expr);
++					DestroyVariables(&expr.bc);
+
+ 					ReleaseTemporaryVariable(expr.type, &expr.bc);
+
+@@ -6361,9 +6405,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
+ 					CompileInitAsCopy(v->type, offset, &tmp, &expr, rnode->firstChild, true);
+ 					MergeExprBytecode(&expr, &tmp);
+
+-					// Clean up the local variables and process deferred parameters
+-					DestroyVariables(&expr.bc);
++					// Zodiac (altered source): process deferred parameters, as they may assign to local variables, then clean up the local variables
+ 					ProcessDeferredParams(&expr);
++					DestroyVariables(&expr.bc);
+
+ 					// If this return statement is within a branch, there might be more statements after this. To avoid having the exception
+ 					// handler think the object is live in the statements between the return and the end of the function we need to add a marker
+@@ -6380,9 +6424,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
+ 					// Pop the reference to the temporary variable
+ 					expr.bc.Instr(asBC_PopPtr);
+
+-					// Clean up the local variables and process deferred parameters
+-					DestroyVariables(&expr.bc);
++					// Zodiac (altered source): process deferred parameters, as they may assign to local variables, then clean up the local variables
+ 					ProcessDeferredParams(&expr);
++					DestroyVariables(&expr.bc);
+
+ 					// Load the object pointer into the object register
+ 					// LOADOBJ also clears the address in the variable
+@@ -6605,6 +6649,8 @@ int asCCompiler::AllocateVariable(const asCDataType &type, bool isTemporary, boo
+ 			bool isUsed = false;
+ 			if( reservedVariables.GetLength() )
+ 				isUsed = reservedVariables.Exists(offset);
++			if( heldVariables.GetLength() && !isUsed ) // Zodiac (altered source)
++				isUsed = heldVariables.Exists(offset);
+
+ 			if( !isUsed )
+ 			{
+@@ -6734,6 +6780,26 @@ void asCCompiler::DeallocateVariable(int offset)
+ 	asASSERT(offset == 0x7FFF);
+ }
+
++// Zodiac (altered source): see heldVariables
++void asCCompiler::HoldVariablesOf(asCExprContext *expr)
++{
++	asCArray<int> used;
++	expr->bc.GetVarsUsed(used);
++	heldVariables.Concatenate(used);
++	while( heldVariablesOwner.GetLength() < heldVariables.GetLength() )
++		heldVariablesOwner.PushLast(expr);
++}
++
++void asCCompiler::DropVariablesOf(asCExprContext *expr)
++{
++	for( asUINT n = heldVariables.GetLength(); n-- > 0; )
++		if( heldVariablesOwner[n] == expr )
++		{
++			heldVariables.RemoveIndexUnordered(n);
++			heldVariablesOwner.RemoveIndexUnordered(n);
++		}
++}
++
+ void asCCompiler::ReleaseTemporaryVariable(asCExprValue &t, asCByteCode *bc)
+ {
+ 	if( t.isTemporary )
+@@ -12842,6 +12908,7 @@ void asCCompiler::ProcessDeferredParams(asCExprContext *ctx, bool processOnlyOut
+ 			ReleaseTemporaryVariable(expr->type, &ctx->bc);
+
+ 			// Delete the original expression context
++			DropVariablesOf(expr); // Zodiac (altered source)
+ 			asDELETE(expr, asCExprContext);
+
+ 			ctx->deferredParams.RemoveIndex(n--);
+@@ -15428,6 +15495,7 @@ int asCCompiler::PrepareArgument2(asCExprContext *ctx, asCExprContext *arg, asCD
+ 		}
+ 		MergeExprBytecodeAndType(orig, arg);
+ 		arg->origExpr = orig;
++		HoldVariablesOf(orig); // Zodiac (altered source)
+ 	}
+
+ 	int r = PrepareArgument(paramType, arg, arg->exprNode, isFunction, refType, isMakingCopy);
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -364,6 +364,7 @@ protected:
+ 	void MoveArgsToStack(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args, bool addOneToOffset);
+ 	int  MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType *objectType, asCArray<asCExprContext*> &args, asCScriptNode *node, bool useVariable = false, int stackOffset = 0, int funcPtrVar = 0, bool onHeap = false);
+ 	int  PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args);
++	void KeepArgumentsApart(asCScriptFunction *descr, asCArray<asCExprContext *> &args); // Zodiac (altered source)
+ 	void AfterFunctionCall(int funcId, asCArray<asCExprContext*> &args, asCExprContext *ctx, bool deferAll);
+ 	void ProcessDeferredParams(asCExprContext *ctx, bool processOnlyOutRef = false);
+ 	int  PrepareArgument(asCDataType *paramType, asCExprContext *ctx, asCScriptNode *node, bool isFunction = false, int refType = 0, bool isMakingCopy = false);
+@@ -492,6 +493,12 @@ protected:
+
+ 	// This array holds the indices of variables that must not be used in an allocation
+ 	asCArray<int>         reservedVariables;
++	// Zodiac (altered source): the variables used by the expressions of &out arguments, which are compiled before the call and executed behind
++	// it, each with its expression. Until then nothing else may be given their places
++	void HoldVariablesOf(asCExprContext *expr);
++	void DropVariablesOf(asCExprContext *expr);
++	asCArray<int>             heldVariables;
++	asCArray<asCExprContext*> heldVariablesOwner;
+
+ 	// This array holds the string constants that were allocated during the compilation,
+ 	// so they can be released upon completion, whether the compilation was successful or not.
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -5979,8 +5979,10 @@ bool asCContext::CleanStackFrame(bool catchException)
+ 				if( m_currentFunction->scriptData->variables[n]->onHeap ? *(asPWORD*)&m_regs.stackFramePointer[-pos] == 0 : liveObjects[n] <= 0 )
+ 					continue;
+
+-				// Parameters are older than any try block. Those without a name have no declaration
+-				if( pos <= 0 )
++				// Parameters are older than any try block. Those without a name have no declaration. But a value to be returned was made by the
++				// return statement that failed, which stands within the block
++				const bool isReturnValue = pos <= 0 && !m_currentFunction->scriptData->variables[n]->onHeap;
++				if( pos <= 0 && !isReturnValue )
+ 					continue;
+
+ 				if( olderSlots.GetLength() == 0 )
+@@ -5989,7 +5991,7 @@ bool asCContext::CleanStackFrame(bool catchException)
+ 					memset(olderSlots.AddressOf(), 0, sizeof(bool)*olderSlots.GetLength());
+ 					MarkSlotsOlderThanTryBlock(m_currentFunction->scriptData->objVariableInfo, *tryCatchInfo, olderSlots);
+ 				}
+-				if( olderSlots[pos] )
++				if( !isReturnValue && olderSlots[pos] )
+ 					continue;
+ 			}
+
+@@ -6037,7 +6039,13 @@ bool asCContext::CleanStackFrame(bool catchException)
+
+ 					asSTypeBehaviour* beh = &CastToObjectType(m_currentFunction->scriptData->variables[n]->type.GetTypeInfo())->beh;
+ 					if( beh->destruct )
+-						m_engine->CallObjectMethod((void*)(asPWORD*)&m_regs.stackFramePointer[-pos], beh->destruct);
++					{
++						// Zodiac (altered source): only the address of a value to be returned is on the stack. The object is where the caller wants it
++						void *object = &m_regs.stackFramePointer[-pos];
++						if( pos <= 0 )
++							object = *(void**)object;
++						m_engine->CallObjectMethod(object, beh->destruct);
++					}
+ 				}
+ 			}
+ 		}
