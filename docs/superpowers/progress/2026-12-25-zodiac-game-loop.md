@@ -737,6 +737,16 @@ Second review, of 5e74264..ca89dd7: **ready**. All seven findings are closed; 36
 4. A crash: a call with an `&out` argument within the arguments of another such call, as in `outer(first,q[inner(second)])`. The two share a place for the value, which is then used after it was freed. Confirmed by running.
 5. A leak of one object when an execution is aborted inside a native constructor whose argument read a member of a temporary object. Confirmed by running.
 
+2026-12-30, written: d4f3838..e998e2e, six patches and two new test programs, `tests/test_script_expressions.cpp` and `tests/test_stopped_scripts.cpp`. The random scripts of `test_caught_exceptions` are now also stopped anywhere and have output arguments. CI and the review are still to come.
+
+- Local results: 55 of 55 tests in debug and in release, 13 test programs clean under AddressSanitizer, 4,200 random scripts clean on the final engine. The Windows build was compiled but not run.
+- Found and fixed on the way: a `return` statement wrote output arguments into local variables that were already destroyed, and a value to be returned was destroyed at the wrong address when writing an output argument failed.
+- What a game developer can notice: an object passed by value is now always a copy, so a function that returns a handle costs one copy more there. In a `return` statement the output arguments are written before the local variables go, so the order of destructors can shift a little.
+- Point 3 is cured by the new engine alone. The others are in what the compiler writes, so a game that is already compiled keeps them until it is built again.
+- Compared bytecode is the same except where a script uses what was broken, and `bench_types` shows no change beyond noise.
+- Not tested: compile time of large scripts, and new bytecode in an older kit.
+- Seen and left alone: a 64 bit enum constant does not convert to `int64` ("No conversion from 'const e64' to 'const int64' available").
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
