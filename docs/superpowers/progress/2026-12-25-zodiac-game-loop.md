@@ -756,6 +756,19 @@ Second review, of 5e74264..ca89dd7: **ready**. All seven findings are closed; 36
 4. Minor: `array<base> k={derived_object};` is refused with an unreadable message when the base class has no copy constructor.
 5. Minor: three changes to the new code survive the tests, and four pieces of it may not be needed.
 
+2026-12-30, all five fixed: 6290dca..b0771f2, with six more patches, 24 in all. CI and the second review are still to come.
+
+- Finding 1 was wider than the review saw: ordinary reads and comparisons of indexed properties, such as `p.name+p.names[make(1).number]`, had the fault too, without any `&out`, already in the untouched engine. The random scripts now use virtual properties, and the engine from before the fix aborted on each of the first 300 seeds.
+- Finding 3 is cured by the new engine alone, also in games that are already compiled. The rest of a loaded class was compared field by field with a compiled one; only the open point below differs in a way that matters.
+- Three more faults of the same kind were found and fixed: an object destroyed twice when a method's object and its arguments share a place, a handle lost in `p.next is second(first(a),first(b))`, and a number lost that an inner `&out` had written.
+- Of the four pieces that seemed unneeded, two are needed and have tests now, and two were removed.
+- Local results: 55 of 55 tests in debug and in release, 14 test programs clean under AddressSanitizer, 7,500 random scripts clean on the final engine. The bytecode of the benches, of a whole game and of the other test programs is the same as before. The Windows build was compiled but not run. Speed is unchanged (+0.2 % on average).
+- Slower: calls with output arguments nested 200 deep in property indexes take 120 ms to compile, 8 ms before. They were only fast because the index was ignored.
+- Correction: the patches said that AngelScript's SVN trunk has the same faults. That copy is older than 2.39.0; the project moved to GitHub. The patches now compare with 2.40.0 as of 2026-12-28.
+- 2.40.0 in work also has fixes that Zodiac lacks (stack size in the generated copy constructor, the handle type in `PrepareArgument`, private inherited properties, bytecode validation). Not looked at yet.
+
+Open, for the owner: a class that has an `opAssign` only for another type, or whose `opAssign` is deleted, cannot be copied by the engine when it runs from source. For a class derived from it, `a=b` crashes, and so do the elements of an array and `dictionary.get`; a member of such a class is silently not copied. From bytecode all of it is copied member by member. Older fault of AngelScript. 2.40.0 makes it a compile error.
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
