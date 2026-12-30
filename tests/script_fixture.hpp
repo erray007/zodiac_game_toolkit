@@ -12,7 +12,9 @@
 #include <core/vfs/folder_source.hpp>
 #include <core/vfs/vfs.hpp>
 #include <platform/entropy.hpp>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -46,6 +48,43 @@ zodiac::register_math(engine);
 zodiac::register_time(engine);
 zodiac::register_exception_helpers(engine);
 return engine;
+}
+// A compiled script in memory.
+struct ByteCode:asIBinaryStream{
+std::string bytes;
+std::size_t position=0;
+int Read(void* place,asUINT size) override
+{
+if(size>bytes.size()-position)return -1;
+std::memcpy(place,bytes.data()+position,size);
+position+=size;
+return 0;
+}
+int Write(const void* data,asUINT size) override
+{
+bytes.append(static_cast<const char*>(data),size);
+return 0;
+}
+};
+// The module "source" that this source compiles to, and copies of it loaded from its bytecode, "bytecode" with debug info and "stripped"
+// without, as a release has it. Modules of these names from an earlier call are gone.
+inline std::vector<asIScriptModule*> compile_in_every_form(asIScriptEngine* engine,std::string& messages,const std::string& source)
+{
+asIScriptModule* const compiled=engine->GetModule("source",asGM_ALWAYS_CREATE);
+REQUIRE(compiled->AddScriptSection("source",source.c_str())>=0);
+messages.clear();
+const int built=compiled->Build();
+if(built<0)MESSAGE(source,"\n",messages);
+REQUIRE(built>=0);
+std::vector<asIScriptModule*> modules{compiled};
+for(const bool strip:{false,true}){
+ByteCode saved;
+REQUIRE(compiled->SaveByteCode(&saved,strip)>=0);
+asIScriptModule* const loaded=engine->GetModule(strip?"stripped":"bytecode",asGM_ALWAYS_CREATE);
+REQUIRE(loaded->LoadByteCode(&saved)>=0);
+modules.push_back(loaded);
+}
+return modules;
 }
 // A folder name under the system temp folder no other fixture (in this process or another) uses.
 inline std::filesystem::path unique_temp_folder()

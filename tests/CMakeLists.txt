@@ -145,6 +145,7 @@ zodiac_add_test(test_array SOURCES test_array.cpp script_fixture.hpp LIBRARIES z
 zodiac_add_test(test_dictionary SOURCES test_dictionary.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_nested_exceptions SOURCES test_nested_exceptions.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_caught_exceptions SOURCES test_caught_exceptions.cpp script_fixture.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_script_expressions SOURCES test_script_expressions.cpp script_fixture.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_native_calls SOURCES test_native_calls.cpp script_fixture.hpp LIBRARIES zodiac_core)
 # Reads the engine's private header as_string.h.
 zodiac_add_test(test_engine_memory SOURCES test_engine_memory.cpp script_fixture.hpp LIBRARIES zodiac_core)

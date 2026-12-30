@@ -1,0 +1,24 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-exception-position.patch.
+
+A function, a method of an object or a lambda that a script converts to a funcdef and calls where it stands, as in coroutine_function(f)(),
+called whatever the function's first variable held: a crash, or "Null pointer access". The conversion leaves the function's pointer on the
+stack with the funcdef's type, but not marked as a handle. ConvertToVariable, which the call uses to have the pointer in a variable, moves only
+handles and references, so it did nothing, and the call went by a variable that was never set. Now such a pointer is a handle there.
+Handles in variables, members and arrays and those a function returns were called as they should, and compile to the same bytecode as before.
+AngelScript's SVN trunk (2026/12/30) has the fault, too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -16081,6 +16081,10 @@ void asCCompiler::ConvertToVariable(asCExprContext *ctx)
+ 	// We should never get here while the context is still an unprocessed property accessor
+ 	asASSERT(ctx->property_get == 0 && ctx->property_set == 0);
+
++	// Zodiac (altered source): a function's name or a lambda converted to a funcdef is a pointer on the stack, whose type is no handle yet
++	if( !ctx->type.isVariable && ctx->type.dataType.IsFuncdef() )
++		ctx->type.dataType.MakeHandle(true);
++
+ 	int offset;
+ 	if( !ctx->type.isVariable &&
+ 		(ctx->type.dataType.IsObjectHandle() ||
