@@ -47,7 +47,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  				}
  				else if( isVarGlobOrMem == asVGM_MEMBER )
  				{
-@@ -3471,13 +3466,8 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
+@@ -3464,13 +3459,8 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
  								}
  							}
 
@@ -63,7 +63,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  						}
 
  						ProcessDeferredParams(&ctx);
-@@ -3732,13 +3722,8 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
+@@ -3725,13 +3715,8 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
  					}
  				}
 
@@ -79,7 +79,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  			}
  			ProcessDeferredParams(&ctx);
  			bc->AddCode(&ctx.bc);
-@@ -4028,10 +4013,8 @@ void asCCompiler::CompileInitList(asCExprValue *var, asCScriptNode *node, asCByt
+@@ -4021,10 +4006,8 @@ void asCCompiler::CompileInitList(asCExprValue *var, asCScriptNode *node, asCByt
  			if( !onHeap )
  				ctx.bc.InstrSHORT(asBC_PSF, (short)var->stackOffset);
 
@@ -92,7 +92,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  		}
  	}
  	else
-@@ -8658,13 +8641,11 @@ asUINT asCCompiler::ImplicitConvObjectValue(asCExprContext *ctx, const asCDataTy
+@@ -8663,13 +8646,11 @@ asUINT asCCompiler::ImplicitConvObjectValue(asCExprContext *ctx, const asCDataTy
  								e.bc.InstrSHORT(asBC_PSF, (short)tempObj.stackOffset);
  						}
 
@@ -108,7 +108,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  							// The constructor doesn't return anything,
  							// so we have to manually inform the type of
  							// the return value
-@@ -8776,10 +8757,8 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+@@ -8781,10 +8762,8 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
  				else
  					e.bc.InstrSHORT(asBC_PSF, (short)tempObj.stackOffset);
 
@@ -121,7 +121,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
  				// The constructor doesn't return anything,
  				// so we have to manually inform the type of
-@@ -9308,10 +9287,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToObject(asCExprContext *ctx, const asC
+@@ -9313,10 +9292,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToObject(asCExprContext *ctx, const asC
  		else
  			ctx->bc.InstrSHORT(asBC_PSF, (short)tempObj.stackOffset);
 
@@ -134,7 +134,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
  		// The constructor doesn't return anything,
  		// so we have to manually inform the type of
-@@ -16000,10 +15977,8 @@ int asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType
+@@ -16004,10 +15981,8 @@ int asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType
  		else
  			ctx->bc.InstrSHORT(asBC_PSF, (short)stackOffset);
 
@@ -147,7 +147,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
  		// Push the address of the object on the stack again
  		ctx->bc.InstrSHORT(asBC_PSF, (short)stackOffset);
-@@ -17895,7 +17870,7 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
+@@ -17899,7 +17874,7 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
  }
 
 
@@ -156,7 +156,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  {
  	asCScriptFunction *descr = builder->GetFunctionDescription(funcId);
 
-@@ -18045,6 +18020,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
+@@ -18049,6 +18024,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
  		else
  			ctx->bc.Alloc(asBC_ALLOC, objType, descr ? descr->id : 0, argSize + AS_PTR_SIZE, asWORD(args->GetLength()));
 
@@ -166,7 +166,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  		// The instruction has already moved the returned object to the variable
  		ctx->type.Set(asCDataType::CreatePrimitive(ttVoid, false));
  		ctx->type.isLValue = false;
-@@ -18097,6 +18075,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
+@@ -18101,6 +18079,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
  		}
  		else if (descr->funcType == asFUNC_FUNCDEF)
  			ctx->bc.CallPtr(asBC_CallPtr, funcPtrVar, argSize, asWORD(args ? args->GetLength() : 0));

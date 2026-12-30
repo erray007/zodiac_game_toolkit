@@ -7,9 +7,10 @@ compiled before the call, though, and gives the temporary variables it used back
 was still there when the expression was executed:
 - The temporary variables that this call or a later one in the statement needs. HoldVariablesOf now keeps the places the expression uses until
   ProcessDeferredParams has executed it.
-- The objects of the other arguments, as the arguments are compiled from the last to the first: name=pick("player "+n,list[inner(second)]), when
-  pick returns a reference, so that its arguments live on. KeepArgumentsApart gives such an object another place, as MakeFunctionCall has always
-  done when the place is used by the expression of the method's object.
+- What the other arguments keep until after the call, as the arguments are compiled from the last to the first: their temporary objects, and what
+  calls within them wrote into output arguments of their own, numbers included. name=pick("player "+n,list[inner(second)]) is one, when pick
+  returns a reference, so that its arguments live on. KeepArgumentsApart gives such a value another place, as MakeFunctionCall has always done
+  for the arguments' own objects when the place is used by the expression of the method's object.
 Two more faults came from the same expressions in a return statement:
 - It destroyed the function's variables first and wrote the output arguments then, into the variables that were gone: return take(name); where
   take has an output argument crashed or lost memory. The variables now go last.
@@ -30,7 +31,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  		}
 
  		node = node->next;
-@@ -2327,6 +2328,47 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
+@@ -2324,6 +2325,43 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
  	return 0;
  }
 
@@ -53,18 +54,14 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 +			for( asUINT m = 0; m <= args[n]->deferredParams.GetLength(); m++ )
 +			{
 +				asCExprValue &value = m == 0 ? args[n]->type : args[n]->deferredParams[m-1].argType;
-+				if( !value.isTemporary || value.dataType.IsPrimitive() || !used.Exists(value.stackOffset) )
++				if( !value.isTemporary || (m == 0 && value.dataType.IsPrimitive()) || !used.Exists(value.stackOffset) )
 +					continue;
 +
-+				const bool onHeap = IsVariableOnHeap(value.stackOffset);
-+				asCDataType dt = value.dataType;
-+				dt.MakeReference(false);
 +				const asUINT reserved = reservedVariables.GetLength();
 +				for( asUINT a = 0; a < args.GetLength(); a++ )
 +					args[a]->bc.GetVarsUsed(reservedVariables);
-+				const int offset = AllocateVariable(dt, true, onHeap);
++				const int offset = AllocateVariableLike(value.stackOffset);
 +				reservedVariables.SetLength(reserved);
-+				asASSERT( IsVariableOnHeap(offset) == onHeap );
 +
 +				ReleaseTemporaryVariable(value, 0);
 +				args[n]->bc.ExchangeVar(value.stackOffset, offset);
@@ -78,7 +75,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  int asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args)
  {
  	// When a match has been found, compile the final byte code using correct parameter types
-@@ -2343,6 +2385,8 @@ int asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCEx
+@@ -2340,6 +2378,8 @@ int asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCEx
  		 (descr->objectType == 0 && args[0]->type.dataType.GetTypeInfo() && descr->name == args[0]->type.dataType.GetTypeInfo()->name)) )
  		makingCopy = true;
 
@@ -87,7 +84,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  	// Add code for arguments
  	asCExprContext e(engine);
  	for( int n = (int)args.GetLength()-1; n >= 0; n-- )
-@@ -6322,9 +6366,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
+@@ -6323,9 +6363,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
  				{
  					ConvertToVariable(&expr);
 
@@ -99,7 +96,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
  					ReleaseTemporaryVariable(expr.type, &expr.bc);
 
-@@ -6361,9 +6405,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
+@@ -6362,9 +6402,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
  					CompileInitAsCopy(v->type, offset, &tmp, &expr, rnode->firstChild, true);
  					MergeExprBytecode(&expr, &tmp);
 
@@ -111,7 +108,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
  					// If this return statement is within a branch, there might be more statements after this. To avoid having the exception
  					// handler think the object is live in the statements between the return and the end of the function we need to add a marker
-@@ -6380,9 +6424,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
+@@ -6381,9 +6421,9 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
  					// Pop the reference to the temporary variable
  					expr.bc.Instr(asBC_PopPtr);
 
@@ -123,7 +120,22 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
  					// Load the object pointer into the object register
  					// LOADOBJ also clears the address in the variable
-@@ -6605,6 +6649,8 @@ int asCCompiler::AllocateVariable(const asCDataType &type, bool isTemporary, boo
+@@ -6559,6 +6599,14 @@ void asCCompiler::PrintMatchingFuncs(asCArray<int> &funcs, asCScriptNode *node,
+ 	}
+ }
+
++// Zodiac (altered source): a temporary variable like the one at offset. The type of the expression that holds that one can be
++// another one: that of a member or of a virtual property of the object that is in it
++int asCCompiler::AllocateVariableLike(int offset)
++{
++	const asCDataType type = variableAllocations[GetVariableSlot(offset)];
++	return AllocateVariable(type, true, IsVariableOnHeap(offset), type.IsReference());
++}
++
+ int asCCompiler::AllocateVariableNotIn(const asCDataType &type, bool isTemporary, bool forceOnHeap, asCExprContext *ctx)
+ {
+ 	int l = int(reservedVariables.GetLength());
+@@ -6606,6 +6654,8 @@ int asCCompiler::AllocateVariable(const asCDataType &type, bool isTemporary, boo
  			bool isUsed = false;
  			if( reservedVariables.GetLength() )
  				isUsed = reservedVariables.Exists(offset);
@@ -132,7 +144,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
  			if( !isUsed )
  			{
-@@ -6734,6 +6780,26 @@ void asCCompiler::DeallocateVariable(int offset)
+@@ -6735,6 +6785,26 @@ void asCCompiler::DeallocateVariable(int offset)
  	asASSERT(offset == 0x7FFF);
  }
 
@@ -159,7 +171,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  void asCCompiler::ReleaseTemporaryVariable(asCExprValue &t, asCByteCode *bc)
  {
  	if( t.isTemporary )
-@@ -12842,6 +12908,7 @@ void asCCompiler::ProcessDeferredParams(asCExprContext *ctx, bool processOnlyOut
+@@ -12842,6 +12912,7 @@ void asCCompiler::ProcessDeferredParams(asCExprContext *ctx, bool processOnlyOut
  			ReleaseTemporaryVariable(expr->type, &ctx->bc);
 
  			// Delete the original expression context
@@ -167,7 +179,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  			asDELETE(expr, asCExprContext);
 
  			ctx->deferredParams.RemoveIndex(n--);
-@@ -15428,6 +15495,7 @@ int asCCompiler::PrepareArgument2(asCExprContext *ctx, asCExprContext *arg, asCD
+@@ -15428,6 +15499,7 @@ int asCCompiler::PrepareArgument2(asCExprContext *ctx, asCExprContext *arg, asCD
  		}
  		MergeExprBytecodeAndType(orig, arg);
  		arg->origExpr = orig;
@@ -186,7 +198,15 @@ diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
  	void AfterFunctionCall(int funcId, asCArray<asCExprContext*> &args, asCExprContext *ctx, bool deferAll);
  	void ProcessDeferredParams(asCExprContext *ctx, bool processOnlyOutRef = false);
  	int  PrepareArgument(asCDataType *paramType, asCExprContext *ctx, asCScriptNode *node, bool isFunction = false, int refType = 0, bool isMakingCopy = false);
-@@ -492,6 +493,12 @@ protected:
+@@ -463,6 +464,7 @@ protected:
+ 	asCArray<int> continueLabels;
+
+ 	int AllocateVariable(const asCDataType &type, bool isTemporary, bool forceOnHeap = false, bool asReference = false);
++	int AllocateVariableLike(int offset); // Zodiac (altered source)
+ 	int AllocateVariableNotIn(const asCDataType &type, bool isTemporary, bool forceOnHeap, asCExprContext *ctx);
+ 	int GetVariableOffset(int varIndex);
+ 	int GetVariableSlot(int varOffset);
+@@ -492,6 +494,12 @@ protected:
 
  	// This array holds the indices of variables that must not be used in an allocation
  	asCArray<int>         reservedVariables;

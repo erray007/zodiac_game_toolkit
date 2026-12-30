@@ -355,6 +355,79 @@ void t_compound_assignment(){string z;holder o;o.s=text(0);o.me(text(9)).s+=hold
 )");
 }
 
+namespace {
+// Virtual properties and index accessors of every kind, whose index code the engine keeps apart until it reads or writes them.
+const std::string accessors=outputs+R"(
+class props{
+string s;
+int n;
+thing@ held=thing(1);
+props@ other;
+props@ me(){tick();return this;}
+props@ me(const string&in a){tick();return this;}
+int number_of(props&inout a){tick();return a.n;}
+string get_plain()const property{return s;}
+void set_plain(const string&in v)property{tick();s=v;}
+string get_at(int i)const property{return s+i;}
+void set_at(int i,const string&in v)property{tick();s=v+i;}
+string get_by(const string&in i)const property{tick();return s+i;}
+void set_by(const string&in i,const string&in v)property{tick();s=v+i;}
+string get_of(thing i)const property{i.n=9;return s;}
+void set_of(thing i,const string&in v)property{s=v+i.n;i.n=9;}
+int get_count()const property{return n;}
+void set_count(int v)property{tick();n=v;}
+int get_numbers(int i)const property{return n+i;}
+void set_places(int i,int v)property{tick();n=v+i;}
+int get_counts(const string&in i)const property{tick();return n;}
+void set_counts(const string&in i,int v)property{tick();n=v;}
+thing@ get_part()property{return held;}
+void set_part(thing@ v)property{tick();@held=v;}
+thing@ get_parts(int i)property{return held;}
+void set_parts(int i,thing@ v)property{tick();@held=v;}
+props@ get_next()property{return other;}
+string& get_whole()property{return s;}
+props& get_same()property{return this;}
+props& get_same_by(const string&in i)property{tick();return this;}
+int& get_place()property{return n;}
+string get_opIndex(int i)const property{return s+i;}
+void set_opIndex(int i,const string&in v)property{tick();s=v+i;}
+}
+props@ made(int n){props p;p.s=text(n);p.n=n;tick();return p;}
+props@ g_props=props();
+props@ global(int n){tick();return g_props;}
+)";
+}
+
+TEST_CASE("what an argument keeps until after the call stays apart from the object of the method and from the other arguments")
+{
+run_all(accessors+R"(
+int g_number=0;
+int& kept(const string&in a){tick();g_number=a.length();return g_number;}
+int& kept_number(int&out a){a=77;tick();return g_number;}
+int zero(int a){tick();return a-a;}
+void number_out(int a,int&out b){b=a+7;tick();}
+void t_element(){array<int> q={1,2,3};int length=text(1).length();number_out(kept(text(1)),q[text(2).length()-text(4).length()]);same(q[0],length+7);}
+void t_number(){array<int> q={1,2,3};int k=0;g_number=1;number_out(kept_number(k),q[zero(q[1])+zero(q[2])]);same(k,77);same(q[0],8);}
+void three(const string&in a,const string&in b,const string&in c){tick();same(a+b+c,text(1)+text(1)+0+text(2));}
+void keep_whole(const string&in a,string&out b){tick();same(a,text(3));b=a;}
+void keep_place(const string&in a,string&out b,const int&in c){tick();same(a+c,text(3)+5);b=a;}
+// The place that the second argument gets must not be one that the code of the first uses, which is executed after it.
+void t_place_of_another_argument(){array<string> a={""};number_and_text(index(text(1)),text(2),a[index(text(3))]);same(a[0],text(2));number_and_text(text(1).length()-text(4).length(),text(5)+text(6),a[inner_length(text(3),a[0])]);same(a[0],text(5)+text(6));}
+void number_and_text(int a,const string&in b,string&out c){c=b;tick();}
+void joined(const string&in a,const string&in b,string&out c){c=a+b;tick();}
+// A property that gives a reference to an object keeps its own object and its index until after the call.
+void refer(props&inout a,string&out b){b=a.s;tick();}
+// Two arguments with outputs of their own, whose temporary objects need places that none of the arguments has.
+void t_outputs_of_every_argument(){array<string> a={""},b={""},c={""};string s,t,u;all_out(hold_out(text(1),s),a[inner_length(text(2),b[inner(t)])],hold_out(text(3),c[inner(u)]));same(s+a[0]+b[0]+c[0]+t+u,text(1)+text(1)+text(3)+text(2)+text(3)+INNER+INNER);}
+void all_out(const string&in a,string&out b,const string&in c){b=a+c;tick();}
+int inner_length(const string&in a,string&out b){b=a;tick();return 0;}
+int an_int(){string s;string u=s;return length_out(s);}
+bool a_bool(){string s;string u=s;return length_out(s)>0;}
+int& length_out(string&out a){a=INNER;g_number=3;tick();return g_number;}
+void t_reference_returned(){same(an_int(),3);same(a_bool()?1:0,1);}
+)");
+}
+
 TEST_CASE("an output argument whose target is a member of a null handle raises an exception, and nothing is lost")
 {
 // The function has run by then, and what it gave is still in its temporary place. In a return statement also the value to be returned is made.
