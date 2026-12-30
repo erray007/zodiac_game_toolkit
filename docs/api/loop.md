@@ -78,7 +78,7 @@ What to do about it:
 Good to know:
 
 - A loop that never ends gives up to three lines: after about a quarter of a second, 3 seconds and 30 seconds. Something that is only slow is named once for each of these times it reaches, not in every turn.
-- When the lines differ, trust the one with the longest time, because Zodiac has watched for longest then. It is the loop without a `wait` or, when a single round of that loop takes longer than about a tenth of a second, a line inside it.
+- When the lines differ, trust the one with the longest time, because Zodiac has watched for longest then. It is the loop without a `wait` or, when a single round of that loop takes longer than about 5 ms for the first line, 35 ms for the second or 200 ms for the third, a line inside it.
 - The time counts anew after every `wait` and `yield`, and for `main()` and each coroutine separately.
 - The first values of global variables, [on_exit](#saving-at-the-end-with-on_exit) and the cleaning up at the end of the game cannot wait and are not watched.
 - A release never gives this warning; nothing of it is in there.
