@@ -3,6 +3,7 @@
 // and again, and each time ends one step later. A step is taken in every function, constructor and destructor. The last time it runs to its end.
 // The same with an execution that is suspended there and goes on, which must not change anything.
 // - Destructors that run because of an early return, break or continue (cmake/patches/angelscript-early-exit.patch).
+// - Native constructors whose arguments have to be cleaned up behind them (cmake/patches/angelscript-constructed-value.patch).
 // - Calls with output arguments within each other, which also have to give each its own value (cmake/patches/angelscript-output-arguments.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
@@ -81,6 +82,16 @@ void verify(const char* use) const
 if(state!=alive)world.wrong.append("a dead mark is ").append(use).append("; ");
 }
 };
+// The constructor of a mark that the script can end in: at the end of it, or with an exception instead of a mark.
+void construct_and_step(int first,int second,void* place)
+{
+if(world.ending==Ending::native_exception){
+step();
+if(world.left==0)return;
+}
+new(place) Mark(first+second);
+if(world.ending!=Ending::native_exception&&world.ending!=Ending::thrown)step();
+}
 constexpr std::string_view prelude=R"(
 void tick(){if(step())throw("thrown");}
 bool yes(){tick();return true;}
@@ -94,6 +105,7 @@ thing(int k){n=k;tick();}
 thing(const thing&in o){n=o.n;tick();}
 thing& opAssign(const thing&in o){tick();n=o.n;return this;}
 ~thing(){tick();}
+int get(){tick();return n;}
 }
 thing make_thing(int n){tick();return thing(n);}
 mark make_mark(int n){thing a(n);mark b(n);tick();return b;}
@@ -109,6 +121,7 @@ REQUIRE(engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES,!line_cues)>=0);
 REQUIRE(engine->RegisterObjectType("mark",sizeof(Mark),asOBJ_VALUE|asOBJ_APP_CLASS_CDAK|asOBJ_APP_CLASS_ALLINTS)>=0);
 REQUIRE(engine->RegisterObjectBehaviour("mark",asBEHAVE_CONSTRUCT,"void f()",asFUNCTION(+[](void* place){new(place) Mark(0);}),asCALL_CDECL_OBJLAST)>=0);
 REQUIRE(engine->RegisterObjectBehaviour("mark",asBEHAVE_CONSTRUCT,"void f(int)",asFUNCTION(+[](int number,void* place){new(place) Mark(number);}),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectBehaviour("mark",asBEHAVE_CONSTRUCT,"void f(int,int)",asFUNCTION(construct_and_step),asCALL_CDECL_OBJLAST)>=0);
 REQUIRE(engine->RegisterObjectBehaviour("mark",asBEHAVE_CONSTRUCT,"void f(const mark&in)",asFUNCTION(+[](const Mark& other,void* place){new(place) Mark(other);}),asCALL_CDECL_OBJLAST)>=0);
 REQUIRE(engine->RegisterObjectBehaviour("mark",asBEHAVE_DESTRUCT,"void f()",asFUNCTION(+[](Mark* object){object->~Mark();}),asCALL_CDECL_OBJLAST)>=0);
 REQUIRE(engine->RegisterObjectMethod("mark","mark &opAssign(const mark&in)",asMETHODPR(Mark,operator=,(const Mark&),Mark&),asCALL_THISCALL)>=0);
@@ -278,6 +291,32 @@ holder@ none(){return null;}
 )";
 }
 
+TEST_CASE("a script that ends in the constructor of a value, or while its arguments are cleaned up, has destroyed that value once")
+{
+run_all(R"(
+int of(mark a){return a.number;}
+int of_reference(const mark&in a){return a.number;}
+array<mark> g_marks={mark(1)};
+class holder{mark m;holder(){m=mark(1,5);}}
+class initialized{mark m=mark(1,5);}
+void t_declared(){$1mark a(1,5);}
+void t_member_of_a_temporary(){$1mark a(thing(28).n,5);}
+void t_method_of_a_temporary(){mark a(make_thing(28).get(),5);}
+void t_temporary(){mark(thing(28).n,5);of(mark(thing(28).n,5));of_reference(mark(thing(28).n,5));int i=mark(thing(28).n,5).number;}
+void t_assigned(){mark a=mark(thing(28).n,5);a=mark(1,make_mark(5).number);}
+void t_argument_with_a_value(){mark a(of(mark(1)),5);mark b(make_mark(1).number,5);mark c(g_marks[of_reference(mark(1))-1].number,5);}
+void t_members(){holder a;initialized b;}
+void t_list(){array<mark> l={mark(thing(1).n,5),mark(2)};array<mark> m={mark(2),mark(1,make_thing(5).n)};}
+void t_condition(){mark a=yes()?mark(thing(1).n,5):mark(3);mark b=no()?mark(2):mark(3,thing(1).n);of(yes()?mark(1,5):mark(2));}
+void t_text(){string s="x"+make_thing(1).n+mark(thing(1).n,2).number;string u=string("a text that is long enough for the heap ")+thing(3).n;}
+void t_copied(){mark a(make_mark(1));mark b(thing(2).counted);mark c=thing(3).counted;thing d(thing(4));thing e=make_thing(5);}
+void t_return(){mark a=returned();returned();}
+mark returned(){$1return mark(thing(1).n,5);}
+void t_early_return(){$1if(yes()){mark a(thing(1).n,5);return;}}
+void t_try(){try{$1mark a(thing(1).n,5);mark b(a.number,thing(1).n);}catch{tick();}$2}
+)");
+}
+
 TEST_CASE("output arguments within each other keep apart, and nothing is lost or destroyed twice when the script ends among them")
 {
 run_all(outputs+R"(
@@ -340,8 +379,13 @@ mark caught_mark(){$1try{return keep(unmarked().m);}catch{tick();}return mark(1)
 string caught_text(){$1try{return hold_out(text(1),none().s);}catch{tick();}return text(1);}
 mark caught_in_a_loop(){$1for(int i=0;i<2;i++){try{$2return keep(unmarked().m);}catch{tick();}}return make_mark(1);}
 class methods{mark get(){$1try{return keep(unmarked().m);}catch{tick();}return mark(1);}mark get(int i){return keep(unmarked().m);}}
+void fails_return_mark(){a_mark();}
+void fails_return_of_a_method(){methods m;m.get(1);}
+void fails_return_text(){string s=a_text();}
 void fails_return_int(){an_int();}
 void fails_return_handle(){a_handle();}
+void t_caught(){caught_mark();mark a=caught_mark();caught_text();string s=caught_text();mark b=caught_in_a_loop();methods m;m.get();}
+void t_caught_outside(){try{mark a=a_mark();}catch{tick();}try{string s=a_text();}catch{tick();}}
 )";
 run_all(body);
 }

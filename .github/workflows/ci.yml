@@ -444,8 +444,8 @@ jobs:
       #   angelscript-exception-position.patch).
       # - test_script_expressions, whose expressions made the compiler lose track of what they had made
       #   (cmake/patches/angelscript-called-function.patch and angelscript-by-value.patch).
-      # - test_stopped_scripts, whose scripts are stopped at each of their steps (cmake/patches/angelscript-early-exit.patch
-      #   and angelscript-output-arguments.patch).
+      # - test_stopped_scripts, whose scripts are stopped at each of their steps (cmake/patches/angelscript-early-exit.patch,
+      #   angelscript-output-arguments.patch and angelscript-constructed-value.patch).
       # - test_loop, whose coroutines are started, cancelled and cleaned up from callbacks and destructors, also at random.
       # - test_watchdog, whose second thread interrupts scripts and contexts that come and go.
       # - test_window, which starts and ends SDL again and again on its dummy driver.

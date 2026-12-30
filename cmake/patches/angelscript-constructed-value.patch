@@ -1,0 +1,193 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-output-arguments.patch.
+
+A value made by a constructor on the stack was never destroyed when the script ended while the constructor's arguments were cleaned up:
+vector(player().x,5) destroys the player behind the constructor, and exit() in the player's destructor, a stop, or an abort within the
+constructor itself lost the value. A return statement lost the value it returns in the same way when an output argument in it raised an exception.
+The compiler wrote the mark that says from where on the object is alive behind the whole call, clean-up of the arguments included. Nine places
+did so by themselves (two had a comment that PerformFunctionCall should). PerformFunctionCall now sets the mark, right behind the instruction
+that calls the constructor.
+Only what is recorded about the objects changes, not the instructions. So a script compiled by an older kit still has the leak until it is built
+again.
+AngelScript's SVN trunk (2026/12/30) has the fault, too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -1097,12 +1097,8 @@ int asCCompiler::CallCopyConstructor(asCDataType &type, int offset, bool isObjec
+ 				ctx->bc.InstrSHORT_DW(asBC_ADDSi, (short)offset, engine->GetTypeIdFromDataType(asCDataType::CreateType(outFunc->objectType, false)));
+ 			}
+
+-			PerformFunctionCall(func, ctx, isObjectOnHeap, &args, CastToObjectType(type.GetTypeInfo()));
+-
+-			// TODO: value on stack: This probably needs to be done in PerformFunctionCall
+-			// Mark the object as initialized
+-			if( !isObjectOnHeap )
+-				ctx->bc.ObjInfo(offset, asOBJ_INIT);
++			// Zodiac (altered source): the call marks the object as initialized, before its arguments are cleaned up
++			PerformFunctionCall(func, ctx, isObjectOnHeap, &args, CastToObjectType(type.GetTypeInfo()), false, 0, 0, isObjectOnHeap ? asNO_OBJECT : offset);
+
+ 			return 0;
+ 		}
+@@ -1288,13 +1284,12 @@ int asCCompiler::CallDefaultConstructor(const asCDataType &type, int offset, boo
+ 						if( derefDest )
+ 							ctx.bc.Instr(asBC_RDSPtr);
+
+-						PerformFunctionCall(func, &ctx, false, &args, CastToObjectType(type.GetTypeInfo()));
++						// Zodiac (altered source): the call marks the object as initialized, before its arguments are cleaned up
++						PerformFunctionCall(func, &ctx, false, &args, CastToObjectType(type.GetTypeInfo()), false, 0, 0, offset);
+ 						bc->AddCode(&ctx.bc);
+ 					}
+-
+-					// TODO: value on stack: This probably needs to be done in PerformFunctionCall
+-					// Mark the object as initialized
+-					bc->ObjInfo(offset, asOBJ_INIT);
++					else // Mark the object as initialized
++						bc->ObjInfo(offset, asOBJ_INIT);
+ 				}
+ 				else if( isVarGlobOrMem == asVGM_MEMBER )
+ 				{
+@@ -3471,13 +3466,8 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
+ 								}
+ 							}
+
+-							PerformFunctionCall(funcs[0], &ctx, onHeap, &args, CastToObjectType(type.GetTypeInfo()));
+-
+-							if( isVarGlobOrMem == asVGM_VARIABLE )
+-							{
+-								// Mark the object in the local variable as initialized
+-								ctx.bc.ObjInfo(offset, asOBJ_INIT);
+-							}
++							// Zodiac (altered source): the call marks the object in the local variable as initialized, before its arguments are cleaned up
++							PerformFunctionCall(funcs[0], &ctx, onHeap, &args, CastToObjectType(type.GetTypeInfo()), false, 0, 0, isVarGlobOrMem == asVGM_VARIABLE ? offset : asNO_OBJECT);
+ 						}
+
+ 						ProcessDeferredParams(&ctx);
+@@ -3732,13 +3722,8 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
+ 					}
+ 				}
+
+-				PerformFunctionCall(funcs[0], &ctx, onHeap, &args, CastToObjectType(type.GetTypeInfo()));
+-
+-				if (isVarGlobOrMem == asVGM_VARIABLE)
+-				{
+-					// Mark the object in the local variable as initialized
+-					ctx.bc.ObjInfo(offset, asOBJ_INIT);
+-				}
++				// Zodiac (altered source): the call marks the object in the local variable as initialized, before its arguments are cleaned up
++				PerformFunctionCall(funcs[0], &ctx, onHeap, &args, CastToObjectType(type.GetTypeInfo()), false, 0, 0, isVarGlobOrMem == asVGM_VARIABLE ? offset : asNO_OBJECT);
+ 			}
+ 			ProcessDeferredParams(&ctx);
+ 			bc->AddCode(&ctx.bc);
+@@ -4028,10 +4013,8 @@ void asCCompiler::CompileInitList(asCExprValue *var, asCScriptNode *node, asCByt
+ 			if( !onHeap )
+ 				ctx.bc.InstrSHORT(asBC_PSF, (short)var->stackOffset);
+
+-			PerformFunctionCall(funcId, &ctx, onHeap, &args, CastToObjectType(var->dataType.GetTypeInfo()));
+-
+-			// Mark the object in the local variable as initialized
+-			ctx.bc.ObjInfo(var->stackOffset, asOBJ_INIT);
++			// Zodiac (altered source): the call marks the object in the local variable as initialized, before its arguments are cleaned up
++			PerformFunctionCall(funcId, &ctx, onHeap, &args, CastToObjectType(var->dataType.GetTypeInfo()), false, 0, 0, var->stackOffset);
+ 		}
+ 	}
+ 	else
+@@ -8658,13 +8641,11 @@ asUINT asCCompiler::ImplicitConvObjectValue(asCExprContext *ctx, const asCDataTy
+ 								e.bc.InstrSHORT(asBC_PSF, (short)tempObj.stackOffset);
+ 						}
+
+-						PerformFunctionCall(funcs[0], &e, onHeap, &args, CastToObjectType(tempObj.dataType.GetTypeInfo()));
++						// Zodiac (altered source): the call adds the tag that the object has been initialized, before its arguments are cleaned up
++						PerformFunctionCall(funcs[0], &e, onHeap, &args, CastToObjectType(tempObj.dataType.GetTypeInfo()), false, 0, 0, (to.GetTypeInfo()->flags & asOBJ_VALUE) ? tempObj.stackOffset : asNO_OBJECT);
+
+ 						if (to.GetTypeInfo()->flags & asOBJ_VALUE)
+ 						{
+-							// Add tag that the object has been initialized
+-							e.bc.ObjInfo(tempObj.stackOffset, asOBJ_INIT);
+-
+ 							// The constructor doesn't return anything,
+ 							// so we have to manually inform the type of
+ 							// the return value
+@@ -8776,10 +8757,8 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+ 				else
+ 					e.bc.InstrSHORT(asBC_PSF, (short)tempObj.stackOffset);
+
+-				PerformFunctionCall(funcs[0], &e, onHeap, &args, CastToObjectType(tempObj.dataType.GetTypeInfo()));
+-
+-				// Add tag that the object has been initialized
+-				e.bc.ObjInfo(tempObj.stackOffset, asOBJ_INIT);
++				// Zodiac (altered source): the call adds the tag that the object has been initialized, before its arguments are cleaned up
++				PerformFunctionCall(funcs[0], &e, onHeap, &args, CastToObjectType(tempObj.dataType.GetTypeInfo()), false, 0, 0, tempObj.stackOffset);
+
+ 				// The constructor doesn't return anything,
+ 				// so we have to manually inform the type of
+@@ -9308,10 +9287,8 @@ asUINT asCCompiler::ImplicitConvPrimitiveToObject(asCExprContext *ctx, const asC
+ 		else
+ 			ctx->bc.InstrSHORT(asBC_PSF, (short)tempObj.stackOffset);
+
+-		PerformFunctionCall(funcs[0], ctx, onHeap, &args, CastToObjectType(tempObj.dataType.GetTypeInfo()));
+-
+-		// Add tag that the object has been initialized
+-		ctx->bc.ObjInfo(tempObj.stackOffset, asOBJ_INIT);
++		// Zodiac (altered source): the call adds the tag that the object has been initialized, before its arguments are cleaned up
++		PerformFunctionCall(funcs[0], ctx, onHeap, &args, CastToObjectType(tempObj.dataType.GetTypeInfo()), false, 0, 0, tempObj.stackOffset);
+
+ 		// The constructor doesn't return anything,
+ 		// so we have to manually inform the type of
+@@ -16000,10 +15977,8 @@ int asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType
+ 		else
+ 			ctx->bc.InstrSHORT(asBC_PSF, (short)stackOffset);
+
+-		PerformFunctionCall(funcId, ctx, onHeap, &args, CastToObjectType(descr->objectType));
+-
+-		// Add tag that the object has been initialized
+-		ctx->bc.ObjInfo(stackOffset, asOBJ_INIT);
++		// Zodiac (altered source): the call adds the tag that the object has been initialized, before its arguments are cleaned up
++		PerformFunctionCall(funcId, ctx, onHeap, &args, CastToObjectType(descr->objectType), false, 0, 0, stackOffset);
+
+ 		// Push the address of the object on the stack again
+ 		ctx->bc.InstrSHORT(asBC_PSF, (short)stackOffset);
+@@ -17895,7 +17870,7 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
+ }
+
+
+-void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isConstructor, asCArray<asCExprContext*> *args, asCObjectType *objType, bool useVariable, int varOffset, int funcPtrVar)
++void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isConstructor, asCArray<asCExprContext*> *args, asCObjectType *objType, bool useVariable, int varOffset, int funcPtrVar, int constructed)
+ {
+ 	asCScriptFunction *descr = builder->GetFunctionDescription(funcId);
+
+@@ -18045,6 +18020,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
+ 		else
+ 			ctx->bc.Alloc(asBC_ALLOC, objType, descr ? descr->id : 0, argSize + AS_PTR_SIZE, asWORD(args->GetLength()));
+
++		if( constructed != asNO_OBJECT ) // Zodiac (altered source)
++			ctx->bc.ObjInfo(constructed, asOBJ_INIT);
++
+ 		// The instruction has already moved the returned object to the variable
+ 		ctx->type.Set(asCDataType::CreatePrimitive(ttVoid, false));
+ 		ctx->type.isLValue = false;
+@@ -18097,6 +18075,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
+ 		}
+ 		else if (descr->funcType == asFUNC_FUNCDEF)
+ 			ctx->bc.CallPtr(asBC_CallPtr, funcPtrVar, argSize, asWORD(args ? args->GetLength() : 0));
++
++		if( constructed != asNO_OBJECT ) // Zodiac (altered source)
++			ctx->bc.ObjInfo(constructed, asOBJ_INIT);
+ 	}
+ 	else
+ 		asASSERT(false);
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -360,7 +360,10 @@ protected:
+ 	asUINT MatchFunctions(asCArray<int>& funcs, asCArray<asCExprContext*>& args, asCScriptNode* node, const char* name, asCArray<asSNamedArgument>* namedArgs = NULL, asCObjectType* objectType = NULL, bool isConstMethod = false, bool silent = false, bool allowObjectConstruct = true, const asCString& scope = "");
+ 	asUINT MatchArgument(asCArray<int> &funcs, asCArray<asSOverloadCandidate> &matches, const asCExprContext *argExpr, int paramNum, bool allowObjectConstruct = true);
+ 	int  MatchArgument(asCScriptFunction *desc, const asCExprContext *argExpr, int paramNum, bool allowObjectConstruct = true);
+-	void PerformFunctionCall(int funcId, asCExprContext *out, bool isConstructor = false, asCArray<asCExprContext*> *args = 0, asCObjectType *objTypeForConstruct = 0, bool useVariable = false, int varOffset = 0, int funcPtrVar = 0);
++	// Zodiac (altered source): a constructor's object is at the offset constructed on the stack. It is marked as alive right behind the call, as
++	// whatever follows, such as the clean-up of the arguments, can be stopped or raise an exception
++	enum { asNO_OBJECT = 0x7FFFFFFF };
++	void PerformFunctionCall(int funcId, asCExprContext *out, bool isConstructor = false, asCArray<asCExprContext*> *args = 0, asCObjectType *objTypeForConstruct = 0, bool useVariable = false, int varOffset = 0, int funcPtrVar = 0, int constructed = asNO_OBJECT);
+ 	void MoveArgsToStack(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args, bool addOneToOffset);
+ 	int  MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType *objectType, asCArray<asCExprContext*> &args, asCScriptNode *node, bool useVariable = false, int stackOffset = 0, int funcPtrVar = 0, bool onHeap = false);
+ 	int  PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args);
