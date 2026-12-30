@@ -679,6 +679,15 @@ Review of d13324a..0cb0a56: **not ready**, for one important point. The earlier 
 - Minor: slow work in a called function is traced again in every turn, up to about a second each, so "once per place" above is not true yet; a loop whose round takes longer than a second is never named; the section in `loop.md` is too long.
 - Nits: a tiny loop behind slow native calls can be named; five planted faults are not caught by `test_watchdog`.
 
+Done in the three commits before the one that adds this line, not reviewed yet:
+
+- A loop is found by the first statement seen in a call and by those that were jumped back to, so the length of its body plays no part. Right for bodies of up to 5000 statements and for recursion of any depth tried. A `do` loop as the first statement of a function, which was misread too, is right now.
+- Slow work at a known place is traced until the script comes back to it, one round at most (0 to 40 ms measured, before up to 1000).
+- A loop with long rounds is better, not solved: a round may take about 5 ms for the first line, 35 ms for the one at 2.5 s and 200 ms for the one at 25 s, which comes up to 4 s later for that. With longer rounds a line inside the loop is named; `loop.md` says so. Its "Good to know" has five points left.
+- The tiny loop behind native calls stays as it is: it would need a look at the clock at every traced statement.
+- Reported: 52 of 52 in linux-debug and linux-release; in 12 000 random programs the line at 2.5 s was always right and one first line wrong; 12 000 the same with and without looks; 43 of 44 planted faults caught, the other has no visible effect; no measurable cost for scripts that are never slow. Two tests of the real thread were made independent of a busy machine: one now checks the second line instead of the first, the other has its loop in one line.
+- For the owner, recommended as built: the later third line, and not to look for longer rounds until a real game needs it.
+
 Found again on the way, older: the leak of locals behind a caught exception (see "two AngelScript bugs" above) needs less than was thought. One `try` that catches is enough when a block before it in the same function had a local variable of the same type: 2000 calls destroyed 2000 of 4000 objects. That matters for servers. Recommended: fix it; the owner is being asked.
 
 For the owner:
