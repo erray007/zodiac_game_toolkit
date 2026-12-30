@@ -737,7 +737,7 @@ Second review, of 5e74264..ca89dd7: **ready**. All seven findings are closed; 36
 4. A crash: a call with an `&out` argument within the arguments of another such call, as in `outer(first,q[inner(second)])`. The two share a place for the value, which is then used after it was freed. Confirmed by running.
 5. A leak of one object when an execution is aborted inside a native constructor whose argument read a member of a temporary object. Confirmed by running.
 
-For the owner, asked on 2026-12-30: endless recursion in a script is never reported and takes all memory. Recommended: a limit on the script's stack, which ends the recursion with a script error that names the line.
+Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
 
