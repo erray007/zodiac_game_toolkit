@@ -17,7 +17,7 @@ that compile today.
 PrepareTemporaryVariable also gives its copy a place that the expression does not use when the type has no copy constructor, such as an array
 or a dictionary: such a copy is made empty before the expression is executed, which could then put something else there. "Null pointer access"
 or the wrong object and a leak came of return list[index(make())].
-AngelScript's SVN trunk (2026/12/30) has these faults, too.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has these faults, too.
 
 diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
 --- a/angelscript/source/as_compiler.cpp

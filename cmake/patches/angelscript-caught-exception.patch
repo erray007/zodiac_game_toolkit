@@ -32,7 +32,7 @@ The positions of declarations and blocks are part of the bytecode with and witho
 that was compiled before this patch is cured as well, and a kit reads the bytecode of the one before it. Only an exception that is caught costs
 anything. The declarations are gone through once for all places, and only when one of them holds something; the engine went through them for
 every place.
-AngelScript's SVN trunk (2026/12/30) has the fault, too.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
 
 diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
 --- a/angelscript/source/as_context.cpp

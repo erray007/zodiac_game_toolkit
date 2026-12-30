@@ -36,7 +36,7 @@ The same function now serves the others that go by the position:
 The interpreter's loop is the same, but for the names of the functions it calls when a call cannot begin. The bytecode and what is recorded in it do
 not change, so scripts compiled before this patch are cured as well. FindVariableInSlot searches for the variable in scope only when several have
 the same place, which makes up for the rest.
-AngelScript's SVN trunk (2026/12/30) has the fault, too.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
 
 diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
 --- a/angelscript/source/as_context.cpp

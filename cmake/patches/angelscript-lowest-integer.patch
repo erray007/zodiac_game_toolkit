@@ -7,7 +7,7 @@ WriteEncodedInt64 writes a number as its sign and its magnitude, in one to nine 
 negating it gave the same negative number, which every comparison then took for one that fits into the shortest form. The magnitude is now
 unsigned. The number takes nine bytes, a form the reader has always known, so the format is the same: an older kit reads it right as well.
 Every other number is written as before. The reader's negation of the lowest number, undefined in C++, is now unsigned too.
-AngelScript's SVN trunk (2026/12/30) has the fault, too.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
 
 diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.cpp
 --- a/angelscript/source/as_restore.cpp

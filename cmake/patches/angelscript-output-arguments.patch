@@ -17,7 +17,7 @@ Two more faults came from the same expressions in a return statement:
   CleanStackFrame destroyed it at the wrong address, that of the pointer to it, and with a try block around the return statement not at all.
 Only functions with such calls compile to other code: with a variable more, or with the same instructions in another order. The last fault is in the
 clean-up alone, so scripts compiled before are cured of it.
-AngelScript's SVN trunk (2026/12/30) has these faults, too.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has these faults, too.
 
 diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
 --- a/angelscript/source/as_compiler.cpp

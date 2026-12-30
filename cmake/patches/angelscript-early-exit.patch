@@ -11,7 +11,7 @@ same place, but not for one that ended before, such as the block of another retu
 FindVariableInSlot has always found the variable of an entry in a block that has not ended (the compiler writes the entry while the variable is
 in scope), so the case where it finds none is an assertion now. Until this patch a destruction there wrote in front of the array.
 Only the clean-up after an abort or an exception is different. The bytecode is the same, so scripts compiled before this patch are cured as well.
-AngelScript's SVN trunk (2026/12/30) has the fault, too.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
 
 diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
 --- a/angelscript/source/as_context.cpp

@@ -9,7 +9,7 @@ did so by themselves (two had a comment that PerformFunctionCall should). Perfor
 that calls the constructor.
 Only what is recorded about the objects changes, not the instructions. So a script compiled by an older kit still has the leak until it is built
 again.
-AngelScript's SVN trunk (2026/12/30) has the fault, too.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
 
 diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
 --- a/angelscript/source/as_compiler.cpp
