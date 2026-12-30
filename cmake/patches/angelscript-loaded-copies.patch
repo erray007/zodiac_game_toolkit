@@ -1,0 +1,49 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-handle-comparison.patch.
+
+The engine's own copies of a script's objects, such as those that an array or a dictionary makes, came out differently in a script loaded from
+bytecode, as every built game is. From source they are made with the class's copy constructor. From bytecode they were made with its default
+constructor and opAssign, and the copy of an object of a derived class for a list of its base class, as in enemies.insert_last(boss), was left as
+the default constructor made it.
+The bytecode does not say which constructor is the one for copies, and nothing told the loaded class. The reader now recognises it by its one
+parameter, as the builder does, and its factory with it. The format is the same, so a script compiled by an older kit is cured as well.
+AngelScript's development version (2.40.0 in work, 2026/12/28) has the fault, too.
+
+diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.cpp
+--- a/angelscript/source/as_restore.cpp
++++ b/angelscript/source/as_restore.cpp
+@@ -1585,6 +1585,16 @@ asCScriptFunction *asCReader::ReadFunction(bool &isNew, bool addToModule, bool a
+ 	return func;
+ }
+
++// Zodiac (altered source): whether the constructor, or the factory for it, of the script class is the one that the builder
++// marks as the copy constructor. The bytecode has no mark, and without it the application's copies of an object, e.g. those
++// that an array makes, are made with the default constructor and opAssign, unlike those of a module compiled from source.
++static bool IsCopyConstructor(asCScriptFunction *func, asCObjectType *ot)
++{
++	return func->parameterTypes.GetLength() == 1 &&
++		func->parameterTypes[0].GetTypeInfo() == ot &&
++		(func->parameterTypes[0].IsReference() || func->parameterTypes[0].IsObjectHandle());
++}
++
+ void asCReader::ReadTypeDeclaration(asCTypeInfo *type, int phase, bool *isExternal)
+ {
+ 	if( phase == 1 )
+@@ -1876,6 +1886,8 @@ void asCReader::ReadTypeDeclaration(asCTypeInfo *type, int phase, bool *isExtern
+
+ 							if( func->parameterTypes.GetLength() == 0 )
+ 								ot->beh.construct = func->id;
++							else if( IsCopyConstructor(func, ot) ) // Zodiac (altered source)
++								ot->beh.copyconstruct = func->id;
+ 						}
+ 					}
+ 					else
+@@ -1925,6 +1937,8 @@ void asCReader::ReadTypeDeclaration(asCTypeInfo *type, int phase, bool *isExtern
+
+ 							if( func->parameterTypes.GetLength() == 0 )
+ 								ot->beh.factory = func->id;
++							else if( IsCopyConstructor(func, ot) ) // Zodiac (altered source)
++								ot->beh.copyfactory = func->id;
+ 						}
+ 					}
+ 					else

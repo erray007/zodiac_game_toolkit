@@ -2,6 +2,7 @@
 // - A function converted to a funcdef and called where it stands (cmake/patches/angelscript-called-function.patch).
 // - An object passed by value that comes from a handle or from one of the sides of a condition (cmake/patches/angelscript-by-value.patch).
 // - The lowest 64 bit integer and the double -0.0 in a script loaded from bytecode (cmake/patches/angelscript-lowest-integer.patch).
+// - Copies that the engine makes of an object of a script loaded from bytecode (cmake/patches/angelscript-loaded-copies.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -219,6 +220,24 @@ give(p.by_value[kh()]);note(p.got+"/"+ka.k);give(p.by_in[kh()]);note(p.got+"/"+k
 give(p.by_value[yes()?ka.self():kb]);note(p.got+"/"+ka.k);give(p.by_in[no()?ka:kb.self()]);note(p.got+"/"+kb.k);
 give(p.by_value[made(6)]);note(""+p.got);give(p.by_in[yes()?made(7):kb]);note(""+p.got);
 })","41/4 41/4 41/4 41/4 41/4 51/5 61 71");
+}
+
+TEST_CASE("the engine's own copies of an object are made alike from source and from bytecode")
+{
+// The bytecode did not say which constructor makes a copy: a game that was built took the default constructor and opAssign instead, and for a
+// derived object only the default constructor.
+const std::string enemy=R"(
+class enemy{int hp;enemy(){hp=0;note("new");}enemy(int k){hp=k;}enemy(const enemy&in o){hp=o.hp;note("copy");}enemy& opAssign(const enemy&in o){hp=o.hp;note("assign");return this;}}
+class boss:enemy{boss(){super(5);}}
+)";
+expect(enemy+"void main(){boss x;array<enemy> l;l.insert_last(x);note(\"\"+l[0].hp);enemy y(7);l.insert_last(y);note(\"\"+l[1].hp);array<enemy> m=l;note(\"\"+m[1].hp);}","copy 5 copy 7 new new assign assign 7");
+expect(enemy+"void main(){boss x;dictionary d;d.set(\"x\",x);enemy y(7);d.set(\"y\",y);enemy z(1);d.get(\"y\",z);note(\"\"+z.hp);}","copy copy new assign assign 7");
+// A class that has only one of the two, or neither: the compiler gives it the constructor. Then shared and derived classes, and one that is
+// copied from a handle.
+expect("class only_copied{int n=1;only_copied(){}only_copied(const only_copied&in o){n=o.n;note(\"copy\");}}class only_assigned{int n=1;only_assigned& opAssign(const only_assigned&in o){n=o.n;note(\"assign\");return this;}}class neither{int n=1;string s;}\n"
+"void main(){array<only_copied> a;only_copied x;x.n=2;a.insert_last(x);array<only_assigned> b;only_assigned y;y.n=3;b.insert_last(y);array<neither> c;neither z;z.n=4;z.s=text(1);c.insert_last(z);note(\"\"+a[0].n+b[0].n+c[0].n+(c[0].s==text(1)));}","copy 234true");
+expect("shared class base{int n=1;base(){}base(const base&in o){n=o.n+10;}}class derived:base{derived(){}derived(const derived&in o){super(o);n+=100;}}shared class of_handle{int n=1;of_handle(){}of_handle(of_handle@ o){n=o.n+20;}}\n"
+"void main(){array<base> a;derived x;x.n=2;a.insert_last(x);array<derived> b;b.insert_last(x);array<of_handle> c;of_handle y;y.n=3;c.insert_last(y);note(a[0].n+\" \"+b[0].n+\" \"+c[0].n);}","12 112 23");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")
