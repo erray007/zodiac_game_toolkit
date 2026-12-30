@@ -16,7 +16,8 @@
 // - The first ones, and those between, say what is new: a place near no other one that was reported (near).
 // - Those at 10 and at 100 times the limit (grade) say it also of a place that is known, unless that very place was reported for so long a
 //   time before. So a loop that never ends is reported even where a short one was, a load of some seconds in every turn is not reported in
-//   every turn, and one loop that never ends gives three lines, not a stream.
+//   every turn, and one loop that never ends gives three lines, not a stream. Within such a place, or around it, something else that never
+//   ends is reported at the next of these times at the latest, as long as the place was not reported at 100 times the limit itself.
 //
 // How the time is measured: the game's thread only counts up a number when a stretch begins and when it ends (begin, end), so a script that is
 // never slow pays for two stores and a look a turn. Another thread (WatchdogThread) looks at that number eight times within the limit, but
@@ -29,19 +30,26 @@
 // there is no statement: the script is asked behind it. A check goes through three phases:
 // - sampling, for the last limit before it is due: each look asks for one statement, whose call stack is noted (narrow). They show how far out
 //   the time is shared: the innermost function that was on the stack at all of them, called from the same lines, and its lines.
-// - tracing, for half a limit, or four at a graded check: the script calls back at every statement (trace), and the tightest loop
-//   runs about 15 times slower meanwhile. A loop shows by a statement that comes again within one and the same call of a function, which
-//   samples cannot tell from a function that is called again. The outermost loop that went round is what the script does without waiting, so
-//   its first line is the one to name. A jump back alone is not enough: a loop that waits in every round has one in each turn, too. Native
-//   code that calls the same function again and again, such as a sort, is a loop as well, at the line that calls it. The tracing is left out
-//   where the script is at a known place, so one that is slow in every turn is not slowed down further each time.
+// - tracing, for half a limit, for four at 10 times the limit and for twenty at 100 times: the script calls back at every statement (trace),
+//   and the tightest loop runs about 15 times slower meanwhile. A loop shows by a statement that comes again within one and the same call of a
+//   function, which samples cannot tell from a function that is called again. The outermost loop that went round is what the script does
+//   without waiting, so its first line is the one to name. A jump back alone is not enough: a loop that waits in every round has one in each
+//   turn, too. Native code that calls the same function again and again, such as a sort, is a loop as well, at the line that calls it.
+//   The tracing is left out where the script is at a known place, so one that is slow in every turn is not slowed down further each time. In
+//   a function that a known place calls, a graded check cannot tell at once whether that is the usual work or something that never ends. So
+//   it traces, and stops when the script comes back to the place (back_at_known_), which takes one round of that loop at most.
 // - deciding (decide): the loop that took the most statements, when that was at least half of them all, unless the samples show that the
 //   function around it came back to an earlier line, which means a round that takes longer than the tracing. Then that function is named, by the
 //   first of its lines seen. Without such a loop, it is the line the last sample was at. The end of the stretch decides at once.
-// So a report never comes before the time it names, and at most about three quarters of the limit behind it, or four and a half limits at a
-// graded check. With a limit below 8 ms the looks are further apart than an eighth of it, so it can be some milliseconds more, and the first
-// time a report names can be a longer one. Behind a check the script is left alone and runs at its full speed until the samples for the
-// next one.
+// What the tracing cannot find is a loop whose round it does not see to its end, at that slower speed: a round of plain statements may take
+// about a fiftieth of the limit at the first checks, a seventh at 10 times the limit and half of it at 100 times. Of a longer one, a line
+// within the round is named, or the first one the samples saw. The statements are counted, not their time, so between slow native calls a
+// small loop that happens to run just then can be named.
+//
+// So a report never comes before the time it names, and at most about three quarters of the limit behind it, or four and a half limits at 10
+// times the limit and twenty and a half at 100 times. With a limit below 8 ms the looks are further apart than an eighth of it, so it can be
+// some milliseconds more, and the first time a report names can be a longer one. Behind a check the script is left alone and runs at its full
+// speed until the samples for the next one.
 //
 // The line behind a long native call is that of the next statement, which may be the wait() itself.
 //
@@ -95,6 +103,8 @@ struct Frame{
 const asIScriptFunction* function;
 const char* section;
 int line;
+// The size of the call stack in it.
+std::uint32_t depth;
 };
 // With a deeper stack, the last frame is the innermost and some before it are left out.
 static constexpr std::size_t most_frames=64;
@@ -108,7 +118,15 @@ int last;
 // The highest grade it was reported at.
 int grade;
 };
-// One call of a function that the tracing has seen statements of.
+// A statement that the script jumped back to, and where from and at which step it last did.
+struct Head{
+std::uint32_t position;
+std::uint32_t from;
+std::uint64_t step;
+};
+// One call of a function that the tracing has seen statements of. A loop shows by a statement that comes again after a jump back. Not every
+// statement is remembered for that, but two kinds: the first one seen, which finds most loops within one round, and those that were jumped
+// back to, among which is one of every loop that goes round. So the length of the function plays no part.
 struct Call{
 // The size of the call stack in it.
 std::uint32_t depth;
@@ -116,16 +134,21 @@ asIScriptFunction* function;
 // Where the latest statement is in its bytecode. Only the entry of a function, and at most its first statement, are at 0.
 std::uint32_t position;
 std::uint32_t entries;
+// It came to position 0 again, where its first statement is. Either a loop at the beginning of the function went back there, or native code
+// called it again. The next statement shows which: a function that is entered has two at 0.
+bool at_start;
 // How often native code called this function again behind it, without a statement of its caller between, and the step of the first call.
 std::uint32_t again;
 std::uint64_t begun;
-// The positions there was a statement at, each in the place its remainder gives, and the step of the latest at each. In a long function one
-// may drive out another, which can delay finding a loop by some statements, but never shows one that is none.
-std::array<std::uint32_t,128> seen;
-std::array<std::uint64_t,128> steps;
-// The last jump back.
-std::uint32_t jump_to;
-std::uint32_t jump_from;
+// The first statement seen, its step, and how far the jumps back since then went; jumped_from is 0 while there was none.
+std::uint32_t start;
+std::uint32_t jumped_to;
+std::uint32_t jumped_from;
+std::uint32_t head_count;
+std::uint64_t start_step;
+// What the jumps back went to, without those within a loop that went round since. With more than there is room for, the loops that lie
+// further out stay.
+std::array<Head,16> heads;
 // The loop that went round, from its first to its last statement seen, and the step its first round began at. None while last is 0.
 std::uint32_t first;
 std::uint32_t last;
@@ -148,8 +171,12 @@ void count() noexcept{stretch_.store(stretch_.load(std::memory_order_relaxed)+1,
 static std::size_t read_stack(asIScriptContext& context,asIScriptContext* coroutine,std::array<Frame,most_frames>& frames) noexcept;
 // Takes the stack at one more sample of check, as in placed_, into place_.
 void narrow(const std::array<Frame,most_frames>& frames,std::size_t count,std::uint64_t check) noexcept;
-void start_trace() noexcept;
+void start_trace(std::uint32_t inside_known) noexcept;
 void trace(asIScriptContext& context,asIScriptContext* coroutine) noexcept;
+// Takes the next statement of call, at position, and widens or replaces its loop when one went round.
+void follow(Call& call,std::uint32_t position) const noexcept;
+// Notes a jump back of call to position, and returns the step of the last one to there, or 0.
+std::uint64_t jump_back(Call& call,std::uint32_t position) const noexcept;
 // Makes a loop the one to name: that of call, which is on top of the stack, or the native one that calls it.
 void found_loop(asIScriptContext& context,asIScriptContext* coroutine,const Call& call) noexcept;
 void found_native_loop(asIScriptContext& context,asIScriptContext* coroutine,const Call& call) noexcept;
@@ -161,8 +188,8 @@ void finish() noexcept;
 // Whether a function on a's stack is at a line of b, and whether both are in one function and share a line.
 static bool within(const Place& a,const Place& b) noexcept;
 static bool overlap(const Place& a,const Place& b) noexcept;
-// Whether the script, with this stack, is at a place that this check would not report.
-bool is_at_known(const std::array<Frame,most_frames>& frames,std::size_t count,int grade) const noexcept;
+// Which function of this stack is at a place that this check would not report, the innermost if there are several. count if none is.
+std::size_t known_frame(const std::array<Frame,most_frames>& frames,std::size_t count,int grade) const noexcept;
 Scheduler& scheduler_;
 Diagnostics& diagnostics_;
 const int limit_ms_;
@@ -184,11 +211,16 @@ std::uint64_t placed_=0;
 Place place_{};
 bool came_back_=false;
 bool tracing_=false;
-// The calls on the stack that the tracing has seen statements of, outermost first.
+// The calls on the stack that the tracing has seen statements of, outermost first. When there are too many, the inner half goes, because
+// the loop to name is an outer one, and may call functions of any depth in each round. One further in is seen again from there on.
 std::array<Call,most_frames> calls_{};
 std::size_t call_count_=0;
 // The depth of the call whose loop is running: what is called from there says nothing new. The largest number while there is none.
 std::uint32_t live_depth_=0;
+// While the script is traced in a function that a known place calls, the depth of that function, otherwise 0. back_at_known_ when the script has
+// left it since, be it for the next call.
+std::uint32_t inside_known_=0;
+bool back_at_known_=false;
 // How many statements the tracing has seen, the latest loop, and the longest of those that were over before it began.
 std::uint64_t steps_=0;
 bool has_loop_=false;

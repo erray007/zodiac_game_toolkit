@@ -27,9 +27,9 @@ int grade;
 };
 constexpr Check checks[]{{1,0},{2,0},{4,0},{10,1},{20,0},{40,0},{100,2},{200,0},{400,0},{1000,0}};
 constexpr std::size_t check_count=std::size(checks);
-// How long a check traces, in halves of the limit.
-constexpr std::int64_t trace_halves=1;
-constexpr std::int64_t graded_trace_halves=8;
+// How long a check of each grade traces, in halves of the limit. After 100 times the limit the script is most likely stuck, so finding a loop
+// with long rounds matters more than its speed.
+constexpr std::int64_t trace_halves[]{1,8,40};
 // Native code that called the same function this often again is in a loop. Twice can also be f()+f()+f() in one statement, but then the line
 // is that statement's, and no wrong one to name.
 constexpr std::uint32_t native_rounds=2;
@@ -75,7 +75,7 @@ while(check_+1<check_count&&worked_us_>=checks[check_+1].limits*limit_us)++check
 if(check_<check_count){
 const std::int64_t due_us=checks[check_].limits*limit_us;
 if(worked_us_>=due_us-limit_us){
-const std::int64_t traced_us=(checks[check_].grade>0?graded_trace_halves:trace_halves)*limit_us/2;
+const std::int64_t traced_us=trace_halves[checks[check_].grade]*limit_us/2;
 const Phase phase=worked_us_<due_us?Phase::sampling:worked_us_<due_us+traced_us?Phase::tracing:Phase::deciding;
 // Before the interrupt, whose callback reads it.
 asked_.store(key(stretch,check_)|static_cast<std::uint64_t>(phase));
@@ -91,8 +91,10 @@ return next_us;
 std::size_t Watchdog::read_stack(asIScriptContext& context,asIScriptContext* coroutine,std::array<Frame,most_frames>& frames) noexcept
 {
 std::size_t count=0;
+std::uint32_t outer=0;
 const auto read=[&](asIScriptContext& from){
-for(asUINT level=from.GetCallstackSize();level-->0;){
+const asUINT size=from.GetCallstackSize();
+for(asUINT level=size;level-->0;){
 // Between a function and one that native code calls back is a frame that names the native function, or nothing.
 const asIScriptFunction* const function=from.GetFunction(level);
 if(!function||function->GetFuncType()!=asFUNC_SCRIPT)continue;
@@ -101,7 +103,9 @@ Frame& frame=frames[count-1];
 frame.function=function;
 frame.section=nullptr;
 frame.line=from.GetLineNumber(level,nullptr,&frame.section);
+frame.depth=outer+size-level;
 }
+outer+=size;
 };
 if(coroutine)read(*coroutine);
 read(context);
@@ -149,9 +153,11 @@ place_.first=place_.last=place_.frames[place_.depth].line;
 came_back_=false;
 }
 
-void Watchdog::start_trace() noexcept
+void Watchdog::start_trace(std::uint32_t inside_known) noexcept
 {
 tracing_=true;
+inside_known_=inside_known;
+back_at_known_=false;
 call_count_=0;
 live_depth_=no_depth;
 steps_=0;
@@ -167,10 +173,21 @@ if(depth>live_depth_){
 loop_.ended=steps_;
 return;
 }
+if(depth<inside_known_)back_at_known_=true;
 asIScriptFunction* function=nullptr;
 asDWORD position=0;
 context.GetCallStateRegisters(0,nullptr,&function,&position,nullptr,nullptr);
 if(!function)return;
+bool entered=false;
+if(call_count_>0&&calls_[call_count_-1].at_start){
+Call& last=calls_[call_count_-1];
+last.at_start=false;
+entered=depth==last.depth&&function==last.function&&position==0;
+if(!entered){
+follow(last,0);
+last.position=0;
+}
+}
 while(call_count_>0&&calls_[call_count_-1].depth>depth)--call_count_;
 // A native loop ends with the next statement of whoever called it, and a loop with the return of its function.
 live_depth_=no_depth;
@@ -180,50 +197,83 @@ std::uint64_t begun=steps_;
 if(call){
 if(call->function!=function)call=nullptr;
 else if(position==0&&(call->position>0||call->entries>=2)){
+if(!entered&&call->position>0&&*reinterpret_cast<const asBYTE*>(function->GetByteCode())==asBC_SUSPEND){
+call->at_start=true;
+return;
+}
 again=call->again+1;
 begun=call->begun;
 call=nullptr;
 }
-if(!call)--call_count_;
+if(!call){
+--call_count_;
+if(depth==inside_known_)back_at_known_=true;
+}
 }
 if(!call){
-if(call_count_==calls_.size()){
-// Deeper than there is room for: the outer half is seen anew when the script comes back to it.
-std::copy(calls_.begin()+calls_.size()/2,calls_.end(),calls_.begin());
-call_count_-=calls_.size()/2;
-}
+// Those that go are seen anew when the script comes back to them.
+if(call_count_==calls_.size())call_count_/=2;
 call=&calls_[call_count_++];
-*call=Call{.depth=depth,.function=function,.position=position,.entries=0,.again=again,.begun=begun,.seen={},.steps={},.jump_to=0,.jump_from=0,.first=0,.last=0,.loop_begun=0};
+*call=Call{.depth=depth,.function=function,.position=position,.entries=0,.at_start=false,.again=again,.begun=begun,.start=position,.jumped_to=0,.jumped_from=0,.head_count=0,.start_step=steps_,.heads={},.first=0,.last=0,.loop_begun=0};
 if(again>=native_rounds)found_native_loop(context,coroutine,*call);
-}else{
-if(position<=call->position){
-call->jump_to=position;
-call->jump_from=call->position;
-}
-if(call->jump_from>0&&call->seen[position%call->seen.size()]==position){
-// The statement comes again: the jump back is a loop's. It is a part of the one that went round before, or has it within itself, or comes
-// behind it.
-const std::uint64_t before=call->steps[position%call->steps.size()];
-if(call->last>0&&call->jump_to<=call->last&&call->jump_from>=call->first){
-call->first=std::min(call->first,call->jump_to);
-call->last=std::max(call->last,call->jump_from);
-call->loop_begun=std::min(call->loop_begun,before);
-}else{
-call->first=call->jump_to;
-call->last=call->jump_from;
-call->loop_begun=before;
-}
-}
-}
+}else follow(*call,position);
 if(position==0)++call->entries;
 call->position=position;
-call->seen[position%call->seen.size()]=position;
-call->steps[position%call->steps.size()]=steps_;
 if(call->last>0&&position>=call->first&&position<=call->last){
 live_depth_=depth;
 found_loop(context,coroutine,*call);
 loop_.ended=steps_;
 }
+}
+
+std::uint64_t Watchdog::jump_back(Call& call,std::uint32_t position) const noexcept
+{
+const std::uint32_t from=call.position;
+std::uint64_t before=0;
+// The heads between belong to loops within this one, which begin anew in each round.
+std::uint32_t count=0;
+for(std::uint32_t at=0;at<call.head_count;++at){
+const Head& head=call.heads[at];
+if(head.position==position)before=head.step;
+else if(head.position<position||head.position>from)call.heads[count++]=head;
+}
+if(count==call.heads.size()){
+// The innermost goes, of those that ended before this one as long as there are any.
+const auto further=[&](const Head& a,const Head& b){
+const bool a_ended=a.from<position;
+const bool b_ended=b.from<position;
+return a_ended!=b_ended?b_ended:a.position<b.position;
+};
+*std::max_element(call.heads.begin(),call.heads.end(),further)=call.heads.back();
+--count;
+}
+call.heads[count++]=Head{.position=position,.from=from,.step=steps_};
+call.head_count=count;
+return before;
+}
+
+void Watchdog::follow(Call& call,std::uint32_t position) const noexcept
+{
+// Takes what lies between two statements that were jumped to and from into the loop. It is a part of the one that went round before, or has it
+// within itself, or comes behind it.
+const auto went_round=[&](std::uint32_t first,std::uint32_t last,std::uint64_t begun){
+if(call.last>0&&first<=call.last&&last>=call.first){
+call.first=std::min(call.first,first);
+call.last=std::max(call.last,last);
+call.loop_begun=std::min(call.loop_begun,begun);
+}else{
+call.first=first;
+call.last=last;
+call.loop_begun=begun;
+}
+};
+if(position<=call.position){
+call.jumped_to=call.jumped_from>0?std::min(call.jumped_to,position):position;
+call.jumped_from=std::max(call.jumped_from,call.position);
+const std::uint64_t before=jump_back(call,position);
+if(before>0)went_round(position,call.position,before);
+}
+if(position==call.start&&call.jumped_from>0)went_round(call.jumped_to,call.jumped_from,call.start_step);
 }
 
 void Watchdog::begin_loop(std::uint64_t begun) noexcept
@@ -310,16 +360,14 @@ bool Watchdog::overlap(const Place& a,const Place& b) noexcept
 return a.frames[a.depth].function==b.frames[b.depth].function&&a.first<=b.last&&a.last>=b.first;
 }
 
-bool Watchdog::is_at_known(const std::array<Frame,most_frames>& frames,std::size_t count,int grade) const noexcept
+std::size_t Watchdog::known_frame(const std::array<Frame,most_frames>& frames,std::size_t count,int grade) const noexcept
 {
+for(std::size_t at=count;at-->0;){
 for(const Place& place:known_){
-if(place.grade<grade)continue;
-// Any function on the stack at a check that reports what is new, the innermost at a graded one.
-for(std::size_t at=grade>0?count-1:0;at<count;++at){
-if(frames[at].function==place.frames[place.depth].function&&frames[at].line>=place.first&&frames[at].line<=place.last)return true;
+if(place.grade>=grade&&frames[at].function==place.frames[place.depth].function&&frames[at].line>=place.first&&frames[at].line<=place.last)return at;
 }
 }
-return false;
+return count;
 }
 
 bool Watchdog::at_statement(asIScriptContext& context,asIScriptContext* coroutine) noexcept
@@ -335,6 +383,12 @@ if(coroutine==&context||(coroutine&&coroutine->GetState()!=asEXECUTION_ACTIVE))c
 const Phase phase{asked&((1u<<phase_bits)-1)};
 if(tracing_){
 trace(context,coroutine);
+if(back_at_known_){
+// The check that began to trace is done, not a later one that is due by now.
+tracing_=false;
+settled_.store(placed_<<phase_bits,std::memory_order_relaxed);
+return false;
+}
 if(phase!=Phase::deciding)return true;
 // A long native call may have brought the stretch to a later one than the check that began to trace.
 placed_=check;
@@ -347,11 +401,14 @@ if(count==0)return false;
 // The innermost function of a stack that is too deep is another one each time, and says nothing about the time they share.
 narrow(frames,count==frames.size()?count-1:count,check);
 if(phase==Phase::sampling)return false;
-if(is_at_known(frames,count,checks[check&((1u<<check_bits)-1)].grade)){
+const int grade=checks[check&((1u<<check_bits)-1)].grade;
+const std::size_t known=known_frame(frames,count,grade);
+if(known<count&&(grade==0||known==count-1)){
 settled_.store(check<<phase_bits,std::memory_order_relaxed);
 return false;
 }
-start_trace();
+// Of a stack that is too deep, the frame behind the last but one is not the function it calls.
+start_trace(known==count?0:known+2==frames.size()?frames[known].depth+1:frames[known+1].depth);
 trace(context,coroutine);
 if(phase==Phase::tracing)return true;
 decide();

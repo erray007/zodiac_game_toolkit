@@ -16,6 +16,7 @@
 #include <unistd.h>
 #endif
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -24,6 +25,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <random>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -349,7 +351,7 @@ CHECK(told_ms[0]<=450);
 CHECK(told_ms[1]>=2500);
 CHECK(told_ms[1]<=3600);
 CHECK(told_ms[2]>=25000);
-CHECK(told_ms[2]<=26100);
+CHECK(told_ms[2]<=30100);
 }
 
 namespace {
@@ -414,17 +416,260 @@ const Case cases[]={
 {"while(true){\nslow s;\n}",3},
 {"array<int> a={5,2,4,1,3};\nwhile(true){\na.sort(less);\n}",4},
 {"while(true){\ntry{\nthrow(\"x\");\n}catch{\npass(1);\n}\n}",3},
+// A loop at the very beginning of a function goes back to where the function is entered.
+{"do{\n++rounds;\npass(1);\n}while(rounds>0);",4},
+{"do{\ninner();\n++rounds;\n}while(rounds>0);",4},
+{"do\npass(1);\nwhile(rounds==0);",4},
+{"while(true){\nbeginning();\n}",3},
+{"array<int> a={5,2,4,1,3};\nwhile(true){\na.sort(less_beginning);\n}",4},
 };
 for(const Case& one:cases){
 CAPTURE(one.body);
-const Lines lines=first_lines(std::string("void main()\n{\n")+one.body+"\n}\nclass slow{~slow(){inner();}}\nbool less(const int&in a,const int&in b){for(int i=0;i<3;++i)pass(1);return a<b;}\nvoid inner(){for(int i=0;i<4;++i)pass(1);}\nvoid outer(){inner();run_apart(inner);inner();}\n",2);
+const Lines lines=first_lines(std::string("void main()\n{\n")+one.body+"\n}\nclass slow{~slow(){inner();}}\nbool less(const int&in a,const int&in b){for(int i=0;i<3;++i)pass(1);return a<b;}\nvoid inner(){for(int i=0;i<4;++i)pass(1);}\nvoid outer(){inner();run_apart(inner);inner();}\n"
+"int rounds=0;\nvoid beginning(){do{++rounds;pass(1);}while(rounds%3!=0);}\nbool less_beginning(const int&in a,const int&in b){do{++rounds;pass(1);}while(rounds%3!=0);return a<b;}\n",2);
 CHECK(lines.size()==2);
 for(const std::string& line:lines)CHECK((line==warning(one.line)||line==warning(one.line,500)||line==warning(one.line,2500)));
 }
 }
 
+TEST_CASE("watchdog: a loop is named by its first line however many statements its body has")
+{
+// The loop is in line 11, or in line 12 where its first statement is that of its body.
+struct Case{
+const char* begin;
+const char* end;
+int line;
+};
+const Case cases[]={
+{"while(true){\n++n;","}",11},
+{"for(;;){\n++n;","}",11},
+{"for(int i=0;i>=0;++i){\n++n;--i;","}",11},
+{"do{\n++n;","}while(n>0);",12},
+{"while(true){\n++n;\npass(1);\nif(n%3!=0)continue;","}",11},
+{"for(int i=0;i>=0;++i){\n++n;--i;\npass(1);\nif(n%3!=0)continue;","}",11},
+};
+for(const Case& one:cases){
+for(const int statements:{100,300,1000,5000}){
+for(const bool calls:{false,true}){
+CAPTURE(one.begin);
+CAPTURE(statements);
+CAPTURE(calls);
+std::string source="void small(){\nfor(int i=0;i<3;++i)\n++calls;\n}\nint calls=0;\nvoid main()\n{\nint n=0;\nint m=0;\nfor(int i=0;i<3;++i)pass(1);\n"+std::string(one.begin)+"\n";
+for(int i=0;i<statements;++i){
+source+=i%2==0?"if(m>"+std::to_string(i)+")m=n;\n":"m=n+"+std::to_string(i)+";\n";
+if(calls&&i%50==0)source+="small();\nfor(int k=0;k<2;++k)\n++m;\n";
+}
+source+="pass(20);\n"+std::string(one.end)+"\n}\n";
+CHECK(first_lines(source,2)==Lines{warning(one.line),warning(one.line,2500)});
+}
+}
+}
+}
+
+TEST_CASE("watchdog: a loop is named however deep the functions are that it calls, and however deep it is itself")
+{
+for(const int depth:{10,60,61,62,63,64,65,66,100,1000}){
+CAPTURE(depth);
+CHECK(first_lines("void deeper(int n){\nif(n>0)\ndeeper(n-1);\nelse pass(1);\n}\nvoid main()\n{\nwhile(true){\ndeeper("+std::to_string(depth)+");\n}\n}\n",2)==Lines{warning(8),warning(8,2500)});
+// It begins while the script is traced from further out. Going 1000 deep takes more statements than the loop has in that time.
+if(depth<1000)CHECK(first_lines("void deeper(int n){\nif(n>0)\ndeeper(n-1);\nelse{\nwhile(true)\nsmall();\n}\n}\nvoid main()\n{\npass(290);\ndeeper("+std::to_string(depth)+");\n}\nvoid small()\n{\npass(1);\n}\n",2)==Lines{warning(5),warning(5,2500)});
+}
+}
+
+TEST_CASE("watchdog: a loop is named that begins while the script is traced, or whose round takes most of that time")
+{
+// The first statement that is traced does not come again, so only what is jumped back to shows the loop. Its function has more loops than are
+// remembered, before it, in it, or both.
+std::string many;
+for(int i=0;i<20;++i)many+="for(int i=0;i<3;++i)++m;\n";
+for(const bool before:{false,true}){
+for(const char* body:{"++m;\n","for(int i=0;i<3;++i)for(int j=0;j<3;++j)++m;\n",many.c_str(),"++m;\nif(m%3!=0)continue;\n"}){
+CAPTURE(before);
+CAPTURE(body);
+const std::string source=std::string("void main()\n{\nint m=0;\npass(290);++m;\n")+(before?many:"")+"while(true){\npass(1);\n"+body+"}\n}\n";
+const int line=before?25:5;
+CHECK(first_lines(source,2)==Lines{warning(line),warning(line,2500)});
+}
+}
+// A round of 100 ms, and tracing from about 290 to 406: the first statement that is traced comes again at 390, the head of the loop at 315 and
+// 415. What is jumped back to between is not its loop.
+CHECK(first_lines("void main()\n{\nint m=0;\npass(15);\nwhile(true){\nfor(int i=0;i<3;++i)\n++m;\npass(25);\npass(25);\npass(25);\npass(25);\nfor(int i=0;i<3;++i)\n++m;\n}\n}\n",1)==Lines{warning(5)});
+// The loop turns out to be longer than it looked, long after it was found.
+CHECK(first_lines("void main()\n{\nint m=0;\npass(290);\n--m;\nwhile(true){\npass(1);\nif(++m<100)continue;\n++m;\n}\n}\n",1)==Lines{warning(6)});
+CHECK(first_lines("void main()\n{\nint m=0;\npass(290);\n--m;\nwhile(true){\nfor(int i=0;i<(m<0?90:2);++i)\npass(1);\nm=1;\n}\n}\n",1)==Lines{warning(6)});
+// The loop within the round, which goes round once in it, comes again before the round's own head does.
+const Lines lines=first_lines("void main()\n{\nint m=0;\npass(290);\n++m;\nwhile(true){\nfor(int i=0;i<1;++i)\n++m;\npass(50);\npass(50);\n}\n}\n",1);
+REQUIRE(lines.size()==1);
+CHECK(line_of(lines[0])>0);
+CHECK(line_of(lines[0])!=7);
+}
+
+TEST_CASE("watchdog: a loop is not mixed up with one before it in the same function")
+{
+WatchFixture game;
+CHECK(game.run("void main()\n{\npass(290);\nfor(int i=0;i<3;++i)\npass(5);\npass(1);\nfor(int i=0;i<80;++i)\npass(1);\nwait(5);\n}\n")==MainEnd::finished);
+CHECK(game.lines==Lines{warning(7)});
+}
+
+namespace {
+// A program with one loop that never ends, and the line that is to be named. Every draw is of the generator itself, whose numbers are the same
+// everywhere.
+struct Endless{
+std::string source;
+int line;
+bool slow_before;
+};
+class EndlessMaker{
+public:
+explicit EndlessMaker(std::uint32_t seed):random_(seed){}
+Endless make(int most_statements)
+{
+const bool slow_before=below(2)==0;
+add("int n=0;");
+add("int m=0;");
+add("string s;");
+add("int calls=0;");
+add("bool less(const int&in a,const int&in b){");
+add("++calls;");
+add("return a<b;");
+add("}");
+add("void small(int rounds){");
+add("for(int i=0;i<rounds;++i)");
+add("++calls;");
+add("}");
+add("void deeper(int depth){");
+add("if(depth>0)");
+add("deeper(depth-1);");
+add("else ++calls;");
+add("}");
+add("void load(int ms){");
+add("for(int i=0;i<ms;++i)");
+add("pass(1);");
+add("}");
+add("void endless(int unused){");
+statements(below(20),0);
+if(slow_before){
+if(below(2)==0){
+add("for(int turn=0;turn<3;++turn){");
+add("load("+std::to_string(below(600))+");");
+add("wait(5);");
+add("}");
+}else add("load("+std::to_string(below(600))+");");
+}
+int line=line_;
+const std::uint32_t kind=below(6);
+if(kind==0)add("while(true){");
+else if(kind==1)add("for(;;){");
+else if(kind==2)add("for(int64 i=0;i>=0;++i){");
+else if(kind==3){
+// Its first statement is that of its body.
+add("do{");
+++line;
+}else if(kind==4){
+add("array<int> all={1,2};");
+++line;
+add("foreach(int one:all){");
+}else{
+add("bool on=true;");
+++line;
+add("while(on)");
+add("{");
+}
+add("++n;");
+if(kind==4)add("all.insert_last(n);");
+const int body=below(3)==0?below(most_statements):below(120);
+// The time of a round is at one place, or at two. A long one takes longer, so that the test does not.
+add("pass("+std::to_string(below(4)+1+body/100)+");");
+if(below(3)==0)add("if(n%"+std::to_string(below(5)+2)+"!=0)continue;");
+statements(body/2,0);
+if(below(2)==0)add("pass(1);");
+if(below(4)==0)add("if(n%"+std::to_string(below(5)+2)+"==0)continue;");
+statements(body-body/2,0);
+add(kind==3?"}while(n>0);":"}");
+add("}");
+add("void dive(int depth){");
+add("if(depth>0)");
+add("dive(depth-1);");
+add("else endless(0);");
+add("}");
+add("void main()");
+add("{");
+add(below(3)==0?"dive("+std::to_string(below(200))+");":"endless(0);");
+add("}");
+return{source_,line,slow_before};
+}
+private:
+int below(std::uint32_t end){return static_cast<int>(random_()%end);}
+void add(const std::string& text)
+{
+source_+=text+"\n";
+++line_;
+}
+void statements(int count,int inside)
+{
+for(int i=0;i<count;++i){
+const std::string number=std::to_string(below(1000));
+const std::uint32_t kind=below(40);
+const std::string counter="i"+std::to_string(++counters_);
+if(kind<12)add("n+="+number+"%7+1;");
+else if(kind<20)add("if(m>"+number+")m=0;");
+else if(kind<26)add("m+="+number+";");
+else if(kind<28)add("s=\"a\"+m;");
+else if(kind==28){
+add("switch(m%3){");
+add("case 0:++m;break;");
+add("case 1:m+=2;break;");
+add("default:--m;");
+add("}");
+}else if(kind==29)add("small("+std::to_string(below(6))+");");
+else if(kind==30&&inside==0)add("deeper("+std::to_string(below(100))+");");
+else if(kind==31&&inside==0)add("{array<int> a={5,2,4,1,3};a.sort(less);}");
+else if(kind==32&&inside<2){
+add("for(int "+counter+"=0;"+counter+"<"+std::to_string(below(4))+";++"+counter+"){");
+statements(below(4),inside+1);
+add("}");
+}else if(kind==33&&inside<2){
+add("int "+counter+"="+std::to_string(below(4))+";");
+add("while("+counter+"-->0){");
+statements(below(4),inside+1);
+if(below(2)==0)add("if(m%2==0)continue;");
+add("++m;");
+add("}");
+}else if(kind==34&&inside<2){
+add("int "+counter+"=0;");
+add("do{");
+add("++"+counter+";");
+statements(below(3),inside+1);
+add("}while("+counter+"<"+std::to_string(below(3)+1)+");");
+}else add("++m;");
+}
+}
+std::mt19937 random_;
+std::string source_;
+int line_=1;
+int counters_=0;
+};
+}
+
+TEST_CASE("watchdog: the loop that never ends is named in programs of random kinds and lengths")
+{
+for(std::uint32_t seed=0;seed<60;++seed){
+CAPTURE(seed);
+const Endless program=EndlessMaker(seed).make(2000);
+WatchFixture game;
+const std::string last=warning(program.line,2500);
+game.on_line=[&]{if(game.lines.back().find("than 2500 ms")!=std::string::npos||game.lines.size()>4)game.scheduler.request_stop();};
+CHECK(game.run(program.source)==MainEnd::stopped);
+REQUIRE(!game.lines.empty());
+CHECK(game.lines.back()==last);
+if(!program.slow_before)CHECK(game.lines==Lines{warning(program.line),last});
+}
+}
+
 TEST_CASE("watchdog: a loop whose round takes longer than it is traced is named at the longer time")
 {
+// The longest time is traced for the longest.
+CHECK(first_lines("void part(){\nfor(int i=0;i<10;++i)\npass(75);\n}\nvoid main()\n{\nwhile(true){\npart();\npart();\n}\n}\n",3).back()==warning(7,25000));
 CHECK(first_lines("void update(){\nfor(int i=0;i<20;++i)\npass(10);\n}\nvoid main()\n{\nint frame=0;\nwhile(true){\n++frame;\nupdate();\n}\n}\n",3)==Lines{warning(2),warning(8,2500),warning(8,25000)});
 // Samples that came back to an earlier line show it at once.
 for(int begun=0;begun<160;begun+=5){
@@ -501,6 +746,102 @@ CHECK(game.lines==Lines{warning(2),warning(2,2500)});
 WatchFixture other;
 CHECK(other.run("void load(int n){\nfor(int i=0;i<n;++i)\npass(10);\n}\nvoid main()\n{\nfor(int turn=0;turn<60;++turn){\nfor(int i=0;i<turn%4+1;++i)\nload(turn*37%300);\nwait(5);\n}\n}\n")==MainEnd::finished);
 CHECK(other.lines.size()<=6);
+}
+
+TEST_CASE("watchdog: what is slow in every turn is traced in the first turn, and later only until it comes back to the known place")
+{
+struct Case{
+const char* load;
+Lines lines;
+// How often one() is called in one round of the known loop.
+int round;
+};
+const Case cases[]={
+// In a function that the loop calls, for 10 and for 100 times the limit.
+{"void parse(){\nfor(int i=0;i<5;++i)\none();\n}\nvoid load(){\nfor(int i=0;i<200;++i)\nparse();\n}\n",{warning(6),warning(6,2500)},5},
+{"void parse(){\nfor(int i=0;i<5;++i)\none();\n}\nvoid load(){\nfor(int i=0;i<1300;++i)\nparse();\n}\n",{warning(6),warning(6,2500),warning(6,25000)},5},
+// In one that native code calls.
+{"bool less(const int&in a,const int&in b){\none();\nreturn a<b;\n}\nvoid load(){\narray<int> a;\nfor(int i=0;i<200;++i)a.insert_last(i*77%200);\na.sort(less);\n}\n",{warning(8),warning(8,2500)},1},
+// On a context of its own.
+{"void parse(){\nfor(int i=0;i<5;++i)\none();\n}\nvoid load(){\nfor(int i=0;i<200;++i)\nrun_apart(parse);\n}\n",{warning(6),warning(6,2500)},5},
+// In the loop itself, also when further calls of the function are around it.
+{"void load(){\nfor(int i=0;i<600;++i)\none();\n}\n",{warning(2),warning(2,2500)},0},
+{"void walk(int n){\nfor(int i=0;i<3;++i){\nif(n>0)walk(n-1);\nelse one();\n}\n}\nvoid load(){walk(6);}\n",{warning(2),warning(2,2500)},0},
+};
+for(const Case& each:cases){
+CAPTURE(each.load);
+WatchFixture game;
+int turn=0;
+std::array<int,5> traced{};
+std::function<void()> next=[&]{++turn;};
+std::function<void()> one=[&]{
+if(game.watchdog.tracing())++traced[turn];
+game.pass(5);
+};
+asIScriptEngine* const engine=game.script.engine;
+REQUIRE(engine->RegisterGlobalFunction("void next()",asMETHOD(std::function<void()>,operator()),asCALL_THISCALL_ASGLOBAL,&next)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void one()",asMETHOD(std::function<void()>,operator()),asCALL_THISCALL_ASGLOBAL,&one)>=0);
+// Behind the turns comes something new, which is reported as ever.
+const std::string source=std::string(each.load)+"void main()\n{\nfor(int i=0;i<4;++i){\nload();\nwait(5);\nnext();\n}\n";
+CHECK(game.run(source+"for(int i=0;i<300;++i)\npass(1);\n}\n")==MainEnd::finished);
+Lines all=each.lines;
+all.push_back(warning(static_cast<int>(std::count(source.begin(),source.end(),'\n'))+1));
+CHECK(game.lines==all);
+CHECK(traced[0]>=100);
+// At each length that is known, for a round at most.
+for(std::size_t later=1;later<traced.size();++later)CHECK(traced[later]<=2*each.round);
+}
+}
+
+TEST_CASE("watchdog: a loop that never ends in what a known place calls is reported as soon as anywhere else, however deep it is")
+{
+for(int depth=0;depth<70;depth+=depth<56?8:1){
+CAPTURE(depth);
+Lines lines=first_lines("bool hang=false;\nvoid small(){\npass(1);\n}\nvoid search(int n){\nif(n>0)search(n-1);\nwhile(hang)\nsmall();\n}\nvoid load(){\nfor(int i=0;i<300;++i){\npass(10);\nsearch(40);\n}\n}\n"
+"void dive(int n){\nif(n>0)dive(n-1);\nelse load();\n}\nvoid main()\n{\ndive("+std::to_string(depth)+");\nwait(5);\nhang=true;\ndive("+std::to_string(depth)+");\n}\n",4);
+// Where the stack is too deep to show the known place, the first line comes, too.
+std::erase(lines,warning(7));
+REQUIRE(lines.size()>=3);
+CHECK(Lines(lines.begin(),lines.begin()+3)==Lines{warning(11),warning(11,2500),warning(7,2500)});
+}
+// The check in the known place is over when the script comes back to it, but the next one was due meanwhile.
+WatchFixture game;
+std::function<bool()> watched=[&]{return game.watchdog.tracing();};
+REQUIRE(game.script.engine->RegisterGlobalFunction("bool watched()",asMETHOD(std::function<bool()>,operator()),asCALL_THISCALL_ASGLOBAL,&watched)>=0);
+game.on_line=[&]{if(game.lines.size()==3)game.scheduler.request_stop();};
+CHECK(game.run("bool hang=false;\nbool done=false;\nvoid parse(){\npass(5);\npass(5);\nif(hang&&watched()){\ndone=true;\npass(23000);\n}\n}\nvoid load(){\nfor(int i=0;i<260&&!done;++i)\nparse();\n}\n"
+"void main()\n{\nload();\nwait(5);\nhang=true;\nload();\nwhile(true)\npass(1);\n}\n")==MainEnd::stopped);
+CHECK(game.lines==Lines{warning(12),warning(12,2500),warning(21,25000)});
+}
+
+TEST_CASE("watchdog: a loop in a function that is called again and again is named, though each call is short")
+{
+std::string source="void part(){\nfor(int i=0;i<3;++i)\npass(3);\n}\nvoid main()\n{\n";
+for(int i=0;i<40;++i)source+="part();\n";
+WatchFixture game;
+CHECK(game.run(source+"wait(5);\n}\n")==MainEnd::finished);
+CHECK(game.lines==Lines{warning(2)});
+}
+
+TEST_CASE("watchdog: a sort is named, not the loop in the function it calls")
+{
+WatchFixture game;
+CHECK(game.run("bool less(const int&in a,const int&in b){\nfor(int i=0;i<30;++i)\npass(1);\nreturn a<b;\n}\nvoid main()\n{\narray<int> a={5,2,4,1,3,9,7,8,6};\na.sort(less);\nwait(5);\n}\n")==MainEnd::finished);
+CHECK(game.lines==Lines{warning(9)});
+// Also when one of the calls takes most of the time that is traced.
+WatchFixture other;
+CHECK(other.run("int calls=0;\nbool less(const int&in a,const int&in b){\n++calls;\nfor(int i=0;i<(calls==6?200:3);++i)\npass(1);\nreturn a<b;\n}\nvoid main()\n{\npass(290);\narray<int> a={5,2,4,1,3,9,7,8,6};\na.sort(less);\nwait(5);\n}\n")==MainEnd::finished);
+CHECK(other.lines==Lines{warning(12)});
+}
+
+TEST_CASE("watchdog: of two destructors without a script around them, the later one is named")
+{
+WatchFixture game;
+CHECK(game.run("int gone=0;\nclass first{\n~first(){\npass(240);\n++gone;\n}\n}\nclass second{\n~second(){\npass(5);\npass(5);\npass(100);\n++gone;\n}\n}\nclass holder{\nholder@ self;\nsecond b;\nfirst a;\n}\nint main()\n{\n{holder h;@h.self=h;}\nfor(int i=0;i<3000&&gone<2;++i)wait(20);\nwait(5);\nreturn gone;\n}\n")==MainEnd::finished);
+CHECK(game.returned()==2);
+REQUIRE(game.lines.size()==1);
+CHECK(line_of(game.lines[0])>=9);
+CHECK(line_of(game.lines[0])<=13);
 }
 
 TEST_CASE("watchdog: without a loop, the place is the nearest function that all the slow work is in")
