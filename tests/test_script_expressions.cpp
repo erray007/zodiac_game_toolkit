@@ -1,5 +1,6 @@
 // Tests what expressions of a script give, where AngelScript 2.39.0 gave something else:
 // - A function converted to a funcdef and called where it stands (cmake/patches/angelscript-called-function.patch).
+// - An object passed by value that comes from a handle or from one of the sides of a condition (cmake/patches/angelscript-by-value.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -15,6 +16,7 @@ constexpr std::string_view prelude=R"(
 string g_notes;
 void note(const string&in text){g_notes+=g_notes==""?text:" "+text;}
 string text(int n){return "text "+n+", long enough that it does not fit into the string itself";}
+int number_in(const string&in a){for(int n=0;n<10;++n)if(a==text(n))return n;return -1;}
 bool yes(){return true;}
 bool no(){return false;}
 )";
@@ -81,4 +83,95 @@ expect(functions+"void main(){note(\"\"+number(function(a,b){return a+100;})(num
 // Next to handles, which were called as they should before, in conditions, loops and comparisons.
 expect(functions+"void main(){number@ h=twice;note(\"\"+other_number(h)(4,\"\")+\" \"+(yes()?number(twice):h)(3,\"\")+\" \"+(yes()?h:number(twice))(5,\"\"));array<number@> l={number(twice),h,twice};note(\"\"+(l[0](1,\"\")+l[1](2,\"\")+l[2](3,\"\")));int all=0;for(int i=0;i<number(twice)(3,\"\");++i)all+=number(twice)(i,\"\");note(\"\"+all+(number(twice) is h)+(number(twice) !is null));}","8 6 10 12 30truetrue");
 expect(functions+"void main(){number@ none;try{note(\"\"+other_number(none)(1,\"\"));}catch{note(exception_info());}}","Null pointer access");
+}
+
+TEST_CASE("what a function does to an object it gets by value never reaches an object of its caller")
+{
+struct Type{
+std::string name;
+// Functions of the script: make(n) gives a new object and value(object) its n. Then a statement that changes the object @ to 9.
+std::string functions;
+std::string change;
+// Whether a function can return a handle to one.
+bool handles;
+};
+const std::vector<Type> types{
+{"thing","class thing{int n;thing(){n=0;}thing(int k){n=k;}thing(const thing&in o){n=o.n;}thing& opAssign(const thing&in o){n=o.n;return this;}thing@ self(){return this;}}thing make(int n){return thing(n);}int value(const thing&in o){return o.n;}","@.n=9;",true},
+// With the copies that the engine makes itself.
+{"plain","class plain{int n;string s;plain@ self(){return this;}}plain make(int n){plain o;o.n=n;o.s=text(n);return o;}int value(const plain&in o){return o.s==text(o.n)?o.n:-1;}","@.n=9;@.s=text(9);",true},
+{"string","string make(int n){return text(n);}int value(const string&in o){return number_in(o);}","@=text(9);",false},
+{"array<int>","array<int> make(int n){return {n,n};}int value(const array<int>&in o){return o[1];}","@[1]=9;",true},
+{"array<string>","array<string> make(int n){return {text(n)};}int value(const array<string>&in o){return number_in(o[0]);}","@[0]=text(9);",true},
+{"dictionary","dictionary make(int n){return {{\"n\",n}};}int value(const dictionary&in o){return int(o[\"n\"]);}","@.set(\"n\",9);",true}
+};
+struct Expression{
+std::string text;
+int value;
+bool handles=false;
+};
+const std::vector<Expression> expressions{
+{"(yes()?g_a:g_b)",1},{"(no()?g_a:g_b)",2},{"(yes()?g_a:make(3))",1},{"(no()?make(3):g_b)",2},{"(yes()?make(3):g_a)",3},
+{"(yes()?(no()?g_a:g_b):make(3))",2},{"(no()?make(3):(yes()?g_a:(yes()?g_b:make(4))))",1},
+{"(yes()?g_holder.member:g_list[0])",4},{"(no()?g_holder.member:g_list[0])",5},{"g_holder.member",4},{"g_list[0]",5},{"g_a",1},{"(g_a)",1},
+// Whose own temporary objects must not have the copy's place.
+{"g_list[value(make(5))-5]",5},{"(yes()?g_list[value(make(5))-5]:make(value(make(3))))",5},{"(no()?g_a:make(value(make(3))))",3},
+{"(yes()?local:g_b)",7},{"(no()?make(3):local)",7},{"(yes()?g_const:g_b)",6},{"(yes()?g_const:g_const)",6},{"(yes()?make(3):make(4))",3},
+{"same(g_a)",1,true},{"same(same(local))",7,true},{"(yes()?same(g_a):g_b)",1,true},{"(no()?make(3):same(g_b))",2,true},
+{"g_handle",1,true},{"g_handles[0]",2,true},{"(yes()?g_handle:g_handles[0])",1,true},{"(yes()?g_handle:g_b)",1,true},{"same(g_holder.member)",4,true}
+};
+for(const Type& type:types){
+const std::string& name=type.name;
+const auto changed=[&](const std::string& object){
+std::string all;
+for(const char letter:type.change)letter=='@'?all.append(object):all.append(1,letter);
+return all;
+};
+std::string script=type.functions+"\nclass holder{"+name+" member=make(4);void take("+name+" v){g_seen=value(v);"+changed("v")+"}int opIndex("+name+" v){g_seen=value(v);"+changed("v")+"return 0;}}\nint g_seen=0;"+name+" g_a=make(1),g_b=make(2);const "+name+" g_const=make(6);holder g_holder;array<"+name+"> g_list={make(5)};void take("+name+" v){g_seen=value(v);"+changed("v")+"}void take_in("+name+"&in v){g_seen=value(v);"+changed("v")+"}void take_two("+name+" v,"+name+"&in w){g_seen=value(v)==value(w)?value(v):-1;"+changed("v")+changed("w")+"}\nvoid whole(string way,int expected,int local){if(g_seen!=expected||value(g_a)!=1||value(g_b)!=2||value(g_const)!=6||value(g_holder.member)!=4||value(g_list[0])!=5||local!=7)note(way+\": \"+g_seen+\" \"+value(g_a)+value(g_b)+value(g_const)+value(g_holder.member)+value(g_list[0])+local);g_a=make(1);g_b=make(2);g_holder.member=make(4);g_list[0]=make(5);}\n";
+if(type.handles)script+=name+"@ same("+name+"@ v){return v;}"+name+"@ g_handle=g_a;array<"+name+"@> g_handles={g_b};\n";
+std::string body;
+int number=0;
+for(const Expression& expression:expressions){
+if(expression.handles&&!type.handles)continue;
+const std::string& e=expression.text;
+++number;
+const std::string returning="give"+std::to_string(number);
+script+=name+" "+returning+"(){"+name+" local=make(7);return "+e+";}\n";
+const std::string c="g_seen=value(c);"+changed("c");
+for(const std::string& way:std::vector<std::string>{"take("+e+");","take_in("+e+");","take_two("+e+","+e+");","g_holder.take("+e+");","int i=g_holder["+e+"];",name+" c="+e+";"+c,name+" c("+e+");"+c,name+" c;c="+e+";"+c,name+" c="+returning+"();"+c,"take("+returning+"());","array<"+name+"> l={"+e+",make(8)};g_seen=value(l[0]);"+changed("l[0]"),"array<"+name+"> l;l.insert_last("+e+");g_seen=value(l[0]);"+changed("l[0]")}){
+// An array or a dictionary cannot be constructed from another.
+if((name.starts_with("array")||name=="dictionary")&&way.starts_with(name+" c("))continue;
+// The text of the way, as it is written in the script.
+std::string quoted;
+for(const char letter:way)letter=='"'?quoted.append("\\\""):quoted.append(1,letter);
+body+="void t"+std::to_string(body.size())+"(){"+name+" local=make(7);"+way+"whole(\""+quoted+"\","+std::to_string(expression.value)+",value(local));}\n";
+}
+}
+std::string calls;
+for(std::size_t at=body.find("void t");at!=std::string::npos;at=body.find("\nvoid t",at+1)){
+if(body[at]=='\n')++at;
+calls+=body.substr(at+5,body.find('(',at)-at-5)+"();";
+}
+expect(script+body+"void main(){"+calls+"}","");
+}
+}
+
+TEST_CASE("an object that an expression has just made is passed by value without a copy")
+{
+const std::string thing=R"(
+int g_copies=0;
+class thing{int n;thing(){n=0;}thing(int k){n=k;}thing(const thing&in o){n=o.n;++g_copies;}thing& opAssign(const thing&in o){n=o.n;++g_copies;return this;}thing opAdd(const thing&in o){return thing(n+o.n);}}
+class derived:thing{derived(int k){super(k);}}
+thing g_kept(5);
+thing make(int n){return thing(n);}
+thing@ handle(int n){return thing(n);}
+thing@ kept(){return g_kept;}
+void change(thing v){v.n=99;}
+void change_in(thing&in v){v.n=99;}
+int read(const thing&in v){return v.n;}
+void copies(){note(""+g_copies);g_copies=0;}
+)";
+expect(thing+"void main(){change(thing(4));change(thing());change(5);change(make(6));change(thing(4)+make(5));change(derived(4));change_in(thing(4));change_in(make(5));copies();}","0");
+expect(thing+"void main(){change(yes()?thing(7):thing(8));change(no()?make(3):thing(7));change(yes()?(no()?make(3):thing(7)):thing(8));change_in(yes()?thing(7):make(8));array<thing> l={thing(1),make(2),yes()?thing(3):make(4)};copies();}","0");
+// One that has a handle elsewhere, or may have one, is copied once. A function that cannot change it gets it as it is.
+expect(thing+"void main(){change(kept());copies();change(handle(3));copies();change(yes()?g_kept:thing(3));copies();change_in(yes()?thing(3):g_kept);copies();read(kept());read(yes()?g_kept:thing(3));copies();}","1 1 1 1 0");
 }

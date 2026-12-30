@@ -1,0 +1,212 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-called-function.patch.
+
+A function that takes an object by value, or by &in without const, could change an object of its caller: change(yes?a:b) handed over a or b
+itself, and so did change(f()) with a function that returns a handle, the index of a class called with such an object, and an array's list. A
+return statement gave such an object out of a function that returns by value, so that change(give()) reached it as well. It happened to every type
+that is passed by handle inside the engine: classes of the script, arrays and dictionaries, but not strings and other value types.
+The compiler keeps a handle to such an object in a temporary variable, and then treated whatever is in a temporary variable as made by the
+expression itself, which needs no copy. The expression's value now says which of the two it is:
+- isShared is set when the variable got its object from a handle. HoldsSharedObject asks for it where a value is needed: PrepareArgument and
+  PrepareTemporaryVariable then copy, and release the variable.
+- isOwnHandle is set on a handle whose object nothing else has: a temporary object converted to a handle, what a factory returns, and a condition
+  when both of its sides are such. It becomes the object again without a copy, so thing(4), f() with f returning by value, and
+  yes?thing(1):f() are passed as they were, with the same bytecode. A parameter that is a const &in never gets a copy, as before.
+A type that cannot be copied (no copy constructor and no assignment) is passed as it is, as the engine always did: an error would stop scripts
+that compile today.
+PrepareTemporaryVariable also gives its copy a place that the expression does not use when the type has no copy constructor, such as an array
+or a dictionary: such a copy is made empty before the expression is executed, which could then put something else there. "Null pointer access"
+or the wrong object and a leak came of return list[index(make())].
+AngelScript's SVN trunk (2026/12/30) has these faults, too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -1955,7 +1955,8 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
+
+ 					// If the parameter is read-only and therefore guaranteed not to be modified by the
+ 					// function, then it is enough that the variable is local to guarantee the lifetime.
+-					if( !ctx->type.isTemporary && !(param.IsReadOnly() && (ctx->type.isVariable || ctx->type.isRefSafe)) )
++					// Zodiac (altered source): unless the temporary variable has a handle to an object that others may refer to
++					if( (!ctx->type.isTemporary || HoldsSharedObject(ctx->type)) && !(param.IsReadOnly() && (ctx->type.isVariable || ctx->type.isRefSafe)) )
+ 					{
+ 						if( ctx->type.dataType.IsFuncdef() || ((ctx->type.dataType.GetTypeInfo()->flags & asOBJ_REF) && param.IsReadOnly() && !(ctx->type.dataType.GetTypeInfo()->flags & asOBJ_SCOPED)) )
+ 						{
+@@ -1992,6 +1993,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
+ 						{
+ 							// Make a copy of the object to guarantee that the original isn't modified
+ 							asASSERT(!dt.IsFuncdef());
++							const int sharedOffset = ctx->type.isTemporary ? ctx->type.stackOffset : 0; // Zodiac (altered source)
+
+ 							// Allocate and initialize a temporary local object
+ 							dt.MakeReadOnly(false);
+@@ -1999,6 +2001,8 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
+ 							asCExprContext tmp(engine);
+ 							CompileInitAsCopy(dt, offset, &tmp, ctx, node, false);
+ 							MergeExprBytecode(ctx, &tmp);
++							if( sharedOffset && tempVariables.Exists(sharedOffset) ) // Zodiac (altered source)
++								ReleaseTemporaryVariable(sharedOffset, &ctx->bc);
+
+ 							// Push the object pointer on the stack
+ 							ctx->bc.InstrSHORT(asBC_PSF, (short)offset);
+@@ -6049,6 +6053,21 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
+ 	}
+ }
+
++// Zodiac (altered source): whether the object in the expression's temporary variable may have other handles, so that a function that gets it
++// by value could change an object of its caller. A type that cannot be copied is passed as it is, as the engine always did.
++bool asCCompiler::HoldsSharedObject(const asCExprValue &type) const
++{
++	return type.isTemporary && type.isShared && !type.dataType.IsObjectHandle() && !type.dataType.IsFuncdef() && type.dataType.CanBeCopied();
++}
++
++// Zodiac (altered source): the expression's handle is used as the object it refers to
++void asCCompiler::MakeObjectOfHandle(asCExprValue &type)
++{
++	type.isShared = !type.isOwnHandle;
++	type.isOwnHandle = false;
++	type.dataType.MakeHandle(false);
++}
++
+ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *ctx, bool forceOnHeap, bool forceValueCopy)
+ {
+ 	// The input can be either an object or funcdef, either as handle or reference
+@@ -6057,7 +6076,9 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
+ 	// If the object already is stored in temporary variable then nothing needs to be done
+ 	// Note, a type can be temporary without being a variable, in which case it is holding off
+ 	// on releasing a previously used object.
++	// Zodiac (altered source): when a value is needed, the object must not be one that a handle elsewhere may refer to, too
+ 	if( ctx->type.isTemporary && ctx->type.isVariable &&
++		!(forceValueCopy && HoldsSharedObject(ctx->type)) &&
+ 		!(forceOnHeap && !IsVariableOnHeap(ctx->type.stackOffset)) )
+ 	{
+ 		// If the temporary object is currently not a reference
+@@ -6087,7 +6108,11 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
+ 	dt.MakeReference(false);
+ 	dt.MakeReadOnly(false);
+
+-	int offset = AllocateVariable(dt, true, forceOnHeap);
++	// Zodiac (altered source): without a copy constructor the copy is made empty before the expression is executed and assigned to behind it,
++	// so it must not have the place of a variable that the expression uses
++	asCObjectType *copied = dt.IsObjectHandle() ? 0 : CastToObjectType(dt.GetTypeInfo());
++	const bool isMadeFirst = copied && !copied->beh.copyconstruct && !copied->beh.copyfactory;
++	int offset = isMadeFirst ? AllocateVariableNotIn(dt, true, forceOnHeap, ctx) : AllocateVariable(dt, true, forceOnHeap);
+
+ 	// Objects stored on the stack are not considered references
+ 	dt.MakeReference(IsVariableOnHeap(offset) || dt.IsObjectHandle());
+@@ -6123,7 +6148,10 @@ void asCCompiler::PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *
+ 		// If the original was not a handle, then the temporary variable should also not be a handle
+ 		// In this case we don't need to check for null handle, since we original was already known not to be a null handle
+ 		if (!isHandle)
++		{
++			ctx->type.isShared = ctx->type.dataType.IsObjectHandle(); // Zodiac (altered source): the variable has a handle, no copy
+ 			ctx->type.dataType.MakeHandle(false);
++		}
+ 		ctx->type.dataType.MakeReadOnly(isReadOnly);
+ 	}
+ }
+@@ -8776,6 +8804,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+ 					if( ctx->type.isVariable )
+ 					{
+ 						bool isHandleToConst = ctx->type.dataType.IsReadOnly();
++						ctx->type.isOwnHandle = ctx->type.isTemporary && !ctx->type.isShared; // Zodiac (altered source)
+ 						ctx->type.dataType.MakeReadOnly(false);
+ 						ctx->type.dataType.MakeHandle(true);
+ 						ctx->type.dataType.MakeReadOnly(true);
+@@ -8904,7 +8933,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+ 					}
+ 				}
+
+-				ctx->type.dataType.MakeHandle(false);
++				MakeObjectOfHandle(ctx->type); // Zodiac (altered source)
+ 			}
+
+ 			// A const object can be converted to a non-const object through a copy
+@@ -8965,7 +8994,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+ 				// by first reading the address, then verifying that it is not null
+ 				if( !to.IsObjectHandle() && ctx->type.dataType.IsObjectHandle() && !ctx->type.isExplicitHandle )
+ 				{
+-					ctx->type.dataType.MakeHandle(false);
++					MakeObjectOfHandle(ctx->type); // Zodiac (altered source)
+ 					if( generateCode )
+ 						ctx->bc.Instr(asBC_ChkRefS);
+ 				}
+@@ -9014,7 +9043,7 @@ asUINT asCCompiler::ImplicitConvObjectToObject(asCExprContext *ctx, const asCDat
+ 						else
+ 							ctx->bc.Instr(asBC_CHKREF);
+ 					}
+-					ctx->type.dataType.MakeHandle(false);
++					MakeObjectOfHandle(ctx->type); // Zodiac (altered source)
+ 					ctx->type.dataType.MakeReference(true);
+
+ 					// Make sure a handle to const isn't converted to non-const reference
+@@ -10637,6 +10666,9 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
+ 					temp.dataType.MakeReference(false);
+ 					temp.dataType.MakeReadOnly(false);
+
++					temp.isShared = false; // Zodiac (altered source)
++					const bool isOwnHandle = temp.dataType.IsObjectHandle() && (le.type.isOwnHandle || le.type.IsNullConstant()) && (re.type.isOwnHandle || re.type.IsNullConstant());
++
+ 					// Make sure the variable isn't used in any of the expressions,
+ 					// as it would be overwritten which may cause crashes or less visible bugs
+ 					int l = int(reservedVariables.GetLength());
+@@ -10719,6 +10751,7 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
+ 					// Set the temporary variable as output
+ 					ctx->type = rtemp;
+ 					ctx->type.isExplicitHandle = isExplicitHandle;
++					ctx->type.isOwnHandle = isOwnHandle; // Zodiac (altered source)
+
+ 					if( !ctx->type.dataType.IsPrimitive() )
+ 					{
+@@ -18057,6 +18090,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
+ 			ctx->type.dataType.MakeReference(IsVariableOnHeap(returnOffset));
+ 			ctx->type.isLValue = false; // It is a reference, but not an lvalue
+
++			// Zodiac (altered source): a factory's handle is to an object that it has just made
++			asCObjectType *made = CastToObjectType(descr->returnType.GetTypeInfo());
++			ctx->type.isOwnHandle = descr->returnType.IsObjectHandle() && made && (made->beh.factories.Exists(funcId) || made->beh.listFactory == funcId || made->beh.copyfactory == funcId);
+ 			// Clean up arguments
+ 			// If application is using unsafe references, then don't clean up arguments yet because
+ 			// the returned object might be referencing one of the arguments.
+@@ -18250,6 +18286,8 @@ asCExprValue::asCExprValue()
+ 	isRefSafe        = false;
+ 	dummy            = 0;
+ // Zodiac (altered source)
++isShared = false;
++isOwnHandle = false;
+ hasLiteralFloat = false;
+ literalFloat = 0;
+ }
+@@ -18267,6 +18305,8 @@ void asCExprValue::Set(const asCDataType &dt)
+ 	isRefToLocal     = false;
+ 	isRefSafe        = false;
+ // Zodiac (altered source)
++isShared = false;
++isOwnHandle = false;
+ hasLiteralFloat = false;
+ }
+
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -101,6 +101,11 @@ struct asCExprValue
+ 	bool  isExplicitHandle : 1;
+ 	bool  isRefToLocal : 1; // The reference may be to a local variable
+ 	bool  isRefSafe : 1; // the life-time of the ref is guaranteed for the duration of the access
++// Zodiac (altered source): whether an object in a temporary variable is the expression's own, so that it can be passed by value without a
++// copy. An object is, unless isShared is set: then it came from a handle. A handle's object is not, unless isOwnHandle is set: then the
++// handle was made from an expression's own object. Both are cleared with the value.
++bool  isShared : 1;
++bool  isOwnHandle : 1;
+ // Zodiac (altered source): set on a double literal's constant when float(the double) is not the float nearest the
+ // literal's decimal value, which literalFloat then holds (see CompileExpressionValue). Cleared with the value.
+ bool  hasLiteralFloat : 1;
+@@ -344,6 +349,8 @@ protected:
+ 	int  FindPropertyAccessor(const asCString &name, asCExprContext *ctx, asCScriptNode *node, asSNameSpace *ns, bool isThisAccess = false);
+ 	int  FindPropertyAccessor(const asCString &name, asCExprContext *ctx, asCExprContext *arg, asCScriptNode *node, asSNameSpace *ns, bool isThisAccess = false);
+ 	void PrepareTemporaryVariable(asCScriptNode *node, asCExprContext *ctx, bool forceOnHeap = false, bool forceValueCopy = false);
++	bool HoldsSharedObject(const asCExprValue &type) const; // Zodiac (altered source)
++	void MakeObjectOfHandle(asCExprValue &type); // Zodiac (altered source)
+ 	void PrepareOperand(asCExprContext *ctx, asCScriptNode *node);
+ 	void PrepareForAssignment(asCDataType *lvalue, asCExprContext *rvalue, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr = 0);
+ 	int  PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node);
