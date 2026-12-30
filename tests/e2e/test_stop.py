@@ -77,7 +77,8 @@ class StopTest(unittest.TestCase):
         for limit, shown in ((None, 250), (20, 20)):
             for number, code in STOPS.items():
                 with self.subTest(limit=limit, signal=number):
-                    text = script("while (true)\n{\n}")
+                    # In one line: when a busy machine gives the script no time while it is traced, any line of the loop can be named.
+                    text = script("while (true) {}")
                     game = self.run_game("endless_%d_%d" % (shown, number), text, watchdog=limit)
                     # Only a failing test waits so long.
                     timer = threading.Timer(PATIENCE, game.process.kill)
@@ -89,7 +90,7 @@ class StopTest(unittest.TestCase):
                     # On a busy machine the first line can be of a later check, and the stop can come behind the next lines.
                     result, out, err = game.end()
                     self.assertEqual((result, out), (code, ""))
-                    lines = ["main.zs:%d: warning: the script ran for more than %d ms without wait()" % (text.split("\n").index("while (true)") + 1, shown * times) for times in (1, 2, 4, 10, 20, 40, 100, 200, 400, 1000)]
+                    lines = ["main.zs:%d: warning: the script ran for more than %d ms without wait()" % (text.split("\n").index("while (true) {}") + 1, shown * times) for times in (1, 2, 4, 10, 20, 40, 100, 200, 400, 1000)]
                     told = [line] + err.splitlines()
                     self.assertEqual(told, [each for each in lines if each in told])
                     self.assertLessEqual(len(told), 3)

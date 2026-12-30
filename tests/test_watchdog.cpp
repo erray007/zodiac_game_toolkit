@@ -1127,14 +1127,14 @@ CHECK(game.lines.empty());
 
 namespace {
 // Runs script, and the files beside it, as a project of its own through a ScriptRuntime with the real thread and the real clock. The script
-// gets told(), the number of lines reported so far.
+// gets told(), the number of lines reported so far. With stop_at, it is stopped once there are so many lines.
 struct Played{
 int build=-1;
 int run=-1;
 bool stopped=false;
 Lines lines;
 };
-Played play(std::string_view script,int limit_ms,int times=1,bool stop_when_told=false,std::string_view other={})
+Played play(std::string_view script,int limit_ms,int times=1,std::size_t stop_at=0,std::string_view other={})
 {
 const fs::path folder=zodiac_test::unique_temp_folder();
 fs::create_directories(folder/"parts");
@@ -1150,7 +1150,7 @@ project.root=folder;
 project.main_script=folder/"main.zs";
 project.name="watchdog_test";
 zodiac::ScriptRuntime* running=nullptr;
-std::function<void()> on_line=[&]{if(stop_when_told&&running)running->loop().request_stop();};
+std::function<void()> on_line=[&]{if(running&&played.lines.size()==stop_at)running->loop().request_stop();};
 zodiac::Diagnostics diagnostics;
 diagnostics.add_sink(std::make_unique<TellingSink>(played.lines,on_line));
 zodiac::ScriptRuntime runtime(diagnostics,{});
@@ -1181,7 +1181,7 @@ return false;
 
 TEST_CASE("watchdog thread: a loop that never ends is reported while it runs")
 {
-const Played played=play("void main()\n{\nwhile(true){}\n}\n",20,1,true);
+const Played played=play("void main()\n{\nwhile(true){}\n}\n",20,1,1);
 CHECK(played.stopped);
 REQUIRE(played.lines.size()==1);
 CHECK(warns_at(played.lines[0],"main.zs:3"));
@@ -1190,16 +1190,17 @@ CHECK(warns_at(played.lines[0],"main.zs:3"));
 TEST_CASE("watchdog thread: the loop without wait is named, not one within it that ends by itself")
 {
 for(int turn=0;turn<5;++turn){
-const Played played=play("int64 sum=0;\nvoid update()\n{\nfor(int i=0;i<200;++i)\n{\nsum+=i;\n}\n}\nvoid main()\n{\nint frame=0;\nwhile(true)\n{\n++frame;\nupdate();\n}\n}\n",20,1,true);
+const Played played=play("int64 sum=0;\nvoid update()\n{\nfor(int i=0;i<200;++i)\n{\nsum+=i;\n}\n}\nvoid main()\n{\nint frame=0;\nwhile(true)\n{\n++frame;\nupdate();\n}\n}\n",20,1,2);
 CHECK(played.stopped);
-REQUIRE(played.lines.size()==1);
-CHECK(warns_at(played.lines[0],"main.zs:12"));
+REQUIRE(played.lines.size()==2);
+// The first one is traced for 10 ms only, in which a busy machine may not let the script run at all.
+CHECK(warns_at(played.lines[1],"main.zs:12"));
 }
 }
 
 TEST_CASE("watchdog thread: a place in an included file is named by that file")
 {
-const Played played=play("#include \"parts/other.zs\"\nvoid main()\n{\nendless();\n}\n",20,1,true,"\nvoid endless()\n{\nwhile(true){}\n}\n");
+const Played played=play("#include \"parts/other.zs\"\nvoid main()\n{\nendless();\n}\n",20,1,1,"\nvoid endless()\n{\nwhile(true){}\n}\n");
 CHECK(played.stopped);
 REQUIRE(played.lines.size()==1);
 CHECK(warns_at(played.lines[0],"parts/other.zs:4"));

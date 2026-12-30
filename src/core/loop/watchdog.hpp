@@ -43,8 +43,8 @@
 //   first of its lines seen. Without such a loop, it is the line the last sample was at. The end of the stretch decides at once.
 // What the tracing cannot find is a loop whose round it does not see to its end, at that slower speed: a round of plain statements may take
 // about a fiftieth of the limit at the first checks, a seventh at 10 times the limit and half of it at 100 times. Of a longer one, a line
-// within the round is named, or the first one the samples saw. The statements are counted, not their time, so between slow native calls a
-// small loop that happens to run just then can be named.
+// within the round is named, or the first one the samples saw. The same holds when a busy machine lets the script do nothing while it is
+// traced. The statements are counted, not their time, so between slow native calls a small loop that happens to run just then can be named.
 //
 // So a report never comes before the time it names, and at most about three quarters of the limit behind it, or four and a half limits at 10
 // times the limit and twenty and a half at 100 times. With a limit below 8 ms the looks are further apart than an eighth of it, so it can be
