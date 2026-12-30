@@ -1,0 +1,360 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-caught-exception.patch.
+
+After an exception, caught or not, the engine goes by the position in the code to find out which objects on the stack are alive
+(DetermineLiveObjects). It took the program pointer to stand behind the instruction that failed, and ignored what is recorded for that very
+position: the object the failed instruction would have made or destroyed. That is right for a call. But an instruction that raises an exception
+itself (a division, a remainder, a power, a check of a null handle, a member of a null object) leaves the program pointer on itself, and what is
+recorded there was done by the instruction before it. So, whenever such an instruction came right behind one that made or destroyed an object:
+- A temporary object just destroyed was destroyed again: string s="player "+i+" "+(kills/deaths); with no deaths was a crash or a corrupted heap.
+- A temporary object just made was never destroyed: string s=name+name+target.hp; with no target lost memory every time.
+With this patch SetInternalException notes where the program pointer stands, and GetReachedPos, the only place that now decides how far a function
+has run, compares. Where the pointer stands for everything that raises an exception:
+- The instructions that raise one themselves, all in ExecuteNext: on the instruction, then and when the stack is cleaned up. What stands at that
+  position has happened.
+- A native function, also a constructor, a factory or an operator, and one called on a null object: on the call while it runs, behind it when the
+  stack is cleaned up. What stands behind the call has not happened: the engine has already destroyed the object the function returned.
+- A call that cannot begin (a null function handle, an unbound import, a script's method on a null handle, too many calls): the instruction has
+  moved the pointer behind itself first. SetCallException puts it back for as long as the exception is raised.
+- A function whose variables have no room on the stack: at its start. It has made nothing, and only its arguments are cleaned up.
+- The functions around the one that failed: behind their call, which has not returned. m_exceptionInstr is cleared before them, as in a function
+  that calls itself the return address can be the very instruction that failed further in. (The compiler records nothing at such a position
+  today: behind a call that returns an object comes an instruction that takes it. Nothing should depend on that.)
+- Releasing and copying a handle (FREE, REFCPY, RefCpyV) and the line callback raise nothing: SetException refuses outside of a native call, and
+  the destructor of a script class runs on its own.
+- An execution that was suspended or aborted: on the next instruction. Nothing is ignored, as before.
+The position of the instruction could not be told from the bytecode alone: behind a call that failed there may as well be a division.
+The same function now serves the others that go by the position:
+- IsVarInScope and GetAddressOfVar, for whoever looks at the variables: a native function that runs a script on this context has the program
+  pointer on its call, also in the functions below that script. An object made right before such a call, or right before a native function that
+  raises an exception, was missing.
+- The search for the try block, in FindExceptionTryCatch and in CleanStackFrame, which could disagree. An exception in the last instruction before a
+  try block was taken for one within it when no line cue stood between them. A function that begins with a try block and has no room on the stack
+  was said to catch the exception, which CleanStackFrame did not find; the functions around it were then cleaned up twice when no other caught it.
+- The line: a call that could not begin was reported with the line of the instruction behind it, often the next statement's. It is now its own.
+The interpreter's loop is the same, but for the names of the functions it calls when a call cannot begin. The bytecode and what is recorded in it do
+not change, so scripts compiled before this patch are cured as well. FindVariableInSlot searches for the variable in scope only when several have
+the same place, which makes up for the rest.
+AngelScript's SVN trunk (2026/12/30) has the fault, too.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -266,6 +266,7 @@
+ 	m_regs.doProcessSuspend     = false;
+ 	m_doSuspend                 = false;
+ 	m_exceptionWillBeCaught     = false;
++	m_exceptionInstr            = 0; // Zodiac (altered source)
+ 	m_regs.ctx                  = this;
+ 	m_regs.objectRegister       = 0;
+ 	m_regs.objectType           = 0;
+@@ -2004,7 +2005,7 @@
+         if (m_engine->ep.maxCallStackSize > 0 && oldLength >= m_engine->ep.maxCallStackSize * CALLSTACK_FRAME_SIZE)
+         {
+ 			// The call stack is too big to grow further
+-            SetInternalException(TXT_STACK_OVERFLOW);
++            SetCallException(TXT_STACK_OVERFLOW); // Zodiac (altered source)
+             return asERROR;
+         }
+         m_callStack.AllocateNoConstruct(oldLength + 10 * CALLSTACK_FRAME_SIZE, true);
+@@ -2389,7 +2390,7 @@
+ 	{
+ 		// Tell the exception handler to clean up the arguments to this method
+ 		m_needToCleanupArgs = true;
+-		SetInternalException(TXT_NULL_POINTER_ACCESS);
++		SetCallException(TXT_NULL_POINTER_ACCESS); // Zodiac (altered source)
+ 		return;
+ 	}
+
+@@ -2421,7 +2422,7 @@
+ 		{
+ 			// Tell the exception handler to clean up the arguments to this method
+ 			m_needToCleanupArgs = true;
+-			SetInternalException(TXT_NULL_POINTER_ACCESS);
++			SetCallException(TXT_NULL_POINTER_ACCESS); // Zodiac (altered source)
+ 			return;
+ 		}
+
+@@ -3287,7 +3288,7 @@
+
+ 				// Tell the exception handler to clean up the arguments to this function
+ 				m_needToCleanupArgs = true;
+-				SetInternalException(TXT_UNBOUND_FUNCTION);
++				SetCallException(TXT_UNBOUND_FUNCTION); // Zodiac (altered source)
+ 				return;
+ 			}
+ 			else
+@@ -4618,7 +4619,7 @@
+ 				m_needToCleanupArgs = true;
+
+ 				// TODO: funcdef: Should we have a different exception string?
+-				SetInternalException(TXT_UNBOUND_FUNCTION);
++				SetCallException(TXT_UNBOUND_FUNCTION); // Zodiac (altered source)
+ 				return;
+ 			}
+ 			else
+@@ -4672,7 +4673,7 @@
+ 						// Tell the exception handler to clean up the arguments to this method
+ 						m_needToCleanupArgs = true;
+
+-						SetInternalException(TXT_UNBOUND_FUNCTION);
++						SetCallException(TXT_UNBOUND_FUNCTION); // Zodiac (altered source)
+ 					}
+ 				}
+ 				else
+@@ -5310,6 +5311,7 @@
+ 	m_status                = asEXECUTION_EXCEPTION;
+ 	m_regs.doProcessSuspend = true;
+
++	m_exceptionInstr        = m_regs.programPointer; // Zodiac (altered source)
+ 	m_exceptionString       = descr;
+ 	m_exceptionFunction     = m_currentFunction->id;
+
+@@ -5333,6 +5335,17 @@
+ 		CallExceptionCallback();
+ }
+
++// Zodiac (altered source): raises the exception for a call that could not begin, when the program pointer already stands behind its
++// instruction. While the exception is raised it stands within the instruction, as it does for every other: so the line reported is that of
++// the call, the try block is the one around the call, and GetReachedPos tells the two apart. Out of line, so that
++// the loop in ExecuteNext is compiled as if it did not call this.
++void asCContext::SetCallException(const char *descr)
++{
++	m_regs.programPointer--;
++	SetInternalException(descr);
++	m_regs.programPointer++;
++}
++
+ // interface
+ bool asCContext::WillExceptionBeCaught()
+ {
+@@ -5425,6 +5438,10 @@
+ 		// do this after the first CleanStackFrame() is done.
+ 		m_status = asEXECUTION_EXCEPTION;
+
++// Zodiac (altered source): the exception belongs to the function just cleaned up. In the ones that called it the program pointer stands
++// behind the call, also when that is the instruction that raised it, as it can be in a function that calls itself.
++		m_exceptionInstr = 0;
++
+ 		while (!caught && m_callStack.GetLength() > 0)
+ 		{
+ 			// Only clean up until the top most marker for a nested call
+@@ -5446,6 +5463,36 @@
+ 	m_inExceptionHandler = false;
+ }
+
++// Zodiac (altered source): the position up to which the function at this level, a script function, has run. An entry of objVariableInfo
++// stands at the position behind the instruction that made or destroyed the object, and that is where the next instruction begins. So the
++// entries up to the position this returns have happened, and none behind it has:
++// - An instruction that raises an exception itself, such as a division or the check of a null handle, leaves the program pointer on itself
++//   (m_exceptionInstr). What stands at that position was done by the instruction before. The engine ignored it: a temporary object just
++//   destroyed was destroyed again, and one just made never was.
++// - A call that raises one, or could not begin, has the program pointer moved behind itself then. What stands there did not happen, as with
++//   the calls of the functions around the current one, which have not returned.
++// - A native function that runs a script in this context has the program pointer on its call.
++// - Without an exception the program pointer stands on the instruction to be executed next, or on the call of the native function that asks.
++// internal
++asUINT asCContext::GetReachedPos(asUINT stackLevel) const
++{
++	if( stackLevel == 0 )
++	{
++		const asUINT pos = asUINT(m_regs.programPointer - m_currentFunction->scriptData->byteCode.AddressOf());
++		return m_status == asEXECUTION_EXCEPTION && m_regs.programPointer != m_exceptionInstr ? pos - 1 : pos;
++	}
++
++	const asPWORD *s = m_callStack.AddressOf() + (GetCallstackSize()-stackLevel-1)*CALLSTACK_FRAME_SIZE;
++	const asUINT pos = asUINT((asDWORD*)s[2] - ((asCScriptFunction*)s[1])->scriptData->byteCode.AddressOf());
++
++	// The frame above is the marker of a nested call
++	if( stackLevel > 1 && s[CALLSTACK_FRAME_SIZE] == 0 )
++		return pos;
++
++	// It's not necessary to decrease the exact size of the instruction. Just before the position behind it is enough to disregard it
++	return pos - 1;
++}
++
+ // Interface
+ bool asCContext::IsVarInScope(asUINT varIndex, asUINT stackLevel)
+ {
+@@ -5461,16 +5508,17 @@
+ 	{
+ 		func = m_currentFunction;
+ 		if( func->scriptData == 0 ) return false;
+-		pos = asUINT(m_regs.programPointer - func->scriptData->byteCode.AddressOf());
+ 	}
+ 	else
+ 	{
+ 		asPWORD *s = m_callStack.AddressOf() + (GetCallstackSize()-stackLevel-1)*CALLSTACK_FRAME_SIZE;
+ 		func = (asCScriptFunction*)s[1];
+ 		if( func->scriptData == 0 ) return false;
+-		pos = asUINT((asDWORD*)s[2] - func->scriptData->byteCode.AddressOf());
+ 	}
+
++// Zodiac (altered source)
++	pos = GetReachedPos(stackLevel);
++
+ 	// First determine if the program position is after the variable declaration
+ 	if( func->scriptData->variables.GetLength() <= varIndex ) return false;
+ 	if( func->scriptData->variables[varIndex]->declaredAtProgramPos > pos ) return false;
+@@ -5522,6 +5570,31 @@
+ 	return true;
+ }
+
++// Zodiac (altered source): the variable that occupies the slot at the position GetReachedPos gives, or -1. Most slots belong to a single
++// variable of the function, and only for the others is it necessary to search for the one in scope.
++// internal
++asUINT asCContext::FindVariableInSlot(const asCScriptFunction *func, int stackOffset, asUINT stackLevel)
++{
++	const asCArray<asSScriptVariable*> &variables = func->scriptData->variables;
++	asUINT first = asUINT(-1);
++	for( asUINT v = 0; v < variables.GetLength(); v++ )
++	{
++		if( variables[v]->stackOffset != stackOffset )
++			continue;
++		if( first == asUINT(-1) )
++		{
++			first = v;
++			continue;
++		}
++
++		for( v = first; v < variables.GetLength(); v++ )
++			if( variables[v]->stackOffset == stackOffset && IsVarInScope(v, stackLevel) )
++				return v;
++		return asUINT(-1);
++	}
++	return first;
++}
++
+ // Internal
+ void asCContext::DetermineLiveObjects(asCArray<int> &liveObjects, asUINT stackLevel)
+ {
+@@ -5535,16 +5608,6 @@
+ 		func = m_currentFunction;
+ 		if( func->scriptData == 0 )
+ 			return;
+-
+-		pos = asUINT(m_regs.programPointer - func->scriptData->byteCode.AddressOf());
+-
+-		if( m_status == asEXECUTION_EXCEPTION )
+-		{
+-			// Don't consider the last instruction as executed, as it failed with an exception
+-			// It's not actually necessary to decrease the exact size of the instruction. Just
+-			// before the current position is enough to disconsider it.
+-			pos--;
+-		}
+ 	}
+ 	else
+ 	{
+@@ -5552,15 +5615,11 @@
+ 		func = (asCScriptFunction*)s[1];
+ 		if( func->scriptData == 0 )
+ 			return;
+-
+-		pos = asUINT((asDWORD*)s[2] - func->scriptData->byteCode.AddressOf());
+-
+-		// Don't consider the last instruction as executed, as the function that was called by it
+-		// is still being executed. If we consider it as executed already, then a value object
+-		// returned by value would be considered alive, which it is not.
+-		pos--;
+ 	}
+
++// Zodiac (altered source)
++	pos = GetReachedPos(stackLevel);
++
+ 	// Determine which object variables that are really live ones
+ 	liveObjects.SetLength(func->scriptData->variables.GetLength());
+ 	memset(liveObjects.AddressOf(), 0, sizeof(int)*liveObjects.GetLength());
+@@ -5579,31 +5638,14 @@
+ 				{
+ 				case asOBJ_UNINIT: // Object was destroyed
+ 					{
+-						// TODO: optimize: This should have been done by the compiler already
+-						// Which variable is this? Use IsVarInScope to get the correct variable in case there are multiple variables sharing the same offset
+-						asUINT var = asUINT(-1);
+-						for (asUINT v = 0; v < func->scriptData->variables.GetLength(); v++)
+-							if (func->scriptData->variables[v]->stackOffset == func->scriptData->objVariableInfo[n].variableOffset &&
+-								IsVarInScope(v, stackLevel) )
+-							{
+-								var = v;
+-								break;
+-							}
++						asUINT var = FindVariableInSlot(func, func->scriptData->objVariableInfo[n].variableOffset, stackLevel); // Zodiac (altered source)
+ 						asASSERT(var != asUINT(-1));
+ 						liveObjects[var] -= 1;
+ 					}
+ 					break;
+ 				case asOBJ_INIT: // Object was created
+ 					{
+-						// Which variable is this? Use IsVarInScope to get the correct variable in case there are multiple variables sharing the same offset
+-						asUINT var = asUINT(-1);
+-						for (asUINT v = 0; v < func->scriptData->variables.GetLength(); v++)
+-							if (func->scriptData->variables[v]->stackOffset == func->scriptData->objVariableInfo[n].variableOffset &&
+-								IsVarInScope(v, stackLevel) )
+-							{
+-								var = v;
+-								break;
+-							}
++						asUINT var = FindVariableInSlot(func, func->scriptData->objVariableInfo[n].variableOffset, stackLevel); // Zodiac (altered source)
+ 						if( var != asUINT(-1) )
+ 							liveObjects[var] += 1;
+ 					}
+@@ -5772,9 +5814,11 @@
+ {
+ 	// Check each of the script functions on the callstack to see if
+ 	// the current program position is within a try/catch block
+-	if (m_currentFunction && m_currentFunction->scriptData)
++// Zodiac (altered source): the positions are those CleanStackFrame looks for, or an exception could be taken for caught that is not. A
++// function whose stack could not be allocated has not begun, so it catches nothing.
++	if (m_currentFunction && m_currentFunction->scriptData && m_regs.programPointer && !m_isStackMemoryNotAllocated)
+ 	{
+-		asUINT currPos = asUINT(m_regs.programPointer - m_currentFunction->scriptData->byteCode.AddressOf());
++		asUINT currPos = GetReachedPos(0);
+ 		for (asUINT n = 0; n < m_currentFunction->scriptData->tryCatchInfo.GetLength(); n++)
+ 		{
+ 			if (currPos >= m_currentFunction->scriptData->tryCatchInfo[n].tryPos &&
+@@ -5796,7 +5840,7 @@
+ 		asCScriptFunction *func = (asCScriptFunction*)s[1];
+ 		if (func && func->scriptData)
+ 		{
+-			asUINT currPos = asUINT((asDWORD*)s[2] - func->scriptData->byteCode.AddressOf());
++			asUINT currPos = GetReachedPos(level);
+ 			for (asUINT n = 0; n < func->scriptData->tryCatchInfo.GetLength(); n++)
+ 			{
+ 				if (currPos >= func->scriptData->tryCatchInfo[n].tryPos &&
+@@ -5871,7 +5915,7 @@
+ 		// Try blocks can be nested, so use the innermost block
+ 		if (catchException && m_currentFunction->scriptData)
+ 		{
+-			asUINT currPos = asUINT(m_regs.programPointer - m_currentFunction->scriptData->byteCode.AddressOf());
++			asUINT currPos = GetReachedPos(0); // Zodiac (altered source)
+
+ 			for (asUINT n = 0; n < m_currentFunction->scriptData->tryCatchInfo.GetLength(); n++)
+ 			{
+diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
+--- a/angelscript/source/as_context.h
++++ b/angelscript/source/as_context.h
+@@ -170,6 +170,8 @@
+ 	void SetNullObjectException(); // Zodiac (altered source)
+ 	void CleanReturnObject();
+ 	void DetermineLiveObjects(asCArray<int> &liveObjects, asUINT stackLevel);
++	asUINT GetReachedPos(asUINT stackLevel) const; // Zodiac (altered source)
++	asUINT FindVariableInSlot(const asCScriptFunction *func, int stackOffset, asUINT stackLevel); // Zodiac (altered source)
+
+ 	int  PushCallState();
+ 	void PopCallState();
+@@ -197,6 +199,7 @@
+ 	asDWORD  SerializeStackPointer(asDWORD *) const;
+
+ 	void SetInternalException(const char *descr, bool allowCatch = true);
++	__attribute__((noinline)) void SetCallException(const char *descr); // Zodiac (altered source)
+ 	bool FindExceptionTryCatch();
+ 	void ClearException();
+
+@@ -235,6 +238,7 @@
+ 	int       m_exceptionLine;
+ 	int       m_exceptionColumn;
+ 	bool      m_exceptionWillBeCaught;
++	asDWORD  *m_exceptionInstr; // Zodiac (altered source): where the program pointer stood when the exception was raised, see GetReachedPos
+
+ 	// The last prepared function, and some cached values related to it
+ 	asCScriptFunction *m_initialFunction;
