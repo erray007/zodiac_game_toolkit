@@ -29,7 +29,7 @@ string reason = exception_info(); // "index out of range"
 }
 ```
 
-When a `catch` block begins, the variables of the `try` block are gone: their objects are destroyed, unless a handle elsewhere still holds one. The variables declared before the `try` block and the function's parameters stay as they are.
+When a `catch` block begins, the variables of the `try` block are gone: their objects are destroyed, unless something elsewhere still holds one. Objects that Zodiac has to look for, such as those that hold each other in a ring, go a little later; see [When objects go](loop.md#when-objects-go). The variables declared before the `try` block and the function's parameters stay as they are.
 
 [exit](loop.md#exit) is no exception: `try` cannot catch it, and no `catch` block begins because of it.
 
