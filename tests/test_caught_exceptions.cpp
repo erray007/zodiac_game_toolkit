@@ -2,11 +2,15 @@
 // before it (cmake/patches/angelscript-caught-exception.patch). Before the patch the engine judged a variable by the first one of the function
 // that had used its place on the stack: a local variable was never destroyed when an earlier block had one of its type, and a parameter or a
 // handle declared right before a try block at the start of a function was destroyed although the function went on using it.
+// Also that any exception, caught or not, destroys each temporary object once (cmake/patches/angelscript-exception-position.patch). Before that
+// patch an instruction that throws by itself, such as a division or the check of a null handle, hid what the instruction before it had done:
+// a temporary object just destroyed was destroyed again, and one just made never was.
 // Every script runs three times: compiled from source, loaded from bytecode, and loaded from bytecode without debug info, as a release has it.
-// - The named cases, one for each way a place on the stack is used again or looks as if it were.
+// - The named cases, one for each way a place on the stack is used again or looks as if it were, and for each kind of instruction that throws.
 // - Random scripts against a model: functions with blocks, loops, switches, try and catch, calls (nested ones from native code too), value types
 //   on the stack, reference types with destructors, handles, strings, arrays and temporary objects, and exceptions from script functions,
-//   constructors and native functions at random places. Each script is generated together with a C++ function that does the same on C++
+//   constructors, native functions and the engine itself (null handles, divisions, powers, indexes) at random places, also in the middle of an
+//   expression. Each script is generated together with a C++ function that does the same on C++
 //   objects, whose lifetimes the compiler takes care of. Between any two statements both write down which objects are alive.
 //   ZODIAC_EXCEPTION_SEEDS=<first>:<count> runs other seeds than the fixed ones, for a longer search.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
@@ -16,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -158,6 +163,14 @@ return nullptr;
 REQUIRE(engine->RegisterObjectBehaviour("counted",asBEHAVE_ADDREF,"void f()",asFUNCTION(+[](Counted* object){++object->references;}),asCALL_CDECL_OBJLAST)>=0);
 REQUIRE(engine->RegisterObjectBehaviour("counted",asBEHAVE_RELEASE,"void f()",asFUNCTION(+[](Counted* object){if(--object->references==0)delete object;}),asCALL_CDECL_OBJLAST)>=0);
 REQUIRE(engine->RegisterObjectProperty("counted","const int number",asOFFSET(Counted,number))>=0);
+REQUIRE(engine->RegisterObjectMethod("counted","int get() const",asFUNCTION(+[](const Counted* object){return object->number;}),asCALL_CDECL_OBJLAST)>=0);
+REQUIRE(engine->RegisterObjectMethod("counted","int plus(const mark&in,mark,int) const",asFUNCTION(+[](const Mark&,Mark,int number,const Counted* object){return object->number+number;}),asCALL_CDECL_OBJLAST)>=0);
+// These raise nothing themselves: with what they give, an instruction of the engine does.
+REQUIRE(engine->RegisterGlobalFunction("counted@ maybe_counted(int,int)",asFUNCTION(+[](int number,int site){return world->decide(site)?nullptr:new Counted(number);}),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("int divisor(int)",asFUNCTION(+[](int site){return world->decide(site)?0:1;}),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("int lowest(int)",asFUNCTION(+[](int site){return world->decide(site)?std::numeric_limits<int>::min():-1;}),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("int64 lowest_wide(int)",asFUNCTION(+[](int site){return world->decide(site)?std::numeric_limits<asINT64>::min():asINT64{-1};}),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("int power(int)",asFUNCTION(+[](int site){return world->decide(site)?1000:0;}),asCALL_CDECL)>=0);
 REQUIRE(engine->RegisterFuncdef("void callback()")>=0);
 REQUIRE(engine->RegisterGlobalFunction("void call_back(callback@+)",asFUNCTION(call_back),asCALL_GENERIC)>=0);
 REQUIRE(engine->RegisterGlobalFunction("void made(int)",asFUNCTION(+[](int number){world->made(kind_thing,number);}),asCALL_CDECL)>=0);
@@ -186,6 +199,8 @@ thing(int n,int site){number=n;made(number);risk(site);}
 thing(const thing&in other){number=other.number;made(number);}
 ~thing(){gone(number);}
 thing& opAssign(const thing&in other){gone(number);number=other.number;made(number);return this;}
+int get(){return number;}
+int plus(string a,mark b,int n){return number+n;}
 void ping(){thing local(number);risk(900);}
 }
 string text(int n){return "text "+n+", long enough that it does not fit into the string itself";}
@@ -206,6 +221,23 @@ void out_mark(mark&out v,int n,int site){v=mark(n);risk(site);}
 void out_text(string&out v,int n,int site){v=text(n);risk(site);}
 array<mark>@ marks_of(int n,int site){array<mark> a={mark(n),mark(n+1)};risk(site);return a;}
 array<thing@>@ things_of(int n,int site){array<thing@> a={thing(n),thing(n+1)};risk(site);return a;}
+funcdef int counting(int);
+int count(int n){return n;}
+array<int> zeros={0};
+int ten=10;
+int minus_one=-1;
+thing@ maybe_thing(int n,int site){thing a(n);if(pick(site))return null;return a;}
+counting@ maybe_function(int site){if(pick(site))return null;return count;}
+class plain
+{
+int zero=0;
+int get(){return zero;}
+}
+plain only_plain;
+plain@ maybe_plain(int site){if(pick(site))return null;return only_plain;}
+array<int>@ maybe_zeros(int site){if(pick(site))return null;return zeros;}
+int number_of(const mark&in a,mark b){return a.number;}
+string cut(const string&in joined,int n){return text(n);}
 )";
 
 struct Stream:asIBinaryStream{
@@ -253,11 +285,11 @@ REQUIRE(loaded->LoadByteCode(&stream)>=0);
 modules.push_back(loaded);
 }
 }
-// Runs "void main()" of one of the three. The world then ends with the result and what is still alive.
-void run(asIScriptModule* module,World& into)
+// Runs "void main()" of one of the three, or another function. The world then ends with the result and what is still alive.
+void run(asIScriptModule* module,World& into,const char* function="main")
 {
 world=&into;
-asIScriptFunction* const entry=module->GetFunctionByDecl("void main()");
+asIScriptFunction* const entry=module->GetFunctionByName(function);
 REQUIRE(entry!=nullptr);
 asIScriptContext* const context=fixture.engine->CreateContext();
 REQUIRE(context->Prepare(entry)>=0);
@@ -350,6 +382,13 @@ expect("void main(){int n=2;thing@ a;try{@a=thing(n);throw(\"x\");}catch{}see(1,
 expect("void main(){try{thing@ a;@a=thing(2);throw(\"x\");}catch{check(1);}}",nothing_left);
 expect("void main(){try{thing@ a;try{@a=thing(2);throw(\"x\");}catch{see(1,a is null?-1:a.number);}throw(\"y\");}catch{check(2);}}",{"see 1: 2","at 2:","finished","at 0:"});
 expect("void main(){try{try{thing@ a;@a=thing(2);throw(\"x\");}catch{check(1);}}catch{}}",nothing_left);
+// The try block ends with a return, so no jump over the catch block follows and the block ends right where the catch block begins.
+expect("void main(){try{thing@ a;@a=thing(2);if(a.number==2)throw(\"x\");return;}catch{check(1);}}",nothing_left);
+expect("void main(){{thing@ a;try{@a=thing(2);if(a.number==2)throw(\"x\");return;}catch{see(1,a.number);}}}",{"see 1: 2","finished","at 0:"});
+// A block without code of its own that ends where the try block begins, or lies in it, or is around it.
+expect("enum color{red}void main(){{color c;}thing@ a;try{@a=thing(2);throw(\"x\");}catch{see(1,a.number);}}",{"see 1: 2","finished","at 0:"});
+expect("enum color{red}void main(){try{{color c;}thing@ a;@a=thing(2);throw(\"x\");}catch{check(1);}}",nothing_left);
+expect("enum color{red}void main(){{color c;{thing@ a;try{@a=thing(2);throw(\"x\");}catch{see(1,a.number);}}}}",{"see 1: 2","finished","at 0:"});
 expect("void main(){for(int i=0;i<2;++i){thing@ a;try{@a=thing(2);if(i==1)throw(\"x\");return;}catch{see(1,a.number);}}}",{"finished","at 0:"});
 expect("void main(){{thing@ a;try{@a=thing(2);throw(\"x\");}catch{see(1,a.number);return;}}}",{"see 1: 2","finished","at 0:"});
 }
@@ -363,6 +402,236 @@ expect("class bad{thing a;bad(){throw(\"x\");}}void main(){{thing b(2);}try{thin
 expect("void inner(){thing a(2);throw(\"x\");}void main(){{thing a(2);}try{thing a(2);call_back(inner);}catch{check(1);}}",nothing_left);
 expect("void main(){{thing a(2);}try{thing a(2);counted@ none;see(1,none.number);}catch{check(1);}}",nothing_left);
 expect("void main(){foreach(thing@ a:things_of(2,0)){see(2,a.number);}try{foreach(thing@ a:things_of(2,0)){throw(\"x\");}}catch{check(1);}}",{"see 2: 2","see 2: 3","at 1:","finished","at 0:"});
+}
+
+TEST_CASE("an instruction that throws in the middle of an expression leaves every object destroyed once")
+{
+// An instruction that throws itself stands behind whatever the expression did last: made a temporary object, which has to go, or destroyed
+// one, which must not go again. A call that throws stands behind itself. Each of these throws, with what is declared before the statement.
+struct Failure{
+std::string before;
+std::string expression;
+};
+const std::vector<Failure> failures{
+{"int z=0;","(7/z)"},{"int z=0;","(7%z)"},{"uint z=0;","int(uint(7)/z)"},{"uint z=0;","int(uint(7)%z)"},
+{"int64 z=0;","int(int64(7)/z)"},{"int64 z=0;","int(int64(7)%z)"},{"uint64 z=0;","int(uint64(7)/z)"},{"uint64 z=0;","int(uint64(7)%z)"},
+{"float z=0;float y=7;","int(y/z)"},{"float z=0;float y=7;","int(y%z)"},{"double z=0;double y=7;","int(y/z)"},{"double z=0;double y=7;","int(y%z)"},
+{"int y=-2147483647-1;","(y/minus_one)"},{"int y=-2147483647-1;","(y%minus_one)"},
+{"int64 y=1;y<<=63;int64 z=-1;","int(y/z)"},{"int64 y=1;y<<=63;int64 z=-1;","int(y%z)"},
+{"int z=1000;","(ten**z)"},{"uint y=10;uint z=1000;","int(y**z)"},{"int64 y=10;int64 z=1000;","int(y**z)"},{"uint64 y=10;uint64 z=1000;","int(y**z)"},
+{"float y=10;float z=1000;","int(y**z)"},{"double y=10;double z=1000;","int(y**z)"},{"double y=10;int z=1000;","int(y**z)"},
+{"plain@ o;","o.zero"},{"plain@ o;","o.get()"},{"thing@ o;","o.member.number"},{"thing@ o;","int(o.name.length())"},{"counted@ o;","o.number"},{"counted@ o;","o.get()"},
+{"thing@ o;","o.plus(text(8),mark(8),1)"},{"counted@ o;","o.plus(mark(8),mark(9),1)"},{"thing@ o;","o.plus(text(8),mark(8),7/(ten-10))"},
+{"link@ o;","o.get()"},{"chain o;","o.next.next.zero"},{"chain o;","o.next.hold.number"},{"array<plain@> o={null};int z=0;","o[z].zero"},{"array<plain@> o={null};int z=0;","o[z].get()"},
+{"int z=1;","zeros[z]"},{"array<int>@ o;","o[0]"},{"array<int>@ o;","int(o.length())"},{"counting@ f;","f(1)"},{"taking@ f;","f(text(8),mark(8))"},
+{"","borrowed(text(8),mark(8))"},{"plain@ o;","assigned(o)"},{"plain@ o;","(cast<chain>(o)).zero"},{"const dictionary@ d=dictionary();","int(d[\"a key that is not there\"])"},
+{"","failing()"},{"int z=0;","int(text(8).substr(0,7/z).length())"}
+};
+const std::vector<std::string> statements{
+"see(9,number_of(mark(2),mark(X)));","see(9,number_of(mark(X),mark(3)));","int n=number_of(mark(2),mark(3))+X;","mark m(2);mark n(number_of(m,mark(4))*X);",
+"string s=text(2)+text(3)+X;","string s=\"\"+X+text(3);","array<string> l={text(2),text(3)+X,text(4)};","array<mark> l={mark(2),mark(X)};",
+"thing@ t=first_thing(thing(2),thing(X),0);","counted@ c=first_counted(counted(X),counted(2),0);","thing t(2);t.member=mark(number_of(t.member,mark(3))+X);",
+"thing t(2);t=thing(t.plus(text(3),mark(4),X));","for(int i=0;i<2;++i){string s=text(i);if(i==1)s+=text(3)+X;}","if(make_mark(2,0).number>X)return;"
+};
+const std::string types=R"(
+class chain{int zero=0;chain@ next;thing@ hold;}
+interface link{int get();}
+class linked:link{int get(){return 0;}}
+funcdef int taking(string,mark);
+int assigned(const plain&in a){plain b;b=a;return b.zero;}
+int failing(){mark a(6);throw("x");return 1;}
+import int borrowed(string,mark) from "nowhere";
+)";
+for(const Failure& failure:failures){
+std::string body=types;
+std::string all;
+for(std::size_t n=0;n<statements.size();++n){
+std::string statement=statements[n];
+statement.replace(statement.find('X'),1,failure.expression);
+const std::string number_of_it=std::to_string(n);
+body+="void uncaught"+number_of_it+"(){"+failure.before+statement+"}\n";
+// Two in a row, the second of which uses the places again, around an object that stays.
+body+="void caught"+number_of_it+"(){"+failure.before+"mark kept(77);try{"+statement+"}catch{check(1);}see(2,kept.number);try{"+statement+"}catch{check(3);}}\n";
+all+="caught"+number_of_it+"();";
+}
+body+="void main(){"+all+"}\n";
+for(const bool line_cues:{true,false}){
+Forms forms(line_cues);
+forms.build(body);
+for(asIScriptModule* module:forms.modules){
+CAPTURE(failure.before);
+CAPTURE(failure.expression);
+CAPTURE(line_cues);
+CAPTURE(std::string(module->GetName()));
+for(std::size_t n=0;n<statements.size();++n){
+CAPTURE(statements[n]);
+World uncaught;
+forms.run(module,uncaught,("uncaught"+std::to_string(n)).c_str());
+CHECK(joined(uncaught.trace)=="exception; at 0:; ");
+CHECK(uncaught.broken==0);
+World caught;
+forms.run(module,caught,("caught"+std::to_string(n)).c_str());
+CHECK(joined(caught.trace)=="at 1: m0/77x1; see 2: 77; at 3: m0/77x1; finished; at 0:; ");
+CHECK(caught.broken==0);
+}
+}
+}
+}
+}
+
+TEST_CASE("a function that calls itself has made what its call returns only when the call has returned")
+{
+// The innermost function throws right behind the call. In the ones around it that is where the call returns to, or nearly, but theirs has not.
+for(const char* throws:{"int y=n/z;","int y=n%z;","int y=n**(z+40);","o.zero=n;","int y=o.zero;","o.get();"}){
+const std::string down="mark down(int n,int z,plain@ o){if(n==0)return mark(1);mark a=down(n-1,z,o);"+std::string(throws)+"return a;}";
+expect(down+"void main(){try{plain@ none;down(4,0,none);}catch{check(1);}}",nothing_left);
+expect(down+"void main(){plain@ none;down(4,0,none);}",{"exception","at 0:"});
+}
+expect("thing@ down(int n,plain@ o){if(n==0)return thing(1);thing@ a=down(n-1,o);o.zero=a.number;return a;}void main(){try{plain@ none;down(4,none);}catch{check(1);}}",nothing_left);
+}
+
+TEST_CASE("an exception belongs to the try block around the instruction that threw")
+{
+// The statement right before a try block, and the last one in it. Without line cues no instruction stands between them.
+for(const char* fails:{"int z=0;int y=7/z;","counting@ f;f(1);","risk_always();","plain@ o;o.get();","script_risk_always();"}){
+const std::string bad(fails);
+const std::string functions="void risk_always(){throw(\"x\");}void script_risk_always(){mark a(5);risk_always();}";
+expect(functions+"void main(){try{mark a(2);"+bad+"try{mark b(3);}catch{check(1);}}catch{check(2);}}",{"at 2:","finished","at 0:"});
+expect(functions+"void main(){try{mark a(2);try{mark b(3);"+bad+"}catch{check(1);}}catch{check(2);}}",{"at 1: m0/2x1","finished","at 0:"});
+expect(functions+"void f(){"+bad+"try{mark b(3);}catch{check(1);}}void main(){f();}",{"exception","at 0:"});
+expect(functions+"void main(){try{mark b(3);}catch{check(1);}"+bad+"}",{"exception","at 0:"});
+}
+}
+
+TEST_CASE("a function whose variables have no room on the stack has made none and catches nothing")
+{
+std::string numbers;
+for(int n=0;n<200;++n)numbers+="int64 n"+std::to_string(n)+"=n;";
+const std::string functions="int deep(string a,mark b,int n){return number_of(mark(4),mark(5))*0+deep(a,b,n+1);}\n"
+"void catching(string a,mark b,int n){try{catching(a,b,n+1);}catch{throw(\"x\");}}\n"
+"void f0(){deep(text(2),mark(3),0);}\nvoid f1(){try{thing t(6);deep(text(2),mark(3),0);}catch{check(1);}}\nvoid f2(){try{catching(text(2),mark(3),0);}catch{check(1);}}\nvoid f3(){catching(text(2),mark(3),0);}\n"
+// The one without room begins with its try block, and nothing else would catch.
+"void wide(){try{int64 n=0;"+numbers+"see(9,int(n));}catch{check(9);}}\nvoid f4(){mark a(2);narrow(0);}\nvoid narrow(int n){mark b(3);if(n>=0)wide();narrow(n+1);}";
+for(const bool line_cues:{true,false}){
+Forms forms(line_cues);
+REQUIRE(forms.fixture.engine->SetEngineProperty(asEP_MAX_STACK_SIZE,64*1024)>=0);
+forms.build(functions);
+for(asIScriptModule* module:forms.modules)
+for(int n=0;n<5;++n){
+CAPTURE(line_cues);
+CAPTURE(std::string(module->GetName()));
+CAPTURE(n);
+World seen;
+forms.run(module,seen,("f"+std::to_string(n)).c_str());
+std::erase_if(seen.trace,[](const std::string& line){return line=="see 9: 0";});
+CHECK(joined(seen.trace)==(n==1||n==2?"at 1:; finished; at 0:; ":"exception; at 0:; "));
+CHECK(seen.broken==0);
+}
+}
+}
+
+TEST_CASE("a call that cannot begin is reported with its own line")
+{
+// Not with that of the statement behind it.
+const std::string source=std::string(prelude)+"interface link{int get();}import void borrowed() from \"nowhere\";\n"
+"void f0(){counting@ f;\nf(1);\nint n=2;}\nvoid f1(){plain@ o;\no.get();\nint n=2;}\nvoid f2(){link@ o;\no.get();\nint n=2;}\nvoid f3(){\nborrowed();\nint n=2;}\n"
+"void f4(){int z=0;\nint y=7/z;\nint n=2;}\nvoid f5(){plain@ o;\no.zero=1;\nint n=2;}\nvoid f6(){counted@ o;\no.get();\nint n=2;}\nvoid f7(){\nthrow(\"x\");\nint n=2;}\n";
+Forms forms;
+forms.build(source.substr(prelude.size()));
+for(std::size_t form=0;form<2;++form)
+for(int n=0;n<8;++n){
+asIScriptFunction* const entry=forms.modules[form]->GetFunctionByName(("f"+std::to_string(n)).c_str());
+REQUIRE(entry!=nullptr);
+int first=0;
+REQUIRE(entry->GetDeclaredAt(nullptr,&first,nullptr)>=0);
+asIScriptContext* const context=forms.fixture.engine->CreateContext();
+REQUIRE(context->Prepare(entry)>=0);
+World quiet;
+world=&quiet;
+CHECK(context->Execute()==asEXECUTION_EXCEPTION);
+CAPTURE(form);
+CAPTURE(n);
+CHECK(context->GetExceptionLineNumber()==first+1);
+context->Release();
+world=nullptr;
+}
+}
+
+namespace {
+// Looks at every mark a debugger would find on the script's stack: one that is not alive counts as broken.
+int look_at_marks(asIScriptContext* context)
+{
+int found=0;
+for(asUINT level=0;level<context->GetCallstackSize();++level)
+for(int variable=0;variable<context->GetVarCount(level);++variable){
+int type=0;
+// Not references: one leads to the place for a function's result, where nothing is yet.
+asETypeModifiers modifiers=asTM_NONE;
+if(context->GetVar(static_cast<asUINT>(variable),level,nullptr,&type,&modifiers)<0||modifiers!=asTM_NONE||type!=context->GetEngine()->GetTypeIdByDecl("mark"))continue;
+if(!context->IsVarInScope(static_cast<asUINT>(variable),level))continue;
+if(const Mark* mark=static_cast<const Mark*>(context->GetAddressOfVar(static_cast<asUINT>(variable),level))){
+mark->verify();
+++found;
+}
+}
+return found;
+}
+// Without arguments, so that the call can stand right behind what made an object.
+void look_from_script()
+{
+asIScriptContext* const context=asGetActiveContext();
+asIScriptFunction* const function=context->GetFunction(0)->GetModule()->GetFunctionByName("inner");
+REQUIRE(context->PushState()>=0);
+REQUIRE(context->Prepare(function)>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+REQUIRE(context->PopState()>=0);
+}
+}
+
+TEST_CASE("whoever looks at the variables sees the ones that are alive")
+{
+// From a native function, from one below which a script calls another, and when an exception is raised, before the stack is cleaned up.
+for(const bool line_cues:{true,false}){
+Forms forms(line_cues);
+asIScriptEngine* const engine=forms.fixture.engine;
+REQUIRE(engine->RegisterGlobalFunction("int look()",asFUNCTION(+[]{return look_at_marks(asGetActiveContext());}),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void look_from_script()",asFUNCTION(look_from_script),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("void raise()",asFUNCTION(raise),asCALL_CDECL)>=0);
+forms.build("void inner(){mark c(4);see(1,look());}"
+"void main(){{mark z(9);}mark a(2);look_from_script();mark b(3);look();}"
+"mark risky(){mark d(5);mark e(6);int z=0;d=mark(7/z);return d;}"
+"void raising(){{mark z(9);}mark a(2);mark b=risky();}"
+"void calling(){{mark z(9);}mark a(2);counting@ none;none(1);mark b(3);}"
+"void native(){{mark z(9);}mark a(2);raise();mark b(3);}");
+struct Callback{
+int found;
+static void raised(asIScriptContext* context,Callback* self){self->found=look_at_marks(context);}
+};
+for(asIScriptModule* module:forms.modules){
+CAPTURE(line_cues);
+CAPTURE(std::string(module->GetName()));
+World seen;
+forms.run(module,seen);
+CHECK(seen.broken==0);
+if(module!=forms.modules[2])CHECK(joined(seen.trace)=="see 1: 2; finished; at 0:; ");
+for(const auto& [name,count]:std::vector<std::pair<const char*,int>>{{"raising",3},{"calling",1},{"native",1}}){
+CAPTURE(std::string(name));
+World raised;
+world=&raised;
+asIScriptContext* const context=engine->CreateContext();
+Callback callback{-1};
+REQUIRE(context->SetExceptionCallback(asFUNCTION(Callback::raised),&callback,asCALL_CDECL)>=0);
+REQUIRE(context->Prepare(module->GetFunctionByName(name))>=0);
+CHECK(context->Execute()==asEXECUTION_EXCEPTION);
+if(module!=forms.modules[2])CHECK(callback.found==count);
+if(module!=forms.modules[2])CHECK(look_at_marks(context)==count);
+context->Release();
+CHECK(raised.broken==0);
+CHECK(raised.live.empty());
+world=nullptr;
+}
+}
+}
 }
 
 namespace {
@@ -425,6 +694,11 @@ struct Expression{
 std::string text;
 Evaluate evaluate;
 };
+// An expression that gives an int.
+struct Amount{
+std::string text;
+std::function<int(Frame&)> evaluate;
+};
 struct Statement{
 std::string text;
 Execute execute;
@@ -482,7 +756,8 @@ favourite_=below(4);
 Statement body=chance(25)?statements(0,true,&Generator::attempt,0):statements(0,!last&&chance(50));
 if(function->result>=0){
 const Expression value=expression(function->result,2);
-body.text+="return "+value.text+";\n";
+body.text+=before_+"return "+value.text+";\n";
+before_.clear();
 body.execute=[run=body.execute,evaluate=value.evaluate](Frame& frame){
 const Flow flow=run(frame);
 if(flow==Flow::next)frame.result=evaluate(frame);
@@ -537,38 +812,173 @@ Variable declare(int kind,bool handle)
 {
 return {"v"+std::to_string(++variables_),places_++,kind,handle};
 }
+// What the helper function of this name gives for the site. Mostly it is called before the statement and kept in a variable: then no call stands
+// between the instruction that throws and whatever the expression did before it.
+std::string prepared(const std::string& variable_type,const std::string& function,int s)
+{
+const std::string call=function+"("+std::to_string(s)+")";
+if(nothing_before_||chance(25))return variable_type.ends_with("@")||variable_type=="int"?call:variable_type+"("+call+")";
+const std::string name="q"+std::to_string(s);
+before_+=variable_type+" "+name+"="+call+";\n";
+return name;
+}
+// The declarations that the statement just generated needs before it.
+Statement with_prepared(Statement made)
+{
+made.text.insert(0,before_);
+before_.clear();
+return made;
+}
+// A number that one of the engine's own instructions takes part in, which may throw: a division, a power, a member or a method of a handle that
+// may be null, an array's element, or the call of a function handle that may be null. Some have temporary objects of their own.
+Amount amount(int depth)
+{
+const int n=number();
+if(depth<=0||!chance(35))return {std::to_string(n),[=](Frame&){return n;}};
+const int s=site();
+// Mostly in a variable, too: a number in the script has an instruction of its own, which would stand in between.
+std::string plain=std::to_string(n);
+if(!nothing_before_&&chance(75)){
+const std::string name="w"+std::to_string(s);
+before_+="int "+name+"="+plain+";\n";
+plain=name;
+}
+const std::string at="("+std::to_string(s)+")";
+const std::string both="("+plain+","+std::to_string(s)+")";
+const auto calculated=[=](const std::string& text){return Amount{"("+text+")",[=](Frame& frame){frame.risk(s);return n;}};};
+switch(below(36)){
+case 30:case 31:case 32:case 33:case 34:case 35:{
+// The call has just destroyed its arguments when the instruction throws.
+const Expression one=expression(kind_mark,depth-1);
+const Expression other=expression(kind_mark,depth-1);
+std::string text="(number_of("+one.text+","+other.text+")";
+switch(below(3)){
+case 0:text+="/"+prepared("int","divisor",s);break;
+case 1:text+="+"+prepared("plain@","maybe_plain",s)+".zero";break;
+default:text+="+"+prepared("plain@","maybe_plain",s)+".get()";
+}
+return {text+")",[=](Frame& frame){
+other.evaluate(frame);
+const int which=one.evaluate(frame)->number;
+frame.risk(s);
+return which;
+}};
+}
+case 0:return calculated(plain+"/"+prepared("int","divisor",s));
+case 1:return calculated(plain+"+7%"+prepared("int","divisor",s));
+case 2:return calculated("int(uint("+plain+")/"+prepared("uint","divisor",s)+")");
+case 3:return calculated(plain+"+int(uint(7)%"+prepared("uint","divisor",s)+")");
+case 4:return calculated("int(int64("+plain+")/"+prepared("int64","divisor",s)+")");
+case 5:return calculated(plain+"+int(int64(7)%"+prepared("int64","divisor",s)+")");
+case 6:return calculated("int(uint64("+plain+")/"+prepared("uint64","divisor",s)+")");
+case 7:return calculated("int(double("+plain+")/"+prepared("double","divisor",s)+")");
+case 8:return calculated(plain+"+int(double(7)%"+prepared("double","divisor",s)+")");
+case 9:return calculated("int(float("+plain+")/"+prepared("float","divisor",s)+")");
+case 10:return calculated(plain+"-1+"+prepared("int","lowest",s)+"/minus_one");
+case 11:return calculated(plain+"+int("+prepared("int64","lowest_wide",s)+"%minus_one)");
+case 12:return calculated(plain+"-1+ten**"+prepared("int","power",s));
+case 13:return calculated(plain+"-1+int(double(ten)**"+prepared("double","power",s)+")");
+case 14:return calculated(plain+"-1+int(int64(ten)**"+prepared("int64","power",s)+")");
+case 15:return calculated(plain+"+zeros[1-"+prepared("int","divisor",s)+"]");
+case 16:return calculated(prepared("counting@","maybe_function",s)+"("+plain+")");
+case 23:return calculated(plain+"+"+prepared("plain@","maybe_plain",s)+".zero");
+case 24:return calculated(plain+"+"+prepared("plain@","maybe_plain",s)+".get()");
+case 25:return calculated(plain+"+"+prepared("array<int>@","maybe_zeros",s)+"[0]");
+case 26:return calculated(plain+"-1+int("+prepared("array<int>@","maybe_zeros",s)+".length())");
+case 17:return calculated("maybe_thing"+both+".number");
+case 18:return calculated("maybe_thing"+both+".get()");
+case 19:return calculated("maybe_counted"+both+".number");
+case 20:return calculated("maybe_counted"+both+".get()");
+case 21:case 22:{
+// A handle that may be null in a variable, whose number changes.
+const Variable* const found=find(below(2)?kind_thing:kind_counted,false,true);
+if(!found)break;
+return {found->name+(chance(50)?".number":".get()"),[place=static_cast<std::size_t>(found->place)](Frame& frame){
+if(!frame.places[place])throw Thrown();
+return frame.places[place]->number;
+}};
+}
+default:break;
+}
+// Arguments of a call that cannot begin, or whose last one throws.
+const Amount last=amount(depth-1);
+const Expression value=expression(kind_mark,depth-1);
+const Execute arguments=[=](Frame& frame){value.evaluate(frame);last.evaluate(frame);frame.risk(s);return Flow::next;};
+if(chance(35))return {"(number_of("+value.text+",mark("+last.text+","+std::to_string(s)+"))*0+"+plain+")",[=](Frame& frame){arguments(frame);return n;}};
+if(chance(50))return {"(maybe_thing"+both+".plus(text(8),"+value.text+","+last.text+")*0+"+plain+")",[=](Frame& frame){arguments(frame);return n;}};
+return {"(maybe_counted"+both+".plus(mark(8),"+value.text+","+last.text+")*0+"+plain+")",[=](Frame& frame){arguments(frame);return n;}};
+}
+// A number for the parameter that says where a function may throw, which may throw before that.
+Amount place_of(int s,int depth)
+{
+const std::string plain=std::to_string(s);
+if(!chance(25))return {plain,[=](Frame&){return s;}};
+const Amount part=amount(depth);
+return {part.text+"*0+"+plain,[=](Frame& frame){part.evaluate(frame);return s;}};
+}
 // An expression that gives an object of this kind, for a variable, an argument or nothing at all. It may throw, but writes no trace.
 Expression expression(int kind,int depth)
 {
 const std::string name=helpers[kind];
-const int n=number();
-const int s=site();
-const std::string end=","+std::to_string(s)+")";
-const int choice=depth<=0?below(3):below(8);
-if(choice==0){
-if(kind==kind_text)return {"text("+std::to_string(n)+")",[=](Frame& frame){return frame.make(kind,n);}};
-return {name+"("+std::to_string(n)+")",[=](Frame& frame){return frame.make(kind,n);}};
-}
-if(choice==1){
-if(kind==kind_text)return {"make_text("+std::to_string(n)+end,[=](Frame& frame){frame.risk(s);return frame.make(kind,n);}};
-return {name+"("+std::to_string(n)+end,[=](Frame& frame){frame.risk(s);return frame.make(kind,n);}};
-}
+const Amount n=amount(depth);
+const Amount s=place_of(site(),depth);
+const std::string start="("+n.text;
+const std::string end=","+s.text+")";
+// The arguments and then the call.
+const Evaluate risky=[=](Frame& frame){
+const int which=n.evaluate(frame);
+frame.risk(s.evaluate(frame));
+return frame.make(kind,which);
+};
+const int choice=depth<=0?below(3):below(11);
+if(choice==0)return {name+start+")",[=](Frame& frame){return frame.make(kind,n.evaluate(frame));}};
+if(choice==1)return {(kind==kind_text?"make_text":name)+start+end,risky};
 if(choice==2||choice==3){
 if(const Variable* variable=find(kind,true,false))return {variable->name,[place=variable->place](Frame& frame){return frame.places[static_cast<std::size_t>(place)];}};
-return {"make_"+name+"("+std::to_string(n)+end,[=](Frame& frame){frame.risk(s);return frame.make(kind,n);}};
+return {"make_"+name+start+end,risky};
 }
-if(choice==4)return {"make_"+name+"("+std::to_string(n)+end,[=](Frame& frame){frame.risk(s);return frame.make(kind,n);}};
+if(choice==4)return {"make_"+name+start+end,risky};
+if(choice==8&&kind==kind_mark){
+if(chance(50))return {"marks_of"+start+end+"[1-divisor("+s.text+")]",risky};
+return {"maybe_thing"+start+end+".member",[=](Frame& frame){
+n.evaluate(frame);
+frame.risk(s.evaluate(frame));
+return frame.make(kind,member_number);
+}};
+}
+if((choice==8||choice==9)&&kind==kind_text){
+// Strings joined with numbers: one temporary string after the other.
+const Amount middle=amount(depth);
+const Expression more=expression(kind,depth-1);
+const std::string joined=chance(50)?"text(8)+"+middle.text+"+"+more.text+"+"+n.text:more.text+"+text(8)+\" and \"+"+middle.text+"+"+n.text;
+const Amount kept=amount(depth-1);
+return {"cut("+joined+","+kept.text+")",[=](Frame& frame){
+middle.evaluate(frame);
+more.evaluate(frame);
+n.evaluate(frame);
+return frame.make(kind,kept.evaluate(frame));
+}};
+}
+if(choice==10){
+// Only one of the two is evaluated. Not a variable: the engine passes an object chosen like this without copying it.
+const Amount other=amount(depth);
+return {"first_"+name+"(pick("+s.text+")?"+name+start+"):"+name+"("+other.text+"),"+name+"(9),0)",[=](Frame& frame){
+const Ref value=frame.make(kind,(frame.in.decide(s.evaluate(frame))?n:other).evaluate(frame));
+frame.risk(0);
+return value;
+}};
+}
 const Expression first=expression(kind,depth-1);
 if(choice==5)return {"pass_"+name+"("+first.text+end,[=](Frame& frame){
 Ref value=first.evaluate(frame);
-frame.risk(s);
+frame.risk(s.evaluate(frame));
 return kind==kind_counted?value:frame.copy(value);
 }};
 const Expression second=expression(kind,depth-1);
 return {"first_"+name+"("+first.text+","+second.text+end,[=](Frame& frame){
 Ref value=first.evaluate(frame);
 second.evaluate(frame);
-frame.risk(s);
+frame.risk(s.evaluate(frame));
 return kind==kind_counted?value:frame.copy(value);
 }};
 }
@@ -583,7 +993,7 @@ else if(!bare)list.push_back(checked());
 const int count=1+below(5);
 for(int n=0;n<count&&budget_>0;++n){
 --budget_;
-list.push_back(statement(depth));
+list.push_back(with_prepared(statement(depth)));
 if(chance(55))list.push_back(checked());
 if(chance(35))list.push_back(seen());
 }
@@ -804,7 +1214,9 @@ return made;
 // Gives the handle at this place, which has just been declared, its first value.
 Statement first_value(int place)
 {
+nothing_before_=true;
 const Expression value=expression(kind_thing,1);
+nothing_before_=false;
 const auto at=static_cast<std::size_t>(place);
 for(const Variable& variable:visible_)
 if(variable.place==place)return {"@"+variable.name+"="+value.text+";\n",[=](Frame& frame){frame.places[at]=value.evaluate(frame);return Flow::next;}};
@@ -903,8 +1315,21 @@ return Flow::next;
 Statement risk()
 {
 const int s=site();
-const int choice=below(4);
+const int choice=below(7);
 const Execute execute=[=](Frame& frame){frame.risk(s);return Flow::next;};
+if(choice>=5){
+const int place=site();
+const Amount shown=amount(2);
+const std::string start="see("+std::to_string(place)+",";
+if(choice==5)return {start+shown.text+");\n",[=](Frame& frame){frame.in.see(place,shown.evaluate(frame));return Flow::next;}};
+return {"if("+shown.text+">0)"+start+"1);\n",[=](Frame& frame){shown.evaluate(frame);frame.in.see(place,1);return Flow::next;}};
+}
+if(choice==4){
+// Into a member of a handle that may be null.
+const int n=number();
+const Expression value=expression(kind_mark,2);
+return {"maybe_thing("+std::to_string(n)+","+std::to_string(s)+").member="+value.text+";\n",[=](Frame& frame){value.evaluate(frame);frame.risk(s);return Flow::next;}};
+}
 if(choice==0)return {"risk("+std::to_string(s)+");\n",execute};
 if(choice==1)return {"script_risk("+std::to_string(s)+");\n",execute};
 if(choice==2)return {"if(pick("+std::to_string(s)+"))throw(\"thrown\");\n",execute};
@@ -988,6 +1413,8 @@ int variables_=0;
 int sites_=0;
 int budget_=0;
 int favourite_=0;
+std::string before_;
+bool nothing_before_=false;
 int loops_=0;
 };
 
@@ -1001,7 +1428,8 @@ bool compare(std::uint32_t seed,Totals& totals)
 {
 std::vector<std::shared_ptr<Function>> functions;
 const std::string source=Generator(seed).generate(functions);
-Forms forms;
+// A third without line cues: then no instruction parts one statement from the next.
+Forms forms(seed%3!=0);
 forms.build(source);
 ++totals.scripts;
 for(std::uint32_t run=0;run<8;++run){

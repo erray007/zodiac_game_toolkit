@@ -440,7 +440,8 @@ jobs:
       # - Task 16, the script callbacks: test_nested_exceptions (every nested-call path; a frame cleaned up twice before
       #   cmake/patches/angelscript-nested-exception.patch, a context the pool leaks; also the arguments of a method called on a null
       #   object, cmake/patches/angelscript-null-object.patch), and test_array and test_dictionary, whose callbacks run nested.
-      # - test_caught_exceptions, whose random scripts throw anywhere (cmake/patches/angelscript-caught-exception.patch).
+      # - test_caught_exceptions, whose random scripts throw anywhere (cmake/patches/angelscript-caught-exception.patch and
+      #   angelscript-exception-position.patch).
       # - test_loop, whose coroutines are started, cancelled and cleaned up from callbacks and destructors, also at random.
       # - test_watchdog, whose second thread interrupts scripts and contexts that come and go.
       # - test_window, which starts and ends SDL again and again on its dummy driver.
