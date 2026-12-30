@@ -1,9 +1,16 @@
 // Tests what expressions of a script give, where AngelScript 2.39.0 gave something else:
 // - A function converted to a funcdef and called where it stands (cmake/patches/angelscript-called-function.patch).
 // - An object passed by value that comes from a handle or from one of the sides of a condition (cmake/patches/angelscript-by-value.patch).
+// - The lowest 64 bit integer and the double -0.0 in a script loaded from bytecode (cmake/patches/angelscript-lowest-integer.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -174,4 +181,73 @@ expect(thing+"void main(){change(thing(4));change(thing());change(5);change(make
 expect(thing+"void main(){change(yes()?thing(7):thing(8));change(no()?make(3):thing(7));change(yes()?(no()?make(3):thing(7)):thing(8));change_in(yes()?thing(7):make(8));array<thing> l={thing(1),make(2),yes()?thing(3):make(4)};copies();}","0");
 // One that has a handle elsewhere, or may have one, is copied once. A function that cannot change it gets it as it is.
 expect(thing+"void main(){change(kept());copies();change(handle(3));copies();change(yes()?g_kept:thing(3));copies();change_in(yes()?thing(3):g_kept);copies();read(kept());read(yes()?g_kept:thing(3));copies();}","1 1 1 1 0");
+}
+
+TEST_CASE("every number in a script is the same in its bytecode")
+{
+// Around every power of two, as the bytecode writes a number in one to nine bytes: as integers of 64 and 32 bits, and as the bits of a double
+// and a float. The lowest int64 and -0.0, whose bits are the same, came back as 0.
+std::vector<std::uint64_t> values;
+for(int bit=0;bit<64;++bit)
+for(const std::uint64_t near:{(std::uint64_t{1}<<bit)-1,std::uint64_t{1}<<bit,(std::uint64_t{1}<<bit)+1}){
+values.push_back(near);
+values.push_back(0-near);
+}
+struct Kind{
+std::string name;
+std::string literal(std::uint64_t value) const
+{
+if(name=="uint64")return std::to_string(value);
+if(name=="int"){
+const auto number=static_cast<std::int32_t>(value);
+return number==std::numeric_limits<std::int32_t>::min()?"(-2147483647-1)":std::to_string(number);
+}
+if(name=="uint")return std::to_string(static_cast<std::uint32_t>(value));
+if(name=="int64"){
+const auto number=static_cast<std::int64_t>(value);
+return number==std::numeric_limits<std::int64_t>::min()?"(-9223372036854775807-1)":std::to_string(number);
+}
+char text[64];
+const auto written=[&](auto number,const char* suffix){
+if(!std::isfinite(number))return std::string();
+return std::string(text,std::to_chars(text,text+sizeof(text),number,std::chars_format::scientific).ptr)+suffix;
+};
+return name=="double"?written(std::bit_cast<double>(value),""):written(std::bit_cast<float>(static_cast<std::uint32_t>(value)),"f");
+}
+};
+for(const Kind& kind:{Kind{"int64"},Kind{"uint64"},Kind{"int"},Kind{"uint"},Kind{"double"},Kind{"float"}}){
+const bool wide=kind.name=="int64"||kind.name=="uint64"||kind.name=="double";
+CAPTURE(kind.name);
+std::string body;
+std::string globals;
+std::vector<std::uint64_t> expected;
+for(const std::uint64_t value:values){
+const std::string literal=kind.literal(value);
+if(literal.empty())continue;
+const std::string number=std::to_string(expected.size());
+// As an argument, a variable, a global variable, a constant and a default argument.
+globals+=kind.name+" g_"+number+"="+literal+";const "+kind.name+" g_const"+number+"="+literal+";void f"+number+"("+kind.name+" a="+literal+"){seen(a);}\nvoid t"+number+"(){seen("+literal+");"+kind.name+" v=0;v="+literal+";seen(v);seen(g_"+number+");seen(g_const"+number+");f"+number+"();}\n";
+body+="t"+number+"();";
+for(int times=0;times<5;++times)expected.push_back(wide?value:value&0xFFFFFFFFU);
+}
+ScriptFixture fixture;
+static std::vector<std::uint64_t> seen;
+const std::string declaration="void seen("+kind.name+")";
+// The bits, whatever the type.
+REQUIRE(fixture.engine->RegisterGlobalFunction(declaration.c_str(),asFUNCTION(+[](asIScriptGeneric* call){
+const bool eight=call->GetEngine()->GetSizeOfPrimitiveType(call->GetArgTypeId(0))==8;
+seen.push_back(eight?call->GetArgQWord(0):call->GetArgDWord(0));
+}),asCALL_GENERIC)>=0);
+for(asIScriptModule* module:zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,globals+"void main(){"+body+"}")){
+CAPTURE(std::string(module->GetName()));
+seen.clear();
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void main()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+context->Release();
+REQUIRE(seen.size()==expected.size());
+for(std::size_t place=0;place<seen.size();++place)
+if(seen[place]!=expected[place])FAIL_CHECK("number ",place/5," way ",place%5,": ",seen[place]," and not ",expected[place]);
+}
+}
 }

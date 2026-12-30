@@ -1,0 +1,38 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-by-value.patch.
+
+The lowest int64, -9223372036854775808, was 0 in a script loaded from bytecode, so also in every released game, and right when the script was
+compiled from source. The double -0.0 was 0.0 there, as its bits are the same number and constants are written as numbers.
+WriteEncodedInt64 writes a number as its sign and its magnitude, in one to nine bytes. The lowest number's magnitude does not fit into an int64:
+negating it gave the same negative number, which every comparison then took for one that fits into the shortest form. The magnitude is now
+unsigned. The number takes nine bytes, a form the reader has always known, so the format is the same: an older kit reads it right as well.
+Every other number is written as before. The reader's negation of the lowest number, undefined in C++, is now unsigned too.
+AngelScript's SVN trunk (2026/12/30) has the fault, too.
+
+diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.cpp
+--- a/angelscript/source/as_restore.cpp
++++ b/angelscript/source/as_restore.cpp
+@@ -2168,7 +2168,7 @@ asQWORD asCReader::ReadEncodedUInt64()
+ 		i = b;
+ 	}
+ 	if( isNegative )
+-		i = (asQWORD)(-asINT64(i));
++		i = 0 - i; // Zodiac (altered source): defined for the lowest number, too
+
+ 	return i;
+ }
+@@ -4686,10 +4686,11 @@ void asCWriter::WriteTypeDeclaration(asCTypeInfo *type, int phase)
+ 	}
+ }
+
+-void asCWriter::WriteEncodedInt64(asINT64 i)
++void asCWriter::WriteEncodedInt64(asINT64 value)
+ {
+-	asBYTE signBit = ( i & asINT64(1)<<63 ) ? 0x80 : 0;
+-	if( signBit ) i = -i;
++	// Zodiac (altered source): the number without its sign is unsigned, or the lowest number would stay negative and be written as 0
++	asBYTE signBit = value < 0 ? 0x80 : 0;
++	asQWORD i = signBit ? 0 - asQWORD(value) : asQWORD(value);
+
+ 	asBYTE b;
+ 	if( i < (1<<6) )
