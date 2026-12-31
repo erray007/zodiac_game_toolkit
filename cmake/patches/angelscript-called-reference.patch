@@ -1,0 +1,32 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-cast-reference.patch.
+
+The call of a function handle takes the function from a variable. For a parameter that is a reference to a handle, int f(number@&in g){return g(5);},
+that is the address of the handle and not the function: a crash. The compiler copies the handle to a variable of its own first, as it does with the
+member of a class; so the function is also kept while it runs, when it gives the parameter another one.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -13874,6 +13874,8 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 					}
+ 					else
+ 					{
++						if( HoldsReferenceToHandle(funcExpr.type) )
++							funcExpr.type.isVariable = false; // Zodiac (altered source): the call takes the function from the variable
+ 						Dereference(&funcExpr, true);
+ 						ConvertToVariable(&funcExpr);
+ 					}
+@@ -15531,8 +15533,11 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
+ 					Dereference(ctx, true);
+ 					if( ctx->type.dataType.IsFuncdef() )
+ 					{
+-						if( !ctx->type.isVariable )
++						if( !ctx->type.isVariable || HoldsReferenceToHandle(ctx->type) ) // Zodiac (altered source)
++						{
++							ctx->type.isVariable = false;
+ 							ConvertToVariable(ctx);
++						}
+
+ 						// Remove the reference from the stack as the asBC_CALLPTR instruction takes the variable as argument
+ 						ctx->bc.Instr(asBC_PopPtr);

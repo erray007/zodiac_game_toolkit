@@ -20,6 +20,7 @@
 // - A shared class with a deleted opAssign in several modules (cmake/patches/angelscript-shared-deleted.patch).
 // - Copies that only fail at run time, of arrays with objects that cannot be copied (cmake/patches/angelscript-copy-exception.patch).
 // - A cast by an operator that returns a reference, or of a reference to a handle (cmake/patches/angelscript-cast-reference.patch).
+// - The call of a function handle that is a reference parameter (cmake/patches/angelscript-called-reference.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -111,6 +112,45 @@ expect(functions+"void main(){note(\"\"+number(function(a,b){return a+100;})(num
 // Next to handles, which were called as they should before, in conditions, loops and comparisons.
 expect(functions+"void main(){number@ h=twice;note(\"\"+other_number(h)(4,\"\")+\" \"+(yes()?number(twice):h)(3,\"\")+\" \"+(yes()?h:number(twice))(5,\"\"));array<number@> l={number(twice),h,twice};note(\"\"+(l[0](1,\"\")+l[1](2,\"\")+l[2](3,\"\")));int all=0;for(int i=0;i<number(twice)(3,\"\");++i)all+=number(twice)(i,\"\");note(\"\"+all+(number(twice) is h)+(number(twice) !is null));}","8 6 10 12 30truetrue");
 expect(functions+"void main(){number@ none;try{note(\"\"+other_number(none)(1,\"\"));}catch{note(exception_info());}}","Null pointer access");
+}
+
+TEST_CASE("a function handle that is a reference parameter can be called where it stands")
+{
+// The call took the address of the handle for the function: a crash.
+expect(R"(
+funcdef int number(int);
+funcdef number@ passing(number@&in);
+funcdef void giving(number@&out);
+int twice(int a){return a*2;}
+int next(int a){return a+1;}
+int bad(int a){throw("no");return a;}
+number@ pass(number@&in f){return f;}
+void give(number@&out f){@f=next;}
+class holder{
+int k=3;
+int plus(int a){return a+k;}
+int run(number@&in f,int a){return f(a)+f(f(a));}
+}
+int in_brackets(number@&in f){return (f)(5);}
+int constant(const number@&in f){return f(5);}
+int given(number@&out f){@f=twice;return f(6);}
+int from_list(array<number@>&in f){return f[0](5);}
+int changed(number@&in f){const int a=f(10);@f=next;return a+f(10)+(yes()?f(1):0);}
+int nested(passing@&in p,number@&in f){return p(f)(7);}
+int deep(number@&in f,int n){return n==0?f(0):deep(f,n-1)+f(n);}
+int copied(number@&in f){number@ g=f;return g(1)+f(1);}
+int caught(number@&in f){try{return f(1);}catch{return -1;}}
+// The function's last handle goes while the function runs.
+class once{int n=8;number@ mine;int run(int a){@mine=null;return a+n;}}
+int last(number@&in f){return f(1);}
+void main(){
+holder h;note(""+h.run(twice,3)+" "+h.run(number(h.plus),3)+" "+in_brackets(twice)+" "+constant(next));
+number@ g;note(""+given(g)+g(1));giving@ s=give;s(g);note(""+g(1)+from_list({g}));
+note(""+changed(twice)+" "+nested(pass,twice)+" "+deep(next,5)+" "+copied(function(a){return a+50;})+" "+caught(bad)+caught(twice));
+once o;@o.mine=number(o.run);note(""+last(o.mine)+(o.mine is null));note(""+last(number(once().run)));
+number@ none;note(""+caught(none));
+}
+)","18 15 10 6 122 26 33 14 21 102 -12 9true 9 -1");
 }
 
 TEST_CASE("what a function does to an object it gets by value never reaches an object of its caller")
