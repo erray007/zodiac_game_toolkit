@@ -815,6 +815,8 @@ Seen and left alone: a private property that a class inherits can be read from o
 
 Open, for the owner: when a class has its own `opAssign` and another class derives from it without one, `a=b` between two objects of the derived class copies only the part of the base class. The derived class's own members keep their old values, without a word. 2.39.0 and 2.40.0 do the same; an array's copies do copy all of it.
 
+2026-12-31, looked at for the owner: `b=a`, `dictionary.get("k",b)` and `v[0]=a` lose the derived members; `boss c=a`, storing in a dictionary, copying a whole dictionary or array and `insert_last` do not. The untouched 2.39.0 gives the same results with NVGT's own dictionary and array source (NVGT itself was not run). Decided by the owner: copy the derived members too, but if that slows things down much, leave it as it is in NVGT. It is measured before it is taken.
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
