@@ -838,14 +838,18 @@ Open, for the owner: when a class has its own `opAssign` and another class deriv
 - A limit that remains and is in the docs: `=` between arrays of objects that hold a non-empty array of uncopyable objects can change the left array in part.
 - Local results: 55 of 55 tests in debug and in release, 118 tests of the tools, 14 test programs clean under AddressSanitizer. The bytecode of the benches, of a whole game and of 885 other scripts is the same as before. Bytecode exchange with two older engines was tried with 2,021 scripts: no new crash. The Windows build was compiled but not run.
 
-Older faults met on the way, being fixed next as a last small batch:
+Older faults met on the way, fixed in 3eeae0a..d003fb1 (46 patches in all; CI and the review are still to come):
 
 1. `cast<y>(q)` where `opCast` returns `y&` reads past the stack.
 2. A function handle that is a reference parameter (`fn@&in g`) crashes when it is called directly.
 3. An object that its constructor stored somewhere before throwing has null members, and reading one crashes.
 4. Loading bytecode with a shared class whose `opAssign` is deleted, next to a module that defines it, stops at an assertion.
 
-`test_pack_mount` fails now and then because its limit of 30 s is measured by the wall clock, and other programs slowed it to 42 s here. It is to measure its own processor time; the limit stays.
+What a game developer can notice: `cast<body>(d["a"])` runs an operator that returns a reference (it gave null before); using a string, an array or an object that the constructor has not made throws "Null pointer access"; and a module that deletes the `opAssign` which a shared class has in another module is refused from source too (it used the other module's operator without a word before). Bytecode stays loadable both ways. Local results on Linux: 55 of 55 in debug and in release, 118 tests of the tools, 14 test programs clean under AddressSanitizer, 180 new random scripts clean; no slowdown was measured in member access or in the benches. The Windows build was compiled but not run.
+
+Noticed and left alone: `void opCast(?&out)` of a registered type has the same pattern as fault 1, but no type of Zodiac reaches it. A second module that deletes a constructor which the first one defines is still accepted.
+
+`test_pack_mount`, concurrent reads: its limit of 30 s is wall-clock time, and in a debug build on a fully loaded machine it can go beyond that (18 s alone, 31 to 42 s beside other heavy programs). It stays as it is. Its nine threads use 71 s of processor time together, so the same limit cannot be put on that, and processor time would hide threads that wait for each other, which is what the limit is there to show. When it fails, look first at what else was running.
 
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
