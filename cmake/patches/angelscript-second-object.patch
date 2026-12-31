@@ -1,0 +1,21 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-raised-return.patch.
+
+A method that takes one int and returns a reference is called by an instruction of its own, asBC_Thiscall1, which passes the object and the number. A
+method registered with asCALL_THISCALL_OBJFIRST or asCALL_THISCALL_OBJLAST has a second object, which it did not get, and took the script's object for
+its own. It is called as any other native function now. Bytecode that was saved before still has the instruction; none of the kit's own functions is
+such a method.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -18542,7 +18542,8 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
+ 				descr->parameterTypes.GetLength() == 1 &&
+ 				(descr->parameterTypes[0].IsIntegerType() || descr->parameterTypes[0].IsUnsignedType()) &&
+ 				descr->parameterTypes[0].GetSizeInMemoryBytes() == 4 &&
+-				!descr->parameterTypes[0].IsReference())
++				!descr->parameterTypes[0].IsReference() &&
++				descr->sysFuncIntf->callConv < ICC_THISCALL_OBJLAST) // Zodiac (altered source): it has no place for a second object
+ 				ctx->bc.Call(asBC_Thiscall1, descr->id, argSize, 0);
+ 			else
+ 				ctx->bc.Call(asBC_CALLSYS, descr->id, argSize, asWORD(args ? args->GetLength() : 0));

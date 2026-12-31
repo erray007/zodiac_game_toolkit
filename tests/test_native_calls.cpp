@@ -9,6 +9,7 @@
 // that of a factory of any kind, when the engine makes an object: cmake/patches/angelscript-method-factory.patch.
 // And functions with a few arguments of every type and order, whose calls the engine makes in a shorter way: cmake/patches/angelscript-plain-calls.patch.
 // And an object that a function returns although it raises an exception: cmake/patches/angelscript-raised-return.patch.
+// And a method of another object that takes one number and returns a reference: cmake/patches/angelscript-second-object.patch.
 #include "script_fixture.hpp"
 #include <array>
 #include <cstddef>
@@ -1005,4 +1006,44 @@ return ""+finished+" "+raised+" "+exception_info();
 CHECK(fixture.returned_string()=="8 10 raised");
 CHECK(the_counted.references==1);
 handler->Release();
+}
+
+TEST_CASE("a method of another object with one number receives both objects, whatever it returns")
+{
+// One that returns a reference was called by the instruction for a method with one number, which passes one object only: a crash.
+struct Shelf{
+int numbers[4]={10,20,30,40};
+};
+struct Keeper{
+const void* self=this;
+bool correct=true;
+int& first(Shelf* shelf,int index)
+{
+correct=correct&&self==this;
+return shelf->numbers[index];
+}
+int& last(unsigned index,Shelf* shelf)
+{
+correct=correct&&self==this;
+return shelf->numbers[index];
+}
+int value(Shelf* shelf,int index)
+{
+return first(shelf,index);
+}
+};
+static Shelf shelf;
+shelf={};
+Keeper keeper;
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+check(engine->RegisterObjectType("shelf",0,asOBJ_REF|asOBJ_NOCOUNT),"shelf");
+check(engine->RegisterGlobalProperty("shelf the_shelf",&shelf),"the_shelf");
+check(engine->RegisterObjectMethod("shelf","int& first(int)",asMETHOD(Keeper,first),asCALL_THISCALL_OBJFIRST,&keeper),"first");
+check(engine->RegisterObjectMethod("shelf","const int& last(uint) const",asMETHOD(Keeper,last),asCALL_THISCALL_OBJLAST,&keeper),"last");
+check(engine->RegisterObjectMethod("shelf","int value(int)",asMETHOD(Keeper,value),asCALL_THISCALL_OBJFIRST,&keeper),"value");
+REQUIRE(fixture.run("string main(){the_shelf.first(1)+=5;int i=2;return \"\"+the_shelf.first(i)+\" \"+the_shelf.last(1)+\" \"+the_shelf.last(i+1)+\" \"+the_shelf.value(0);}","string main()")==asEXECUTION_FINISHED);
+CHECK(fixture.returned_string()=="30 25 40 10");
+CHECK(shelf.numbers[1]==25);
+CHECK(keeper.correct);
 }
