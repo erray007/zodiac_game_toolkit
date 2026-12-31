@@ -1,0 +1,42 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-held-value.patch.
+
+An object whose class has an opImplCast to body can be given to a parameter body@. With body@&in the compiler made a handle to the object first and
+called that one a body@ already, so the opImplCast was never called: the function got the object itself, taken for a body it is not, and read and
+wrote memory that has another meaning. With const body@&in the script did not compile ("Can't implicitly convert from 'x@&' to 'const body@&'").
+
+The handle now has the object's own type, and the conversion that follows calls the opImplCast. An object that derives from the parameter's class or
+implements its interface compiles as before. 2.40.0 has the fault corrected too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -1943,11 +1943,16 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
+ 					// implicit conversion so it can be treated correctly.
+ 					if (dt.IsObjectHandle() && !ctx->type.dataType.IsObjectHandle() && !ctx->IsAnonymousInitList() && ctx->type.dataType.SupportHandles())
+ 					{
++						// Zodiac (altered source): a handle to the type of the object, which an opImplCast below can turn into one to another
++						asCTypeInfo *objType = ctx->type.dataType.GetTypeInfo();
++						asCDataType handleType = ctx->type.dataType.IsFuncdef() || objType->DerivesFrom(dt.GetTypeInfo()) || objType->Implements(dt.GetTypeInfo()) ? dt : ctx->type.dataType;
++
+ 						// Make a refCopy into a local handle variable
+ 						// Allocate a handle variable
+-						dt.MakeHandle(true);
+-						dt.MakeReadOnly(false);
+-						offset = AllocateVariableNotIn(dt, true, false, ctx);
++						handleType.MakeReference(false);
++						handleType.MakeHandle(true);
++						handleType.MakeReadOnly(false);
++						offset = AllocateVariableNotIn(handleType, true, false, ctx);
+
+ 						// Copy the handle
+ 						Dereference(ctx, true);
+@@ -1963,7 +1968,7 @@ int asCCompiler::PrepareArgument(asCDataType *paramType, asCExprContext *ctx, as
+ 						if( ctx->type.isTemporary )
+ 							ReleaseTemporaryVariable(ctx->type.stackOffset, &ctx->bc);
+
+-						ctx->type.SetVariable(dt, offset, true);
++						ctx->type.SetVariable(handleType, offset, true);
+ 					}
+
+ 					// Even though the parameter expects a reference, it is only meant to be

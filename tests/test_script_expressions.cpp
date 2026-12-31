@@ -10,6 +10,7 @@
 // - An output argument that is a virtual property with a handle (cmake/patches/angelscript-property-assignment.patch).
 // - Copies made by a copy constructor that takes a handle (cmake/patches/angelscript-handle-constructor.patch).
 // - A global variable or a member that starts with a dictionary value a function gives (cmake/patches/angelscript-held-value.patch).
+// - An object given to a parameter that is a reference to a handle by its opImplCast (cmake/patches/angelscript-handle-argument.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -837,6 +838,47 @@ g_empty=words(9);w.a=words(0);note(""+number_in(string(g_empty))+number_in(strin
 }
 void main(){run();run();}
 )","513245 56747 36747 8 36747 903 513245 56747 36747 8 36747 903");
+}
+
+TEST_CASE("an object is given to a parameter that is a reference to a handle by its opImplCast")
+{
+// The function got the object itself, taken for a body: wrong values, or a crash. With a const body@&in the script did not compile.
+expect(R"(
+int g_alive=0;
+interface named{int id();}
+final class body:named{int k;string s=text(3);body(int n=7){k=n;++g_alive;}~body(){--g_alive;}int id(){return k;}}
+class enemy{body@ kept=body(5);enemy(){++g_alive;}~enemy(){--g_alive;}body@ opImplCast(){return body(8);}const body@ opImplCast()const{return kept;}}
+class wall{body@ kept=body(6);body@ opImplCast(){return kept;}}
+class boss:enemy{}
+class nobody{body@ opImplCast(){return null;}}
+class broken{body@ opImplCast(){body b;throw("no");return b;}}
+void hit(body@&in o){if(o is null){note("null");return;}note(""+o.k+number_in(o.s));o.k=9;@o=body(1);}
+void look(const body@&in o){note("c"+o.k);}
+void look_only(const body@ const&in o){note("cc"+o.k);}
+void both(body@&in a,body@&in b,int c=1){note(""+a.k+b.k+c);}
+void ask(named@&in o){note("i"+o.id());}
+class camera{camera(body@&in o){note("m"+o.k);}void follow(body@&in o){note("f"+o.k);}}
+funcdef void hitting(body@&in);
+enemy made(){return enemy();}
+void run(){
+enemy e;hit(e);hit(made());hit(enemy());enemy@ h=e;hit(h);hit(@h);const enemy@ c=e;look(c);look(e);look_only(e);
+wall w;hit(w);hit(w);boss b;hit(b);both(e,w);both(b:e,a:w);both(made(),wall());body z(2);ask(z);hit(z);
+camera d(e);d.follow(w);hitting@ f=hit;f(e);array<enemy> l(2);hit(l[1]);
+nobody n;hit(n);broken x;try{hit(x);}catch{note("a");}try{both(e,x);}catch{note("b");}try{both(x,e);}catch{note("c");}
+}
+void main(){run();run();note(""+g_alive);}
+)","83 83 83 83 83 c5 c8 cc8 63 93 83 891 981 861 i2 23 m8 f9 83 83 null a b c 83 83 83 83 83 c5 c8 cc8 63 93 83 891 981 861 i2 23 m8 f9 83 83 null a b c 0");
+// The same for a function handle.
+expect(R"(
+funcdef int number(int);
+int twice(int a){return a*2;}
+int thrice(int a){return a*3;}
+class maker{int pad=7;string s=text(3);number@ opImplCast(){return thrice;}}
+int use(number@&in f){number@ g=f;return g(5);}
+int look(const number@&in f){const number@ g=f;return g(5);}
+void main(){maker m;number@ f=twice;note(""+use(m)+look(m)+use(maker())+look(maker())+use(twice)+use(f)+look(f)+m.pad);}
+)","151515151010107");
+refuse("class body{}class enemy{body@ opCast(){return null;}}void hit(body@&in o){}void main(){enemy e;hit(e);}","No matching signatures to 'hit(enemy&)'");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")

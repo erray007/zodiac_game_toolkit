@@ -446,8 +446,8 @@ jobs:
       # - test_script_expressions, whose expressions made the compiler lose track of what they had made
       #   (cmake/patches/angelscript-called-function.patch, angelscript-by-value.patch, angelscript-named-arguments.patch and
       #   angelscript-property-assignment.patch), and whose copies crashed
-      #   (angelscript-mixin-assignment.patch, angelscript-not-copyable.patch, angelscript-handle-constructor.patch and
-      #   angelscript-held-value.patch).
+      #   (angelscript-mixin-assignment.patch, angelscript-not-copyable.patch, angelscript-handle-constructor.patch,
+      #   angelscript-held-value.patch and angelscript-handle-argument.patch).
       # - test_stopped_scripts, whose scripts are stopped at each of their steps (cmake/patches/angelscript-early-exit.patch,
       #   angelscript-output-arguments.patch, angelscript-constructed-value.patch, angelscript-property-object.patch,
       #   angelscript-property-index.patch, angelscript-method-object.patch and angelscript-handle-comparison.patch).
