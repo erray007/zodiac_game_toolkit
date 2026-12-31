@@ -917,7 +917,7 @@ int64 dictionary_value::opConv() const
 double dictionary_value::opConv() const
 ```
 
-Reading a value: write the type you want, `int64(d[key])`, `double(d[key])`, `string(d[key])`, or `cast<T>(d[key])` for a handle. A value that does not convert gives the default of the type: 0 for numbers and enums, `false`, `""`, or null.
+Reading a value: write the type you want, `int64(d[key])`, `double(d[key])`, `string(d[key])`, or `cast<T>(d[key])` for a handle. An object whose class has an `opCast` or `opImplCast` to `T` gives the handle that this method returns, here and in [get](#dictionaryget). A value that does not convert gives the default of the type: 0 for numbers and enums, `false`, `""`, or null.
 
 - Returns: the converted value.
 

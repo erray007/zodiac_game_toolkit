@@ -11,6 +11,7 @@
 // - Copies made by a copy constructor that takes a handle (cmake/patches/angelscript-handle-constructor.patch).
 // - A global variable or a member that starts with a dictionary value a function gives (cmake/patches/angelscript-held-value.patch).
 // - An object given to a parameter that is a reference to a handle by its opImplCast (cmake/patches/angelscript-handle-argument.patch).
+// - A handle that a dictionary gives by the cast operators of the stored object's class (cmake/patches/angelscript-script-cast.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -879,6 +880,50 @@ int look(const number@&in f){const number@ g=f;return g(5);}
 void main(){maker m;number@ f=twice;note(""+use(m)+look(m)+use(maker())+look(maker())+use(twice)+use(f)+look(f)+m.pad);}
 )","151515151010107");
 refuse("class body{}class enemy{body@ opCast(){return null;}}void hit(body@&in o){}void main(){enemy e;hit(e);}","No matching signatures to 'hit(enemy&)'");
+}
+
+TEST_CASE("a dictionary gives a handle by the cast operators of the stored object's class")
+{
+// They were called as functions of C++ are: a crash.
+expect(R"(
+int g_alive=0;
+interface named{int id();}
+interface bodied{body@ opCast();}
+funcdef int counting();
+int five(){return 5;}
+class body:named{int k;string s=text(3);body(int n=7){k=n;++g_alive;}~body(){--g_alive;}int id(){return k;}}
+class enemy{
+body kept(3);
+body@ opCast(){return kept;}body@ opImplCast(){return body(4);}const body@ opCast()const{return body(5);}
+named@ opCast(){return body(6);}counting@ opCast(){return five;}array<int>@ opCast(){array<int> a={1,2};return a;}
+}
+class ghost:bodied{body@ opCast(){return body(9);}}
+class wide:body{wide(){super(1);}body@ opCast(){return body(2);}}
+class implicit{body@ opImplCast(){return body(8);}}
+class steady{body@ opCast()const{return body(7);}}
+class steady_first{body@ opCast()const{return body(5);}body@ opCast(){return body(6);}}
+class nobody{body@ opCast(){return null;}}
+class other{body@ opCast(int a){return body(1);}}
+class boss:enemy{}
+class broken{body@ opCast(){body b;throw("no");return b;}}
+class deep{int n=0;body@ opCast(){if(n==5)return body(n);++n;dictionary d;@d["a"]=this;body@ o;d.get("a",@o);return o;}}
+dictionary g_emptied;
+class emptying{string s=text(2);body@ opCast(){g_emptied.clear();return body(number_in(s));}}
+void seen(dictionary& d){body@ o;const bool found=d.get("a",@o);body@ p=cast<body>(d["a"]);note((found?"":"no ")+(o is null?"null":""+o.k+number_in(o.s))+(p is null?"null":""+p.k+number_in(p.s)));}
+void run(){
+dictionary d;
+enemy e;@d["a"]=e;seen(d);
+named@ n;d.get("a",@n);counting@ c;d.get("a",@c);array<int>@ l;d.get("a",@l);note(""+n.id()+c()+l[1]);
+bodied@ b=ghost();d.set("a",@b);seen(d);@d["a"]=ghost();seen(d);
+@d["a"]=wide();seen(d);@d["a"]=implicit();seen(d);@d["a"]=steady();seen(d);@d["a"]=steady_first();seen(d);@d["a"]=nobody();seen(d);@d["a"]=other();seen(d);@d["a"]=boss();seen(d);@d["a"]=deep();seen(d);
+named@ m=body(0);d.set("a",@m);seen(d);
+@d["a"]=broken();body@ o;
+for(int i=0;i<2;++i){try{d.get("a",@o);note("bad");}catch{note("a");}try{@o=cast<body>(d["a"]);note("bad");}catch{note("b");}}
+@g_emptied["a"]=emptying();g_emptied.get("a",@o);note(""+o.k+g_emptied.length());@g_emptied["a"]=emptying();@o=cast<body>(g_emptied["a"]);note(""+o.k);
+dictionary_value v;@v=e;array<dictionary_value> w(2);@w[1]=e;note(""+cast<body>(v).k+cast<body>(w[1]).k);
+}
+void main(){run();run();note(""+g_alive);}
+)","3333 652 9393 9393 1313 8383 7373 6363 no nullnull no nullnull 3333 5353 0303 a b a b 20 2 33 3333 652 9393 9393 1313 8383 7373 6363 no nullnull no nullnull 3333 5353 0303 a b a b 20 2 33 0");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")
