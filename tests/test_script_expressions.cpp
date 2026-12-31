@@ -22,6 +22,7 @@
 // - A cast by an operator that returns a reference, or of a reference to a handle (cmake/patches/angelscript-cast-reference.patch).
 // - The call of a function handle that is a reference parameter (cmake/patches/angelscript-called-reference.patch).
 // - Reading a member that the constructor has not made (cmake/patches/angelscript-missing-member.patch).
+// - The value of an assignment that makes a member in a constructor, and compound ones (cmake/patches/angelscript-chained-initialization.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -1704,4 +1705,222 @@ for(std::size_t place=0;place<seen.size();++place)
 if(seen[place]!=expected[place])FAIL_CHECK("number ",place/5," way ",place%5,": ",seen[place]," and not ",expected[place]);
 }
 }
+}
+
+namespace {
+// Members, code with an int n and a bool c, and what is noted then: with 3 and true, and with 3 and false. The code runs in a constructor and,
+// on an object that is already made, in a method.
+struct MemberCode{
+std::string members;
+std::string code;
+std::string value;
+std::string with_true;
+std::string with_false;
+bool only_constructor=false;
+};
+constexpr std::string_view member_types=R"(
+class part{int v=1;part(){}part(int n){v=n;}}
+class own{int v=1;own(){}own(int n){v=n;}own(const own&in o){v=o.v;}own& opAssign(const own&in o){v=o.v;return this;}own& opAssign(int n){v=n;return this;}own& opAddAssign(int n){v+=n;return this;}int get()const{return v;}}
+class odd{int v=1;int opAssign(int n){v=n;return n*2;}}
+class made{int v;made(int n){v=n;}made(const made&in o){v=o.v;}}
+class kid:own{int w=2;kid(){}kid(int n){v=n;w=n;}}
+enum hue{red,green,blue,grey}
+funcdef int op(int);
+int twice(int n){return n*2;}
+int id(int n){return n;}
+string sid(const string&in s){return s;}
+int two(int a,int b){return a*10+b;}
+int length(const array<int>&in a){return a.length();}
+string say(bool b){return b?"T":"F";}
+void check(int place,const string&in way,const string&in value,const string&in expected){if(value!=expected)note("case "+place+" in a "+way+": "+value+" and not "+expected);}
+)";
+void check_members(const std::vector<MemberCode>& cases)
+{
+std::string script(member_types);
+std::string body;
+for(std::size_t place=0;place<cases.size();++place){
+const MemberCode& each=cases[place];
+const std::string name="box"+std::to_string(place);
+const std::string base=each.members.starts_with(":")?each.members.substr(0,each.members.find(' ')):"";
+const std::string members=each.members.substr(base.empty()?0:base.size()+1);
+script+="class "+name+base+"{"+members+name+"(){}"+name+"(int n,bool c){"+each.code+"}";
+if(!each.only_constructor)script+="void run(int n,bool c){"+each.code+"}";
+script+="string value(){return \"\"+("+each.value+");}}\n";
+for(const bool c:{true,false}){
+const std::string given=c?"(3,true)":"(3,false)";
+const std::string expected=",\""+(c?each.with_true:each.with_false)+"\");";
+body+="{"+name+" a"+given+";check("+std::to_string(place)+",\"constructor\",a.value()"+expected+"}";
+if(!each.only_constructor)body+="{"+name+" a;a.run"+given+";check("+std::to_string(place)+",\"method\",a.value()"+expected+"}";
+}
+}
+expect(script+"void main(){"+body+"}","");
+}
+}
+
+TEST_CASE("an assignment to a member has the same value in a constructor as elsewhere")
+{
+// The first assignment in a constructor makes the member, and its value was always 0: "k=j=n;" left k at 0. Where the 0 made the code after it
+// constant, the assignment itself was gone too.
+SUBCASE("numbers"){
+check_members({
+{"int k;int j;","k=j=n;","k+j*10","33","33"},
+{"int k;int j;int l;","k=j=l=n;","k+j*10+l*100","333","333"},
+{"int k;int j;","this.k=this.j=n;","k+j*10","33","33"},
+{"int k;int j;","k=(j=n);","k+j*10","33","33"},
+{"int k;int j;","k=(j=n)+1;","k+j*10","34","34"},
+{"int k=5;int j=6;","k=j=n;","k+j*10","33","33"},
+{"int k;int j;","j=1;k=j=n;","k+j*10","33","33"},
+{"int k;int j;","int x=j=n;k=x;","k+j*10","33","33"},
+{"int k;int j;","auto x=(j=n);x+=1;k=x;","k+j*10","34","34"},
+{"int k;int j;","k=(j=n)+=2;","k+j*10","55","55"},
+{"int k;int j;","k=(j=n)++;","k+j*10","43","43"},
+{"int k;int j;","(j=n)=8;k=j;","k+j*10","88","88"},
+{"int k;int j;","k=j=4;","k+j*10","44","44"},
+{"int j=6;","j=j=n;","j","3","3"},
+{"int j=6;","j=(j=n)+1;","j","4","4"},
+{"int8 k;int64 j;","k=j=n;","k+j*10","33","33"},
+{"int64 k;int8 j;","k=j=300+n;","k+\" \"+j","47 47","47 47"},
+{"uint16 k;uint8 j;","k=j=255+n;","k+\" \"+j","2 2","2 2"},
+{"int k;float j;","k=j=n+0.5f;","k+\" \"+j","3 3.5","3 3.5"},
+{"double k;float j;","k=j=n+0.5;","k+\" \"+j","3.5 3.5","3.5 3.5"},
+{"double k;double j;","k=j=n+0.25;","k+\" \"+j","3.25 3.25","3.25 3.25"},
+{"float k;int j;","k=j=n;","k+\" \"+j","3 3","3 3"},
+{"bool k;bool j;","k=j=n>0;","say(k)+say(j)","TT","TT"},
+{"hue k;hue j;","k=j=hue(n);","int(k)+int(j)*10","33","33"},
+{"int k;hue j;","k=j=blue;","k+int(j)*10","22","22"},
+});
+}
+SUBCASE("as a part of an expression"){
+check_members({
+{"int k;int j;","k=id(j=n);","k+j*10","33","33"},
+{"int k;int j;","k=-(j=n);","k+\" \"+j","-3 3","-3 3"},
+{"int k;int j;","k=int((j=n)*1.5);","k+j*10","34","34"},
+{"int k;int j=6;","k=(j=n)*10+j;","k+j*10","63","63"},
+{"int k;int j=6;","k=two(j,j=n);","k+j*10","63","63"},
+{"int k;int j;","if((j=n)>2)k=1;else k=2;","k+j*10","31","31"},
+{"int k;int j;","if((j=n)==0)k=1;else k=2;","k+j*10","32","32"},
+{"int k;int j;","int[] a={j=n,2};k=a[0];","k+j*10","33","33"},
+{"int k;int j;","int[] a(9);a[j=n]=1;k=a[3];","k+j*10","31","31"},
+{"int j;array<int> k={1,2};","k[1]=j=n;","k[1]+j*10","33","33"},
+{"int j;own k;","k.v=j=n;","k.v+j*10","33","33"},
+{"string k;int j;","k=\"\"+(j=n);","k+j","33","33"},
+});
+}
+SUBCASE("only evaluated in some cases, when the member must be as it is declared otherwise"){
+check_members({
+{"int k;int j=6;","k=c?(j=n):8;","k+j*10","33","68"},
+{"int k;int j=6;int l=7;","k=c?(j=n):(l=n);","k+j*10+l*100","733","363"},
+{"int k;int j=6;","k=c?(j=n):(j=4);","k+j*10","33","44"},
+{"int j=6;","(c?(j=n):(j=2));","j","3","2"},
+{"int k;int j=6;","k=c&&(j=n)>2?1:2;","k+j*10","31","62"},
+{"int k;int j=6;","k=(!c or (j=n)>2)?1:2;","k+j*10","31","61"},
+{"int k;int j=6;","k=(j=n)>2&&c?1:2;","k+j*10","31","32"},
+{"int j=6;int l=7;int k;","k=c?(yes()?(j=1):(l=2)):(l=3);","k+j*10+l*100","711","363"},
+{"int k;int j=6;","k=0;for(int i=0;i<3;++i)if(c&&(j=i)>0)k+=j;","k+j*10","23","60"},
+{"string j=\"z\";string k;","k=c?(j=\"b\"):\"y\";","k+j","bb","yz"},
+{"string j;int k;","k=c&&(j=\"b\"+n)==\"b3\"?1:2;","k+j","1b3","2"},
+{"kid j=kid(6);int k;","k=c&&(j=kid(n)).w==3?1:2;","k+j.v*10+j.w*100","331","662"},
+{"made j=made(1);int k;","made a(n);k=c?(j=a).v:4;","k+j.v*10","33","14"},
+{"array<string> k={text(1)};","k=c?(k=array<string>(2)):k;","k.length()","2","1"},
+});
+}
+SUBCASE("handles"){
+check_members({
+{"part@ k;part@ j;","@k=@j=part(n);","k.v+say(k is j)","3T","3T"},
+{"part@ k;part@ j;part@ l;","@k=@j=@l=part(n);","k.v+say(k is j)+say(l is j)","3TT","3TT"},
+{"part@ k;part@ j=part(8);","@k=c?@j=part(n):null;","say(k is null)+j.v","F3","T8"},
+{"own@ k;kid@ j;","@k=@j=kid(n);","k.v+j.w*10","33","33"},
+{"op@ k;op@ j;","@k=@j=twice;","k(2)+j(2)*10","44","44"},
+{"array<int>@ k;array<int>@ j;","@k=@j={n,2};","k[0]+j[0]*10","33","33"},
+{"own@ k;own j;","@k=(j=own(n));","k.v+say(k is j)","3T","3T"},
+});
+}
+SUBCASE("strings, arrays and dictionaries"){
+check_members({
+{"string k;string j;","k=j=n;","k+j","33","33"},
+{"string k;string j;string l;","k=j=l=text(n);","number_in(k)+number_in(j)*10+number_in(l)*100","333","333"},
+{"string k=\"q\";string j=\"r\";","this.k=this.j=\"b\"+n;","k+j","b3b3","b3b3"},
+{"string k;string j;","k=(j=\"b\")+\"c\";","k+j","bcb","bcb"},
+{"string k;string j;","k=(j=\"b\")+=\"c\";","k+j","bcbc","bcbc"},
+{"string k;string j=\"z\";","k=(j=\"b\")+j;","k+j","bbb","bbb"},
+{"string k;string j;","k=sid(j=text(n));","number_in(k)+number_in(j)*10","33","33"},
+{"string j;int k;","k=(j=\"b\"+n).length();","k+j","2b3","2b3"},
+{"string k;double j;","k=j=n+0.5;","k+j","3.53.5","3.53.5"},
+{"array<int> k;array<int> j={8};","array<int> a={n,2};k=j=a;","k[0]+j.length()*10","23","23"},
+{"array<string> k;array<string> j;","k=j=array<string>(n);","k.length()+j.length()*10","33","33"},
+{"array<int> j;int k;","k=length(j=array<int>(n));","k+j.length()*10","33","33"},
+{"dictionary k;dictionary j;","dictionary a={{\"x\",n}};k=j=a;","int(k[\"x\"])+int(j[\"x\"])*10","33","33"},
+{"dictionary_value k;dictionary_value j;","k=j=n;","int(k)+int(j)*10","33","33"},
+{"dictionary_value k;dictionary_value j;","k=j=text(n);","number_in(string(k))+number_in(string(j))*10","33","33",true},
+});
+}
+SUBCASE("objects"){
+check_members({
+{"part k;part j;","part a(n);k=j=a;","k.v+j.v*10","33","33"},
+{"own k;own j;own l;","k=j=l=own(n);","k.v+j.v*10+l.v*100","333","333"},
+{"own k=own(5);own j=own(6);","k=j=n;","k.v+j.v*10","33","33"},
+{"own j;int k;","k=(j=own(n)).get();","k+j.v*10","33","33"},
+{"odd j;int k;","k=j=n;","k+j.v*10","36","36"},
+{"made j=made(1);made k=made(2);","made a(n);k=j=a;","k.v+j.v*10","33","33"},
+{"kid k;kid j;","k=j=kid(n);","k.v+j.v*10+k.w*100+j.w*1000","3333","3333"},
+{"kid k;kid j;","j=kid(n);k=j;","k.v+j.v*10+k.w*100+j.w*1000","3333","3333"},
+{"own k;kid j;","k=j=kid(n);","k.v+j.v*10+j.w*100","333","333"},
+});
+}
+SUBCASE("members of the base class"){
+check_members({
+{":own int j;","v=j=n;","v+j*10","33","33"},
+{":own int j;","j=v=n;","v+j*10","33","33"},
+{":own int k;int j;","k=j=v=n;","k+j*10+v*100","333","333"},
+{":own int k;int j;","super(8);k=j=n;","k+j*10+v*100","833","833",true},
+});
+}
+}
+
+TEST_CASE("a compound assignment in a constructor starts from the member as it is declared")
+{
+// It was taken for the initialization of the member: "int health=100;" and then "health+=20;" gave 20.
+check_members({
+{"int k=5;","k+=n;","k","8","8"},
+{"int k=5;","k-=n;","k","2","2"},
+{"int k=5;","k*=n;","k","15","15"},
+{"int k=5;","k<<=n;","k","40","40"},
+{"int k=5;","k**=n;","k","125","125"},
+{"int k;","k-=n;","k","-3","-3"},
+{"float k=6;","k/=n;","k","2","2"},
+{"uint8 k=250;","k+=n+4;","k","1","1"},
+{"int k=5;int j=6;","k+=j+=n;","k+j*100","914","914"},
+{"int k=5;int j;","k+=j=n;","k+j*10","38","38"},
+{"int k=5;","k+=k;","k","10","10"},
+{"int k=5;","k+=n;k+=n;","k","11","11"},
+{"int k=5;","k+=n;k=9;","k","9","9"},
+{"int k=5;","int before=k;k+=before;","k","10","10"},
+{"int k=5;","if(c)k+=n;","k","8","5"},
+{"int k=5;","if(c)k+=n;else k=9;","k","8","9"},
+{"int k=5;","if(c)k=9;else k+=n;","k","9","8"},
+{"int k=5;","if(c)return;k+=n;","k","5","8"},
+{"int k;","for(int i=0;i<3;++i)k+=i;","k","3","3"},
+{"int k=5;","if(c)k=1;else for(int i=0;i<2;++i)k+=1;","k","1","7"},
+{"int k=5;","switch(n){case 3:k+=1;break;default:k=0;}","k","6","6"},
+{"string k=\"a\";","k+=\"b\"+n;","k","ab3","ab3"},
+{"string k;string j=\"a\";","k=j+=\"b\";","k+j","abab","abab"},
+{"string k=\"a\";","k+=\"b\";k=\"c\";","k","c","c"},
+{"string k=\"a\";","if(c)k+=\"b\";else k=\"c\";","k","ab","c"},
+{"string k=\"a\";","if(c)k=\"c\";else k+=\"b\";","k","c","ab"},
+{"string k=\"a\";","if(c)k=\"c\";else if(n>2)k+=\"b\";else k=\"e\";","k","c","ab"},
+{"string k=\"a\";string l;","if(c){k=\"c\";l=\"d\";}else l=k+=\"b\";","k+l","cd","abab"},
+{"string k=\"a\";","for(int i=0;i<3;++i)k+=\"b\";","k","abbb","abbb"},
+{"own k=own(5);","if(c)k=own(9);else k+=n;","k.v","9","8"},
+{"own k;own j=own(6);","k=j+=n;","k.v+j.v*10","99","99"},
+});
+}
+
+TEST_CASE("a member that a constructor would make twice or not at all is still refused")
+{
+const auto constructor=[](const std::string& members,const std::string& code){return "class box{"+members+"box(int n,bool c){"+code+"}}void main(){}";};
+refuse(constructor("int k;int j;","for(int i=0;i<n;++i)k=j=i;"),"Can't initialize the members in loops");
+refuse(constructor("int j=1;","if(c)j=n;"),"Both conditions must initialize member 'j'");
+refuse(constructor("int j=1;int k;","note(\"\"+j);k=j=n;"),"The member 'j' is accessed before the initialization");
+refuse(constructor("string k;","if(c)k=\"c\";else for(int i=0;i<n;++i)k+=\"b\";"),"Can't initialize the members in loops");
+refuse(constructor("string k;string l;","if(c){k=\"c\";l=k;}else l=c?(k=\"b\"):\"d\";"),"Both conditions must initialize member 'k'");
 }
