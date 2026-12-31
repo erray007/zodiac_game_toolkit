@@ -1,0 +1,93 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-not-copyable.patch.
+
+Arguments are executed from the last parameter to the first, and compiled from the last to the first as they are written, each with the places of
+the temporary variables that those compiled before it have released. When named arguments stand in another order than the parameters, one that is
+executed later could so write to the place where an earlier one had left its value: f(second:make(1),first:make(2)+make(3)) passed a string that
+was made and destroyed again, and a release build crashed; a number passed by reference was another one.
+CompileDefaultAndNamedArgs gives such a value a place of its own, once each argument is with its parameter. The part of KeepArgumentsApart that
+does so is a function now, KeepArgumentApart. Calls without named arguments, or with all of them in the parameters' order, compile to the same
+bytecode as before. 2.40.0 has the fault too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -2342,27 +2342,30 @@ void asCCompiler::KeepArgumentsApart(asCScriptFunction *descr, asCArray<asCExprC
+ 		asCArray<int> used;
+ 		args[out]->GetVarsUsed(used);
+ 		for( asUINT n = 0; n < args.GetLength() && used.GetLength(); n++ )
+-		{
+-			if( n == out ) continue;
+-			for( asCExprContext *part = args[n]; part; part = part->property_arg )
+-			for( asUINT m = 0; m <= part->deferredParams.GetLength(); m++ )
+-			{
+-				asCExprValue &value = m == 0 ? part->type : part->deferredParams[m-1].argType;
+-				if( !value.isTemporary || (m == 0 && value.dataType.IsPrimitive()) || !used.Exists(value.stackOffset) )
+-					continue;
++			if( n != out ) KeepArgumentApart(args[n], used, args, false); // a primitive is not needed after the call
++	}
++}
++
++// Zodiac (altered source): gives what the argument holds another place when it is in one of the used ones
++void asCCompiler::KeepArgumentApart(asCExprContext *arg, asCArray<int> &used, asCArray<asCExprContext *> &args, bool alsoPrimitives)
++{
++	for( asCExprContext *part = arg; part; part = part->property_arg )
++	for( asUINT m = 0; m <= part->deferredParams.GetLength(); m++ )
++	{
++		asCExprValue &value = m == 0 ? part->type : part->deferredParams[m-1].argType;
++		if( !value.isTemporary || (m == 0 && !alsoPrimitives && value.dataType.IsPrimitive()) || !used.Exists(value.stackOffset) )
++			continue;
+
+-				const asUINT reserved = reservedVariables.GetLength();
+-				for( asUINT a = 0; a < args.GetLength(); a++ )
+-					args[a]->GetVarsUsed(reservedVariables);
+-				const int offset = AllocateVariableLike(value.stackOffset);
+-				reservedVariables.SetLength(reserved);
++		const asUINT reserved = reservedVariables.GetLength();
++		for( asUINT a = 0; a < args.GetLength(); a++ )
++			if( args[a] ) args[a]->GetVarsUsed(reservedVariables);
++		const int offset = AllocateVariableLike(value.stackOffset);
++		reservedVariables.SetLength(reserved);
+
+-				ReleaseTemporaryVariable(value, 0);
+-				part->bc.ExchangeVar(value.stackOffset, offset);
+-				value.stackOffset = (short)offset;
+-				value.isTemporary = true;
+-			}
+-		}
++		ReleaseTemporaryVariable(value, 0);
++		part->bc.ExchangeVar(value.stackOffset, offset);
++		value.stackOffset = (short)offset;
++		value.isTemporary = true;
+ 	}
+ }
+
+@@ -2680,6 +2683,17 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
+ 			args[index] = named.ctx;
+ 			named.ctx = 0;
+ 		}
++
++		// Zodiac (altered source): the arguments are executed from the last parameter to the first, but these were compiled in the order in which
++		// they are written, each with the places that those compiled before it had released: one that is executed later must not write to them
++		for( asUINT later = 0; later < args.GetLength(); later++ )
++		{
++			if( args[later] == 0 ) continue;
++			asCArray<int> used;
++			args[later]->GetVarsUsed(used);
++			for( asUINT n = later + 1; n < args.GetLength() && used.GetLength(); n++ )
++				if( args[n] ) KeepArgumentApart(args[n], used, args, true);
++		}
+ 	}
+
+ 	// Compile the arguments in reverse order (as they will be pushed on the stack)
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -369,6 +369,7 @@ protected:
+ 	int  MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType *objectType, asCArray<asCExprContext*> &args, asCScriptNode *node, bool useVariable = false, int stackOffset = 0, int funcPtrVar = 0, bool onHeap = false);
+ 	int  PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args);
+ 	void KeepArgumentsApart(asCScriptFunction *descr, asCArray<asCExprContext *> &args); // Zodiac (altered source)
++	void KeepArgumentApart(asCExprContext *arg, asCArray<int> &used, asCArray<asCExprContext *> &args, bool alsoPrimitives); // Zodiac (altered source)
+ 	void AfterFunctionCall(int funcId, asCArray<asCExprContext*> &args, asCExprContext *ctx, bool deferAll);
+ 	void ProcessDeferredParams(asCExprContext *ctx, bool processOnlyOutRef = false);
+ 	int  PrepareArgument(asCDataType *paramType, asCExprContext *ctx, asCScriptNode *node, bool isFunction = false, int refType = 0, bool isMakingCopy = false);

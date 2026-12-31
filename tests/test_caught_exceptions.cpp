@@ -10,7 +10,8 @@
 // - Random scripts against a model: functions with blocks, loops, switches, try and catch, calls (nested ones from native code too), value types
 //   on the stack, reference types with destructors, handles, strings, arrays and temporary objects, and exceptions from script functions,
 //   constructors, native functions and the engine itself (null handles, divisions, powers, indexes) at random places, also in the middle of an
-//   expression: in conditional expressions passed by value, in output arguments, in && and || and in the conditions of loops. What is read and
+//   expression: in conditional expressions passed by value, in output arguments, in arguments with the names of their parameters and in another
+//   order, in && and || and in the conditions of loops. What is read and
 //   what an output argument is written to can be a virtual property, with and without an index. Each script is generated together with a C++
 //   function that does the same on C++ objects, whose lifetimes the compiler takes care of. Between any two statements both write down which
 //   objects are alive. Then the script runs a few times more and is stopped each time at another step, also in a destructor, or suspended
@@ -859,6 +860,18 @@ Variable declare(int kind,bool handle)
 {
 return {"v"+std::to_string(++variables_),places_++,kind,handle};
 }
+// The parameters' names and what they get. Some calls name the last ones, in any order.
+std::string list(std::vector<std::pair<std::string,std::string>> arguments)
+{
+std::size_t named=arguments.size();
+if(chance(40)){
+named=chance(60)?0:static_cast<std::size_t>(below(static_cast<int>(arguments.size())));
+for(std::size_t left=arguments.size()-named;left>1;--left)std::swap(arguments[named+left-1],arguments[named+static_cast<std::size_t>(below(static_cast<int>(left)))]);
+}
+std::string text="(";
+for(std::size_t n=0;n<arguments.size();++n)text.append(n==0?"":",").append(n<named?"":arguments[n].first+":").append(arguments[n].second);
+return text+")";
+}
 // What the helper function of this name gives for the site. Mostly it is called before the statement and kept in a variable: then no call stands
 // between the instruction that throws and whatever the expression did before it.
 std::string prepared(const std::string& variable_type,const std::string& function,int s)
@@ -972,11 +985,12 @@ Amount filled(int depth)
 {
 const int n=number();
 const int s=site();
-const std::string end=","+std::to_string(n)+","+std::to_string(s)+")";
+const std::string which=std::to_string(n);
+const std::string place=std::to_string(s);
 if(chance(35)){
 const Target one=target(kind_mark,n,depth-1);
 const Target other=target(kind_text,n,depth-1);
-return {"fill_both("+one.text+","+other.text+end,[=](Frame& frame){
+return {"fill_both"+list({{"v",one.text},{"w",other.text},{"n",which},{"site",place}}),[=](Frame& frame){
 frame.risk(s);
 other.evaluate(frame);
 one.evaluate(frame);
@@ -985,7 +999,7 @@ return n;
 }
 const int kind=chance(40)?kind_text:below(2);
 const Target only=target(kind,n,depth-1);
-return {"fill_"+std::string(helpers[kind])+"("+only.text+end,[=](Frame& frame){
+return {"fill_"+std::string(helpers[kind])+list({{"v",only.text},{"n",which},{"site",place}}),[=](Frame& frame){
 frame.risk(s);
 only.evaluate(frame);
 return n;
@@ -1040,7 +1054,7 @@ case 30:case 31:case 32:case 33:case 34:case 35:{
 // The call has just destroyed its arguments when the instruction throws.
 const Expression one=expression(kind_mark,depth-1);
 const Expression other=expression(kind_mark,depth-1);
-std::string text="(number_of("+one.text+","+other.text+")";
+std::string text="(number_of"+list({{"a",one.text},{"b",other.text}});
 switch(below(3)){
 case 0:text+="/"+prepared("int","divisor",s);break;
 case 1:text+="+"+prepared("plain@","maybe_plain",s)+".zero";break;
@@ -1093,8 +1107,8 @@ default:break;
 const Amount last=amount(depth-1);
 const Expression value=expression(kind_mark,depth-1);
 const Execute arguments=[=](Frame& frame){value.evaluate(frame);last.evaluate(frame);frame.risk(s);return Flow::next;};
-if(chance(35))return {"(number_of("+value.text+",mark("+last.text+","+std::to_string(s)+"))*0+"+plain+")",[=](Frame& frame){arguments(frame);return n;}};
-if(chance(50))return {"(maybe_thing"+both+".plus(text(8),"+value.text+","+last.text+")*0+"+plain+")",[=](Frame& frame){arguments(frame);return n;}};
+if(chance(35))return {"(number_of"+list({{"a",value.text},{"b","mark("+last.text+","+std::to_string(s)+")"}})+"*0+"+plain+")",[=](Frame& frame){arguments(frame);return n;}};
+if(chance(50))return {"(maybe_thing"+both+".plus"+list({{"a","text(8)"},{"b",value.text},{"n",last.text}})+"*0+"+plain+")",[=](Frame& frame){arguments(frame);return n;}};
 return {"(maybe_counted"+both+".plus(mark(8),"+value.text+","+last.text+")*0+"+plain+")",[=](Frame& frame){arguments(frame);return n;}};
 }
 // A number for the parameter that says where a function may throw, which may throw before that.
@@ -1161,7 +1175,7 @@ if(choice==2||choice==3){
 if(const Variable* variable=find(kind,true,false))return {variable->name,[place=variable->place](Frame& frame){return frame.places[static_cast<std::size_t>(place)];}};
 return {"make_"+name+start+end,risky};
 }
-if(choice==4)return {"make_"+name+start+end,risky};
+if(choice==4)return {"make_"+name+list({{"n",n.text},{"site",s.text}}),risky};
 if(choice==8&&kind==kind_mark){
 if(chance(50))return {"marks_of"+start+end+"[1-divisor("+s.text+")]",risky};
 return {"maybe_thing"+start+end+".member",[=](Frame& frame){
@@ -1193,13 +1207,13 @@ return {"("+which.text+"?"+one.text+":"+other.text+")",[=](Frame& frame){return 
 }
 const Expression first=choice==5&&kind==kind_thing&&chance(70)?shared_thing(depth-1):argument(kind,depth-1);
 // What some of these do to their parameter must not reach the variable it came from.
-if(choice==5)return {(kind==kind_counted||chance(40)?"pass_":chance(60)?"take_":"spoil_")+name+"("+first.text+end,[=](Frame& frame){
+if(choice==5)return {(kind==kind_counted||chance(40)?"pass_":chance(60)?"take_":"spoil_")+name+list({{"v",first.text},{"site",s.text}}),[=](Frame& frame){
 Ref value=first.evaluate(frame);
 frame.risk(s.evaluate(frame));
 return kind==kind_counted?value:frame.copy(value);
 }};
 const Expression second=argument(kind,depth-1);
-return {"first_"+name+"("+first.text+","+second.text+end,[=](Frame& frame){
+return {"first_"+name+list({{"a",first.text},{"b",second.text},{"site",s.text}}),[=](Frame& frame){
 Ref value=first.evaluate(frame);
 second.evaluate(frame);
 frame.risk(s.evaluate(frame));

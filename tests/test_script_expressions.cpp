@@ -6,9 +6,11 @@
 // - An object of a derived class in an array's list (cmake/patches/angelscript-list-element.patch).
 // - An opAssign that a class gets from a mixin class (cmake/patches/angelscript-mixin-assignment.patch).
 // - Copies of an object of a class that cannot be copied (cmake/patches/angelscript-not-copyable.patch).
+// - Named arguments in another order than the parameters (cmake/patches/angelscript-named-arguments.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
+#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -17,6 +19,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using zodiac_test::ScriptFixture;
@@ -548,6 +551,80 @@ array<widest> l={a};l.insert_last(b);note(""+take(a)+l[1].k+l[1].l.length());
 held c=make();note(""+c.n+c.m+c.k+c.l.length());
 }
 )","4254truetrue89 4554 6274");
+}
+
+TEST_CASE("named arguments in another order than the parameters keep their values")
+{
+// They are compiled from the last to the first as they are written, and executed from the last parameter to the first.
+const std::string script=R"(
+class pair{
+int n;string s;
+pair(){n=0;}
+pair(int k){n=k;s=text(k);}
+pair(const pair&in o){n=o.n;s=o.s;}
+pair& opAssign(const pair&in o){n=o.n;s=o.s;return this;}
+int get_twice()const property{return 2*n;}
+string get_name()const property{return s;}
+pair@ get_self() property{return this;}
+int get_plus(int k)const property{return n+k;}
+pair opAdd(const pair&in o)const{return pair(n+o.n);}
+}
+pair make(int n){return pair(n);}
+pair@ handle(int n){return pair(n);}
+int number(int n){return n;}
+string shown(const pair&in o){return o.s==text(o.n)?""+o.n:"wrong";}
+string joined(const string&in a,const string&in b,const string&in c){return number_in(a)+" "+number_in(b)+" "+number_in(c);}
+string strings(const string&in a,const string&in b,const string&in c){return joined(a,b,c);}
+string values(string a,string b=text(8),string c=text(4)+""){return joined(a,b,c);}
+string objects(const pair&in a,pair b,pair@ c){return shown(a)+" "+shown(b)+" "+shown(c);}
+string defaults(const pair&in a,const pair&in b=make(8),const pair&in c=make(3)+make(6)){return shown(a)+" "+shown(b)+" "+shown(c);}
+string numbers(const int&in a,int b,const int&in c){return a+" "+b+" "+c;}
+string mixed(const int&in a,const string&in b,const pair&in c,int d=number(3)+number(4)){return a+" "+number_in(b)+" "+shown(c)+" "+d;}
+string written(string&out a,const string&in b,pair&out c){a=text(5);c=pair(6);return ""+number_in(b);}
+funcdef string joining(const string&in a,const string&in b,const string&in c);
+class made{
+string s;
+made(){}
+made(const string&in a,const string&in b,const string&in c){s=joined(a,b,c);}
+string method(const string&in a,const string&in b,const string&in c)const{return joined(a,b,c);}
+string opCall(const string&in a,const string&in b,const string&in c)const{return joined(a,b,c);}
+}
+class derived:made{
+derived(int k){super(c:text(k),a:text(k+1),b:text(k+2)+"");}
+}
+)";
+struct Call{
+std::string before,after;
+// The parameters' names and what they get.
+std::vector<std::pair<std::string,std::string>> arguments;
+std::string notes;
+};
+const std::vector<std::pair<std::string,std::string>> texts{{"a","text(1)"},{"b","text(2)+\"\""},{"c","make(1+number(2)).name+\"\""}};
+const std::vector<Call> calls{
+{"strings(","",texts,"1 2 3"},{"values(","",texts,"1 2 3"},{"values(","",{{"a","text(1)"},{"c","\"\"+text(3)"}},"1 8 3"},{"values(","",{{"a","text(1)"},{"b","\"\"+text(3)"}},"1 3 4"},
+{"made().method(","",texts,"1 2 3"},{"made()(","",texts,"1 2 3"},{"made(",".s",texts,"1 2 3"},{"joining(strings)(","",texts,"1 2 3"},{"joining(made().method)(","",texts,"1 2 3"},{"h(","",texts,"1 2 3"},{"m.method(","",texts,"1 2 3"},
+{"objects(","",{{"a","make(1)"},{"b","make(1)+make(1)"},{"c","handle(3)"}},"1 2 3"},{"objects(","",{{"a","handle(1).self"},{"b","handle(2)"},{"c","(make(1)+make(2)).self"}},"1 2 3"},{"objects(","",{{"a","make(1)+make(3)"},{"b","make(2)"},{"c","make(3)"}},"4 2 3"},
+{"defaults(","",{{"a","make(1)+make(3)"},{"c","make(2)"}},"4 8 2"},{"defaults(","",{{"b","make(1)+make(3)"},{"a","make(2)"}},"2 4 9"},{"defaults(","",{{"b","make(1)+make(3)"},{"a","make(1)+make(4)"},{"c","make(2)"}},"5 4 2"},
+{"numbers(","",{{"a","number(1)"},{"b","number(2)*number(3)"},{"c","number(4)+number(5)*number(2)"}},"1 6 14"},{"numbers(","",{{"a","make(1).twice+number(1)"},{"b","make(2).twice"},{"c","make(3).plus[number(1)+number(2)]"}},"3 4 6"},
+{"numbers(","",{{"a","number(1)+number(2)*number(3)"},{"b","make(make(2).twice).twice"},{"c","number(3)"}},"7 8 3"},
+{"mixed(","",{{"a","number(1)*number(2)"},{"b","\"\"+text(3)"},{"c","make(3)+make(1)"}},"2 3 4 7"},{"mixed(","",{{"a","number(1)*number(2)"},{"b","\"\"+text(3)"},{"c","make(3)"},{"d","number(2)*number(3)+number(1)"}},"2 3 3 7"},
+{"written(","+number_in(l[1])+shown(p)",{{"a","l[number(3)-number(2)]"},{"b","text(1)+\"\""},{"c","p"}},"156"},{"written(","+number_in(l[1])+shown(q[0])",{{"a","l[make(1).n]"},{"b","make(4).self.name"},{"c","q[number(1)-make(1).n]"}},"456"}
+};
+std::string body,expected;
+for(const Call& call:calls){
+std::vector<std::size_t> order(call.arguments.size());
+for(std::size_t i=0;i<order.size();++i)order[i]=i;
+do{
+body+="note("+call.before;
+for(std::size_t i=0;i<order.size();++i)body+=(i?",":"")+call.arguments[order[i]].first+":"+call.arguments[order[i]].second;
+body+=")"+call.after+");\n";
+expected+=(expected.empty()?"":" ")+call.notes;
+}while(std::next_permutation(order.begin(),order.end()));
+}
+expect(script+"void main(){array<string> l(2);array<pair> q(1);pair p;made m;joining@ h=strings;\n"+body+"}",expected);
+expect(script+"void main(){note(derived(1).s);made x(c:text(1)+\"\",a:text(2),b:text(3)+\"\");note(x.s);made@ y=made(b:text(1)+\"\",c:text(2),a:text(3)+\"\");note(y.s);pair o(k:number(3)+1);note(shown(o));for(int i=0;i<3;++i)note(strings(text(i),c:text(1)+\"\",b:text(2)));}","2 3 1 2 3 1 3 1 2 4 0 2 1 1 2 1 2 2 1");
+// An exception in one of them destroys the others once.
+expect(script+"pair@ none;string fails(int n){return none.s+n;}void main(){for(int i=0;i<3;++i)try{note(strings(b:text(1)+\"\",c:text(2),a:i==1?text(3):fails(i)));}catch{note(\"caught\");}}","caught 3 1 2 caught");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")
