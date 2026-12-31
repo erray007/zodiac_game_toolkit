@@ -1,0 +1,24 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-handle-constructor.patch.
+
+A global variable or a member of a class that a temporary object of its own type initializes takes that object over without a copy, by storing its
+handle. The compiler did the same for a value type that can hold a handle, though such a value is stored itself: with dictionary_value g=mk(); a
+pointer went where the value should be. Reading the variable gave nonsense, and freeing it freed the wrong memory: a crash.
+
+Only a reference type is taken over now; a value is copied, as in a local variable. 2.40.0 has a condition to the same effect.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -3609,8 +3609,10 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
+ 	// If the rexpr is already a temporary value of the same type, then it should be used directly without making a copy
+ 	// TODO: This can probably be done for local variables as well
+ 	// TODO: For value types, stored inline the rexpr would have to be compiled already to initialize the value so the following cannot be used
++	// Zodiac (altered source): only a reference type is stored as a handle, not a value type that can hold one, e.g. dictionary_value
+ 	if ((isVarGlobOrMem == asVGM_MEMBER || isVarGlobOrMem == asVGM_GLOBAL) &&
+-		rexpr->type.isTemporary && type.GetTypeInfo() == rexpr->type.dataType.GetTypeInfo() && type.IsObject() && (type.IsObjectHandle() || type.SupportHandles()))
++		rexpr->type.isTemporary && type.GetTypeInfo() == rexpr->type.dataType.GetTypeInfo() && type.IsObject() &&
++		!(type.GetTypeInfo()->flags & asOBJ_VALUE) && (type.IsObjectHandle() || type.SupportHandles()))
+ 	{
+ 		// Add the rexpr to the bytecode
+ 		if( !(type.GetTypeInfo()->flags & asOBJ_SCOPED) )

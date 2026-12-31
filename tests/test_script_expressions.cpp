@@ -9,6 +9,7 @@
 // - Named arguments in another order than the parameters (cmake/patches/angelscript-named-arguments.patch).
 // - An output argument that is a virtual property with a handle (cmake/patches/angelscript-property-assignment.patch).
 // - Copies made by a copy constructor that takes a handle (cmake/patches/angelscript-handle-constructor.patch).
+// - A global variable or a member that starts with a dictionary value a function gives (cmake/patches/angelscript-held-value.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -805,6 +806,37 @@ expect("class base{int n=5;string s=text(5);base(){}base("+std::string(parameter
 // One with an output parameter copies nothing: the class is copied as without it, and no object of the caller is changed.
 for(const char* const parameter:{"enemy&out","enemy@&out"})
 expect("class enemy{int hp=3;enemy(){}enemy("+std::string(parameter)+" o){hp=9;}}void hit(enemy e){note(\"\"+e.hp);e.hp=1;}void main(){enemy x;x.hp=4;hit(x);array<enemy> l;l.insert_last(x);note(\"\"+l[0].hp+x.hp);}","4 44");
+}
+
+TEST_CASE("a variable outside a function starts with the dictionary value that a function gives")
+{
+// Its pointer was stored in place of the value, as for a class, and later freed as part of it: a crash.
+expect(R"(
+class enemy{int hp;enemy(int h){hp=h;}}
+dictionary_value number(){dictionary_value v=5;return v;}
+dictionary_value words(int n){dictionary_value v=text(n);return v;}
+dictionary_value handle(int hp){dictionary_value v;enemy e(hp);@v=@e;return v;}
+dictionary_value g_number=number();
+dictionary_value g_words=words(1);
+dictionary_value g_handle=handle(3);
+dictionary g_stock={{"a",4},{"b",text(2)}};
+dictionary_value g_from_key=g_stock["b"];
+dictionary_value g_from_side=yes()?words(4):number();
+dictionary_value g_empty;
+namespace level{dictionary_value start=words(5);}
+class holder{
+dictionary_value a=number();dictionary_value b=words(6);dictionary_value c=handle(7);dictionary_value d=g_stock["a"];dictionary_value e;
+holder(){e=words(7);}
+}
+class wide_holder:holder{dictionary_value f=words(8);wide_holder(int n){super();a=n;}}
+void seen(holder@ h){note(""+int(h.a)+number_in(string(h.b))+cast<enemy>(h.c).hp+int(h.d)+number_in(string(h.e)));}
+void run(){
+note(""+int(g_number)+number_in(string(g_words))+cast<enemy>(g_handle).hp+number_in(string(g_from_key))+number_in(string(g_from_side))+number_in(string(level::start)));
+holder h;seen(h);wide_holder w(3);seen(w);note(""+number_in(string(w.f)));holder copied(w);seen(copied);
+g_empty=words(9);w.a=words(0);note(""+number_in(string(g_empty))+number_in(string(w.a))+int(copied.a));
+}
+void main(){run();run();}
+)","513245 56747 36747 8 36747 903 513245 56747 36747 8 36747 903");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")
