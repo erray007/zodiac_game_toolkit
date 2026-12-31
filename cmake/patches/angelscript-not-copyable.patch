@@ -13,12 +13,13 @@ loaded from bytecode all of them were copied member by member, because nothing t
   why it cannot be copied and what to write (asCObjectType::GetNotCopyableText). CreateScriptObjectCopy makes no object that it cannot fill.
 - An object of such a class with a copy constructor, its own or the generated one, is made by it in every initialization: also in T a=make(),
   T a=handle and T a=condition?b:c, where the compiler otherwise calls the default constructor and then the assignment.
+- An opAssign that such a class inherits from its base class is not used to assign its objects to one another: it copies the base class's part only.
 - The reader of bytecode took an opAssign that a class inherits for the class's own: an array's assignment then copied the part of the base class
   only, and a class that cannot be assigned seemed to be assignable.
 Scripts that copy only classes that can be copied compile to the same bytecode.
 AngelScript's development version (2.40.0 in work, 2026/12/28) does the same for scripts compiled from source, and its rule is followed; no code is
-taken from it. There the initializations named last do not compile. Here a member of a registered plain type without an opAssign (asOBJ_POD) does
-not keep a class from being assigned, as its bytes are copied, and bytecode does as the source does.
+taken from it. There the initializations above do not compile, and the inherited opAssign is used. Here a member of a registered plain type
+without an opAssign (asOBJ_POD) does not keep a class from being assigned, as its bytes are copied, and bytecode does as the source does.
 
 diff --git a/angelscript/include/angelscript.h b/angelscript/include/angelscript.h
 --- a/angelscript/include/angelscript.h
@@ -201,6 +202,21 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  				Error(msg, node);
  				return -1;
  			}
+@@ -10266,6 +10290,14 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 			return -1;
+ 		}
+
++// Zodiac (altered source): an opAssign that the class inherits copies the part of the base class only, and this class cannot copy the rest.
++		asCObjectType *ot = CastToObjectType(lctx->type.dataType.GetTypeInfo());
++		if( op == ttAssignment && ot && rctx->type.dataType.GetTypeInfo() && rctx->type.dataType.GetTypeInfo()->DerivesFrom(ot) && ot->IsCopiedInPart() )
++		{
++			Error(ot->GetNotCopyableText(asCObjectType::asCOPY_ASSIGN), opNode);
++			return -1;
++		}
++
+ 		// Check for overloaded assignment operator
+ 		if( CompileOverloadedDualOperator(opNode, lctx, rctx, false, ctx) )
+ 		{
 diff --git a/angelscript/source/as_objecttype.cpp b/angelscript/source/as_objecttype.cpp
 --- a/angelscript/source/as_objecttype.cpp
 +++ b/angelscript/source/as_objecttype.cpp
@@ -212,10 +228,33 @@ diff --git a/angelscript/source/as_objecttype.cpp b/angelscript/source/as_object
 
  BEGIN_AS_NAMESPACE
 
-@@ -229,6 +230,58 @@ bool asCObjectType::IsInterface() const
+@@ -229,6 +230,81 @@ bool asCObjectType::IsInterface() const
  	return false;
  }
 
++// Zodiac (altered source): whether a class that cannot be assigned has an opAssign for its objects from a base class only, which copies nothing of its own.
++bool asCObjectType::IsCopiedInPart() const
++{
++	if( !(flags & asOBJ_SCRIPT_OBJECT) || CanBeAssigned() )
++		return false;
++
++	bool inherited = false;
++	for( asUINT n = 0; n < methods.GetLength(); n++ )
++	{
++		asCScriptFunction *func = engine->scriptFunctions[methods[n]];
++		if( func->name != "opAssign" || func->parameterTypes.GetLength() != 1 || !func->parameterTypes[0].GetTypeInfo() || !DerivesFrom(func->parameterTypes[0].GetTypeInfo()) )
++			continue;
++
++		if( func->funcType == asFUNC_VIRTUAL )
++			func = virtualFunctionTable[func->vfTableIdx];
++		if( func->objectType == this )
++			return false;
++		inherited = true;
++	}
++
++	return inherited;
++}
++
 +// Zodiac (altered source)
 +// internal
 +asCString asCObjectType::GetNotCopyableText(ECopyKind kind) const
@@ -274,13 +313,14 @@ diff --git a/angelscript/source/as_objecttype.cpp b/angelscript/source/as_object
 diff --git a/angelscript/source/as_objecttype.h b/angelscript/source/as_objecttype.h
 --- a/angelscript/source/as_objecttype.h
 +++ b/angelscript/source/as_objecttype.h
-@@ -133,6 +133,11 @@ public:
+@@ -133,6 +133,12 @@ public:
 
  	bool IsInterface() const;
 
 +// Zodiac (altered source): whether an object can take another's value, and the text that says why a class cannot be copied and what to write.
 +	enum ECopyKind { asCOPY_ASSIGN, asCOPY_CREATE, asCOPY_CONSTRUCT };
 +	bool      CanBeAssigned() const { return beh.copy != 0 || (flags & asOBJ_POD); }
++	bool      IsCopiedInPart() const;
 +	asCString GetNotCopyableText(ECopyKind kind) const;
 +
  	asCObjectProperty *AddPropertyToClass(const asCString &name, const asCDataType &dt, bool isPrivate, bool isProtected, bool isInherited);

@@ -351,6 +351,17 @@ for(const std::string_view way:{"void main(){$ a;$ b=a;}","void main(){$ a=$();}
 // Without a constructor for a new object, an opAssign alone would not do.
 refuse("class numbered{numbered(int,int){}numbered(const numbered&in)delete;numbered& opAssign(const numbered&in)delete;}void take(numbered a){}void main(){numbered a(1,2);take(a);}","An object of class 'numbered' cannot be copied: the opAssign of the class is deleted. Give 'numbered' the constructor 'numbered(const numbered &in)'");
 refuse("class assigned{int n;assigned(){}assigned(const assigned&in)delete;}void main(){assigned a;assigned b(a);}","An object of class 'assigned' cannot be copied: the class has no copy constructor. Give 'assigned' the constructor 'assigned(const assigned &in)'");
+// An opAssign that the class inherits would copy the base class's part only. One of its own, for any type, is still called.
+const std::string part=classes+"class based{int n;based& opAssign(const based&in o){n=o.n;return this;}}class wider:based{unique u;}\n";
+const std::string wider="An object of class 'wider' cannot be assigned by value: its member 'u' of type 'unique' cannot be assigned"+give_assignment("wider");
+for(const std::string_view way:{"void main(){wider a,b;a=b;}","void main(){wider a,b;wider@ c=b;a=c;}","void give(wider&out a){}void main(){wider a;give(a);}","class more:wider{}void main(){wider a;more b;a=b;}"})refuse(part+std::string(way),wider);
+expect(part+R"(
+based g_part;
+class own:based{unique u;own& opAssign(own@ o){n=o.n+1;return this;}}
+class over:based{unique u;based& opAssign(const based&in o){n=o.n+2;return g_part;}}
+class number:based{unique u;number& opAssign(int k){n=k;return this;}}
+void main(){own a,b;b.n=1;a=b;over c,d;d.n=1;c=d;number e;e=4;based f;f.n=5;wider g;g=f;based h;h=g;note(""+a.n+c.n+e.n+g.n+h.n);}
+)","23455");
 // A member of a type of the engine that cannot be copied.
 refuse("class logger{file log;}void main(){logger a,b;a=b;}","An object of class 'logger' cannot be assigned by value: its member 'log' of type 'file' cannot be assigned"+give_assignment("logger"));
 }
