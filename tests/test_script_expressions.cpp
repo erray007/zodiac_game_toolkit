@@ -17,6 +17,7 @@
 // - The engine's own copies of a dictionary_value (cmake/patches/angelscript-auxiliary-copy.patch).
 // - What such a copy leaves when the opAssign of a member or an element throws (cmake/patches/angelscript-stopped-copy.patch).
 // - An assignment between objects of a class that inherits its opAssign (cmake/patches/angelscript-inherited-assignment.patch).
+// - A shared class with a deleted opAssign in several modules (cmake/patches/angelscript-shared-deleted.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -308,6 +309,60 @@ REQUIRE(context->Prepare(second->GetFunctionByDecl("int main()"))>=0);
 CHECK(context->Execute()==asEXECUTION_FINISHED);
 CHECK(context->GetReturnDWord()==1507);
 context->Release();
+}
+}
+
+TEST_CASE("a shared class with a deleted opAssign can be declared in several modules")
+{
+// The second module found no such method and said that its class did not match.
+const std::string counter="shared class counter{int n=1;counter(){}counter(const counter&in)delete;counter& opAssign(const counter&in)delete;int more(int a){return a+n;}}\n";
+const std::string script=counter+"shared class derived:counter{int m=2;}int main(){counter a;a.n=4;derived b;return 100*a.more(1)+10*b.more(1)+b.m;}";
+for(int form=0;form<3;++form)
+for(int next=0;next<3;++next){
+CAPTURE(form);
+CAPTURE(next);
+ScriptFixture fixture;
+for(const int kind:{form,next}){
+zodiac_test::ByteCode saved;
+if(kind>0){
+ScriptFixture earlier;
+asIScriptModule* const compiled=earlier.engine->GetModule("compiled",asGM_ALWAYS_CREATE);
+REQUIRE(compiled->AddScriptSection("compiled",script.c_str())>=0);
+REQUIRE(compiled->Build()>=0);
+REQUIRE(compiled->SaveByteCode(&saved,kind==2)>=0);
+}
+asIScriptModule* const module=fixture.engine->GetModule(fixture.engine->GetModuleCount()==0?"first":"second",asGM_ALWAYS_CREATE);
+int made=0;
+if(kind==0){
+REQUIRE(module->AddScriptSection("script",script.c_str())>=0);
+made=module->Build();
+}else made=module->LoadByteCode(&saved);
+CAPTURE(fixture.messages);
+REQUIRE(made>=0);
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("int main()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+CHECK(context->GetReturnDWord()==522);
+context->Release();
+}
+}
+// Another class of the same name still does not match, and nothing can be assigned in the second module either.
+const std::string other="Shared type 'counter' doesn't match the declaration in module 'first'";
+const std::string with_assignment="shared class counter{int n=1;counter(){}counter(const counter&in)delete;counter& opAssign(const counter&in o){n=o.n;return this;}int more(int a){return a+n;}}\n";
+for(const auto& [first,second,message]:std::vector<std::array<std::string,3>>{
+{counter,with_assignment,other},
+{"shared class counter{int n=1;int more(int a){return a+n;}}",counter,other},
+{counter,counter+"void main(){counter a,b;a=b;}","An object of class 'counter' cannot be assigned by value: the opAssign of the class is deleted"+std::string(". Give 'counter' the method 'counter &opAssign(const counter &in)'")}}){
+CAPTURE(second);
+ScriptFixture fixture;
+asIScriptModule* const original=fixture.engine->GetModule("first",asGM_ALWAYS_CREATE);
+REQUIRE(original->AddScriptSection("script",first.c_str())>=0);
+REQUIRE(original->Build()>=0);
+asIScriptModule* const later=fixture.engine->GetModule("second",asGM_ALWAYS_CREATE);
+REQUIRE(later->AddScriptSection("script",second.c_str())>=0);
+CHECK(later->Build()<0);
+CAPTURE(fixture.messages);
+CHECK(fixture.messages.contains(message));
 }
 }
 

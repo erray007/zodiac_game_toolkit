@@ -1,0 +1,22 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-factory-arguments.patch.
+
+A shared class with a deleted opAssign could only be declared in one module: a deleted method is not kept with the class, so the next module that
+declared it was told that its class does not match. (A deleted constructor was accepted already; other methods cannot be deleted.)
+RegisterScriptFunction accepts the declaration when the class that is there has no opAssign for its own type. 2.40.0 does not.
+
+diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.cpp
+--- a/angelscript/source/as_builder.cpp
++++ b/angelscript/source/as_builder.cpp
+@@ -5349,6 +5349,11 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
+ 					break;
+ 				}
+ 			}
++
++			// Zodiac (altered source): a deleted opAssign isn't among the methods. The class has none that copies then
++			if( !found && funcTraits.GetTrait(asTRAIT_DELETED) && name == "opAssign" && objType->beh.copy == 0 &&
++				parameterTypes.GetLength() == 1 && parameterTypes[0].GetTypeInfo() == objType )
++				found = true;
+ 		}
+
+ 		if( !found )
