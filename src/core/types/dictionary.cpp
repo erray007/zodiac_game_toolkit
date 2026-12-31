@@ -547,7 +547,11 @@ thread_local bool dictionary_blocks_closed=false;
 thread_local DictionaryBlocks dictionary_blocks{};
 // The sizes of Entry and Slot (asserted where they are complete, in the constructor).
 constexpr std::size_t entry_size=64;
+#if defined(ZODIAC_DICTIONARY_WIDE_SLOTS)
+constexpr std::size_t index_slot_size=16;
+#else
 constexpr std::size_t index_slot_size=8;
+#endif
 void release_dictionary_block(DictionaryBlock kind,void* block) noexcept
 {
 switch(kind){
@@ -742,6 +746,17 @@ while(std::uint64_t{capacity_}-used_+free_count_<count)add_segment();
 std::uint32_t Dictionary::find_position(const String& key,std::uint64_t hash) const noexcept
 {
 if(!index_)return no_entry;
+#if defined(ZODIAC_DICTIONARY_LOOKUP_NOPS)
+// The lookup study only (tests/bench/CMakeLists.txt): instructions that do nothing but take a place in the processor's window, or, jumped
+// over, the same bytes that only move the code behind them.
+#define ZODIAC_LOOKUP_TEXT(x) #x
+#define ZODIAC_LOOKUP_STRING(x) ZODIAC_LOOKUP_TEXT(x)
+#if defined(ZODIAC_DICTIONARY_LOOKUP_NOPS_SKIPPED)
+asm volatile("jmp 1f\n.fill " ZODIAC_LOOKUP_STRING(ZODIAC_DICTIONARY_LOOKUP_NOPS) ",1,0x90\n1:");
+#else
+asm volatile("jmp 1f\n1:.fill " ZODIAC_LOOKUP_STRING(ZODIAC_DICTIONARY_LOOKUP_NOPS) ",1,0x90");
+#endif
+#endif
 const std::uint32_t wanted=static_cast<std::uint32_t>(hash);
 for(std::uint32_t position=home(hash);;position=(position+1)&mask_){
 const Slot& slot=index_[position];

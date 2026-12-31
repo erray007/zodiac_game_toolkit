@@ -37,7 +37,7 @@
 //   prints the names. --also NAME (repeatable) adds one diagnostic operation to a run of every gated one; --prewarm-heap holds
 //   blocks of the sizes keys() allocates before anything runs. For diagnosis only (tools/bench_diagnose.py, never the gate):
 //   --diagnostic adds the operations
-//   dict_keys_<n> and dict_get_ordered_<n>, report-only order operations on 1000 keys and the report-only operations of the
+//   dict_keys_<n> and dict_get_ordered_<n>, dict_lookup_spread_100000, report-only order operations on 1000 keys and the report-only operations of the
 //   NVGT plugin's dictionary additions (dict_sort_1000, dict_set_sorted_1000, dict_type_of_1000, which CI's report-only step
 //   "Measure the dictionary additions" runs) (to --list and to the names --op takes) and implies --faults; --faults alone (the gate passes it, it changes no output line) prints, per operation, the page
 //   faults each side's timed runs took ("bench_types: faults <op> zodiac <n> addon <n> ..."); --layout prints, per dictionary
@@ -634,6 +634,15 @@ jobs.push_back({s.index_of_name,size,s.zodiac_index_of,s.addon_index_of});
 extra.push_back({s.keys_name,size,s.zodiac_keys,s.addon_keys});
 extra.push_back({s.ordered_name,size,s.zodiac_ordered,s.addon_ordered});
 }
+// The lookup of a game with a large table that needs a part of it: every fourth of 400 000 keys, shuffled. dict_lookup_100000 visits its whole
+// table, so what the processor fetches on its own account beside each line it reads is needed soon after; here most of that is not.
+const std::string spread_lookup="int64 run(int reps){int64 n=0;for(int r=0;r<reps;++r)for(int i=0;i<ITEMS;++i){int64 v;if(table.get(probes[i],v))n+=v;}return n;}";
+const auto spread=[&](const std::string& insert){
+return "array<string> probes;dictionary table;\n"
+"void setup(){probes.reserve(ITEMS);for(int i=0;i<4*ITEMS;++i){string key=\"key\"+i;table.set(key,int64(i));if(i%4==0)probes."+insert+"(key);}"
+"for(int i=ITEMS-1;i>0;--i){int j=next_random()%(i+1);string t=probes[i];probes[i]=probes[j];probes[j]=t;}}\n"+spread_lookup;
+};
+extra.push_back({"dict_lookup_spread_100000",100000,spread("insert_last"),spread("insertLast")});
 // Report-only order operations on 1000 keys (ITEMS=10 calls per rep, so the add-on side's array find, about 0.8 ms per call
 // here, stays affordable): moves by one and index_of of keys spread over the order, and index_of of the middle key (n/2, the
 // walk's worst case).
