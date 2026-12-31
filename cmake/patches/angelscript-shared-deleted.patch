@@ -7,11 +7,26 @@ RegisterScriptFunction accepts the declaration when the class that is there has 
 
 When the class that is there does have that opAssign, a module that deletes it does not match, and says so. A module compiled from source used the
 opAssign of the other one, without a word, as RegisterScriptFunction looked for the method by its signature alone. One loaded from bytecode found
-its methods at other places in the class's table, which an assertion in ReadFunction took for an error. The bytecode of a class that cannot be
-assigned says so, and ReadInner compares that now.
+its methods at other places in the class's table, which an assertion in ReadFunction took for an error. The type flag asOBJ_SCRIPT_DELETED_ASSIGNMENT
+says in memory and in the bytecode that a class deletes its opAssign, and ReadInner compares it as RegisterScriptFunction does: such a class is not
+the one that is there if that has an opAssign or the default assignment. asOBJ_SCRIPT_NOT_ASSIGNABLE does not tell, as a class that only has an
+opAssign for another type has it too, and that class matches one that has both. Bytecode that Zodiac saved before the flag was added has none, and
+its classes are not compared. No released version saved such bytecode.
 The assertion is gone. The places also differ when the two modules declare the same methods in another order, which is allowed: the function that is
 there replaces the loaded one, with its place, and the scripts call the right methods.
 
+diff --git a/angelscript/include/angelscript.h b/angelscript/include/angelscript.h
+--- a/angelscript/include/angelscript.h
++++ b/angelscript/include/angelscript.h
+@@ -267,6 +267,8 @@ static const asQWORD asOBJ_APP_CLASS_MORE_CONSTRUCTORS = (asQWORD(1) << 31);
+ static const asQWORD asOBJ_APP_CLASS_UNION = (asQWORD(1) << 32);
+ // Zodiac (altered source): a script class whose objects cannot be assigned by value: the engine sets it, and saved bytecode keeps it.
+ static const asQWORD asOBJ_SCRIPT_NOT_ASSIGNABLE = (asQWORD(1) << 40);
++// Zodiac (altered source): the script class deletes its opAssign, so that it cannot be a shared class that has one
++static const asQWORD asOBJ_SCRIPT_DELETED_ASSIGNMENT = (asQWORD(1) << 41);
+
+ // Behaviours
+ enum asEBehaviours
 diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.cpp
 --- a/angelscript/source/as_builder.cpp
 +++ b/angelscript/source/as_builder.cpp
@@ -36,15 +51,24 @@ diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.c
  		}
 
  		if( !found )
+@@ -5462,6 +5467,7 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
+ 		else if (classDecl && name == "opAssign" && parameterTypes.GetLength() == 1 && parameterTypes[0].GetTypeInfo() == objType)
+ 		{
+ 			classDecl->isDefaultCopyDeleted = true;
++			objType->flags |= asOBJ_SCRIPT_DELETED_ASSIGNMENT; // Zodiac (altered source)
+
+ 			if (objType->beh.copy && objType->beh.copy != engine->scriptTypeBehaviours.beh.copy)
+ 				WriteError(TXT_CANNOT_DEFINE_FUNC_THAT_IS_DELETED, file, node);
 diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.cpp
 --- a/angelscript/source/as_restore.cpp
 +++ b/angelscript/source/as_restore.cpp
-@@ -254,6 +254,17 @@ int asCReader::ReadInner()
+@@ -254,6 +254,18 @@ int asCReader::ReadInner()
  					t->nameSpace == ot->nameSpace &&
  					t->IsInterface() == ot->IsInterface() )
  				{
-+					// Zodiac (altered source): a class that cannot be assigned isn't the one there if that has an opAssign for its own type
-+					if( (ot->flags & asOBJ_SCRIPT_NOT_ASSIGNABLE) && t->beh.copy && t->beh.copy != engine->scriptTypeBehaviours.beh.copy )
++					// Zodiac (altered source): a class that deletes its opAssign isn't the one there if that can be assigned, as in
++					// asCBuilder::RegisterScriptFunction. A class that is only named as external isn't compared
++					if( (ot->flags & asOBJ_SCRIPT_DELETED_ASSIGNMENT) && t->beh.copy && !isExternal )
 +					{
 +						asCString str;
 +						str.Format(TXT_SHARED_s_DOESNT_MATCH_ORIGINAL_s, t->GetName(), t->GetModule() ? t->GetModule()->GetName() : "");
@@ -57,7 +81,7 @@ diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.c
  					asDELETE(ot, asCObjectType);
  					ot = CastToObjectType(t);
  					sharedExists = true;
-@@ -1526,7 +1537,8 @@ asCScriptFunction *asCReader::ReadFunction(bool &isNew, bool addToModule, bool a
+@@ -1526,7 +1538,8 @@ asCScriptFunction *asCReader::ReadFunction(bool &isNew, bool addToModule, bool a
  				realFunc = engine->scriptFunctions[func->objectType->methods[n]];
  				if( realFunc && realFunc->funcType == func->funcType && func->IsSignatureEqual(realFunc) )
  				{

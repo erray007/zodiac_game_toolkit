@@ -417,6 +417,7 @@ const std::string more="int more(int a){return n+a;}";
 const std::string less="int less(int a){return n-a;}";
 const std::string removed="counter& opAssign(const counter&in)delete;";
 const std::string assigned="counter& opAssign(const counter&in o){n=o.n;return this;}";
+const std::string number="counter& opAssign(int a){n=a;return this;}";
 struct Pair{
 std::string first,second;
 bool match;
@@ -428,7 +429,16 @@ for(const Pair& pair:std::vector<Pair>{
 {removed+more+less,more+less+assigned,false},
 {removed+more+less,less+more+removed,true},
 {assigned+more+less,less+assigned+more,true},
-{more+less,less+more,true}})
+{more+less,less+more,true},
+// The default assignment is not a deleted one, and a module need not name every method of the class.
+{more+less,removed+more+less,false},
+{removed+more+less,more+less,true},
+{assigned+number+more+less,number+more+less,true},
+{number+assigned+more+less,assigned+more+less,true},
+{assigned+number+more+less,removed+number+more+less,false},
+{number+more+less,removed+number+more+less,true},
+{number+more+less,assigned+number+more+less,false},
+{removed+number+more+less,number+more+less,true}})
 for(int form=0;form<3;++form)
 for(int next=0;next<3;++next){
 CAPTURE(pair.first);
