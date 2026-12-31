@@ -5,6 +5,7 @@
 // Every small value here has such a slot: the dirty_ functions return one with every bit above it wrong.
 // The "wide" functions take an int where the script's declaration says a smaller type, so they see all 32 bits of the argument, in a debug
 // build too, where the compiler's own code looks only at the value's. The "narrow" ones are of the ordinary kind, as the script knows them.
+// Also the call of an opAssign that is a method of another object, when the engine copies: cmake/patches/angelscript-auxiliary-copy.patch.
 #include "script_fixture.hpp"
 #include <array>
 #include <cstddef>
@@ -379,6 +380,54 @@ check(engine->RegisterObjectBehaviour("box<T>",asBEHAVE_FACTORY,"box<T>@ f(int&i
 check(engine->RegisterObjectMethod("box<T>","void give(const T &in, int16)",asFUNCTION(give),asCALL_CDECL_OBJLAST),"give");
 with_dirty_values(calls.fixture,"box<int16> x;x.give(1,s);return \"\";");
 CHECK(given==-300);
+}
+
+TEST_CASE("an opAssign that is a method of another object is called on that object when the engine copies")
+{
+// It was called as a plain function, with the copied object in place of the other one.
+struct Gauge{
+std::int64_t value;
+std::int64_t copies;
+};
+struct Setter{
+std::int64_t calls=0;
+bool correct=true;
+const Setter* self=this;
+Gauge& object_first(Gauge* object,const Gauge& other)
+{
+return set(*object,other);
+}
+Gauge& object_last(const Gauge& other,Gauge* object)
+{
+return set(*object,other);
+}
+Gauge& set(Gauge& object,const Gauge& other)
+{
+correct=correct&&self==this;
+++calls;
+object.value=other.value;
+++object.copies;
+return object;
+}
+};
+for(const bool first:{true,false}){
+CAPTURE(first);
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+Setter setter;
+constexpr void (*make)(Gauge*)=[](Gauge* object){*object={};};
+check(engine->RegisterObjectType("gauge",sizeof(Gauge),asOBJ_VALUE|asOBJ_APP_CLASS_C|asOBJ_APP_CLASS_A|asOBJ_APP_CLASS_ALLINTS),"gauge");
+check(engine->RegisterObjectBehaviour("gauge",asBEHAVE_CONSTRUCT,"void f()",asFUNCTION(make),asCALL_CDECL_OBJLAST),"constructor");
+check(engine->RegisterObjectBehaviour("gauge",asBEHAVE_DESTRUCT,"void f()",asFUNCTION(+[](Gauge*){}),asCALL_CDECL_OBJLAST),"destructor");
+check(engine->RegisterObjectProperty("gauge","int64 value",asOFFSET(Gauge,value)),"value");
+check(engine->RegisterObjectProperty("gauge","int64 copies",asOFFSET(Gauge,copies)),"copies");
+check(first?engine->RegisterObjectMethod("gauge","gauge& opAssign(const gauge&in)",asMETHOD(Setter,object_first),asCALL_THISCALL_OBJFIRST,&setter):engine->RegisterObjectMethod("gauge","gauge& opAssign(const gauge&in)",asMETHOD(Setter,object_last),asCALL_THISCALL_OBJLAST,&setter),"opAssign");
+REQUIRE(fixture.run("class holder{int before=1;gauge g;int after=2;}string main(){holder x,y;y.g.value=7;x=y;holder z=x;array<holder> l;l.insert_last(z);array<gauge> v(2);v[1].value=5;array<gauge> w=v;"
+"return \"\"+x.g.value+x.g.copies+x.before+x.after+z.g.value+l[0].g.value+w[0].value+w[1].value+y.g.value+y.g.copies;}","string main()")==asEXECUTION_FINISHED);
+CHECK(fixture.returned_string()=="7112770570");
+CHECK(setter.correct);
+CHECK(setter.calls>=5);
+}
 }
 
 TEST_CASE("a bool with any byte but 0 is true to a native function, as it is to the script"*doctest::skip(!caller_extends))

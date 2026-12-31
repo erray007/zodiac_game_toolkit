@@ -1,0 +1,44 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-variadic-script.patch.
+
+An application can register a method of a type as a method of another object of its own, the auxiliary one, which gets the object as its first or
+last argument (asCALL_THISCALL_OBJFIRST and asCALL_THISCALL_OBJLAST). The kit registers dictionary_value's opAssign so. When the engine itself copied
+such a value (a member of a class in x=y, in an array's or a dictionary's copy, in insert_last), CallObjectMethod called the method as a plain
+function, with the object in place of the auxiliary one: the member kept its old value, or other memory was overwritten.
+
+It is called on the auxiliary object now. 2.40.0 has the fault too.
+
+diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scriptengine.cpp
+--- a/angelscript/source/as_scriptengine.cpp
++++ b/angelscript/source/as_scriptengine.cpp
+@@ -4956,6 +4956,30 @@ void asCScriptEngine::CallObjectMethod(void *obj, void *param, asSSystemFunction
+ 		void (asCSimpleDummy::*f)(void*) = (void (asCSimpleDummy::*)(void*))(p.mthd);
+ 		(((asCSimpleDummy*)obj)->*f)(param);
+ 	}
++	// Zodiac (altered source): a method of the auxiliary object, which gets the object as its first or last argument. (These are the
++	// last conventions of the enum.) It was called as a function, with the object in place of the auxiliary one.
++	else if( i->callConv >= ICC_THISCALL_OBJLAST )
++	{
++		union
++		{
++			asSIMPLEMETHOD_t mthd;
++			struct
++			{
++				asFUNCTION_t func;
++				asPWORD baseOffset;  // Same size as the pointer
++			} f;
++		} p;
++		p.f.func = (asFUNCTION_t)(i->func);
++		p.f.baseOffset = asPWORD(i->baseOffset);
++
++		void *aux = (void*) ((char*) i->auxiliary + i->compositeOffset);
++		if(i->isCompositeIndirect)
++			aux = *((void**)aux);
++
++		const bool isObjFirst = i->callConv >= ICC_THISCALL_OBJFIRST;
++		void (asCSimpleDummy::*f)(void*, void*) = (void (asCSimpleDummy::*)(void*, void*))(p.mthd);
++		(((asCSimpleDummy*)aux)->*f)(isObjFirst ? obj : param, isObjFirst ? param : obj);
++	}
+ #endif
+ 	else /*if( i->callConv == ICC_CDECL_OBJFIRST */
+ 	{

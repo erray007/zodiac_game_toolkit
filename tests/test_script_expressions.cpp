@@ -14,6 +14,7 @@
 // - A handle that a dictionary gives by the cast operators of the stored object's class (cmake/patches/angelscript-script-cast.patch).
 // - Copies made by an opAssign that takes a reference to a handle (cmake/patches/angelscript-handle-assignment.patch).
 // - A script function that takes any number of arguments, which is refused (cmake/patches/angelscript-variadic-script.patch).
+// - The engine's own copies of a dictionary_value (cmake/patches/angelscript-auxiliary-copy.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -994,6 +995,29 @@ REQUIRE(module->AddScriptSection("source",way)>=0);
 CHECK(module->Build()<0);
 CHECK(fixture.messages.contains("source (2): "+message+"\n"));
 }
+}
+
+TEST_CASE("the engine's own copies copy a dictionary_value")
+{
+// Its opAssign was called with the wrong object: the member kept its value, or other memory was overwritten.
+expect(R"(
+class item{dictionary_value a;int n=1;string s=text(1);dictionary_value b;}
+class wide:item{dictionary_value c;}
+class own{dictionary_value a;own& opAssign(const own&in o){a=o.a;return this;}}
+class holder{item i;own o;dictionary_value v;}
+item made(int n){item i;i.a=n;i.n=n;i.s=text(n);i.b=text(n);return i;}
+void seen(item@ i){note(""+int(i.a)+i.n+number_in(i.s)+number_in(string(i.b)));}
+void run(){
+item x,y=made(3);x=y;seen(x);item z=y;seen(z);y.b=text(4);seen(x);x=made(5);seen(x);
+array<item> l(2),m;l[0]=y;seen(l[0]);m=l;seen(m[0]);m.insert_last(y);seen(m[2]);m.insert_at(0,made(6));seen(m[0]);array<item> k={y,made(7)};seen(k[1]);
+dictionary d;d["a"]=y;seen(cast<item>(d["a"]));item w;d.get("a",w);seen(w);dictionary e=d;seen(cast<item>(e["a"]));
+wide p,q;p.a=8;p.b=text(8);p.c=text(9);q=p;note(""+int(q.a)+number_in(string(q.b))+number_in(string(q.c)));
+holder g,h;g.i=y;g.o.a=6;g.v=text(6);h=g;seen(h.i);note(""+int(h.o.a)+number_in(string(h.v)));
+array<dictionary_value> v(1),u(3);v[0]=text(7);u=v;note(""+u.length()+number_in(string(u[0])));
+item self=made(2);self=self;seen(self);
+}
+void main(){run();run();}
+)","3333 3333 3333 5555 3334 3334 3334 6666 7777 3334 3334 3334 889 3334 66 17 2222 3333 3333 3333 5555 3334 3334 3334 6666 7777 3334 3334 3334 889 3334 66 17 2222");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")
