@@ -1,0 +1,33 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-native-call.patch.
+
+The registers of the virtual machine (m_regs) were the last member of a context, more than 500 bytes behind the state that the interpreter reads
+with them, and members that Zodiac's other patches add moved them further. They stand near the front now. The interpreter and every native call read
+them all the time: their addresses are a byte in an instruction in place of four, and they share cache lines with the state. No code depends on
+the order of the members.
+
+diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
+--- a/angelscript/source/as_context.h
++++ b/angelscript/source/as_context.h
+@@ -209,6 +209,11 @@ public:
+ 	bool             m_holdEngineRef;
+ 	asCScriptEngine *m_engine;
+
++	// Registers available to JIT compiler functions
++	// Zodiac (altered source): before everything else that an execution uses. They were the last member, on other cache lines than
++	// the state and too far away for the short form of an address.
++	asSVMRegisters m_regs;
++
+ 	asEContextState m_status;
+ 	bool            m_doSuspend;
+ 	bool            m_doAbort;
+@@ -261,9 +266,6 @@ public:
+ 	void *                     m_exceptionCallbackObj;
+
+ 	asCArray<asPWORD> m_userData;
+-
+-	// Registers available to JIT compiler functions
+-	asSVMRegisters m_regs;
+ };
+
+ // We need at least 2 PTRs on the stack reserved for exception handling
