@@ -800,7 +800,9 @@ Some changes to the new code also survived the tests and get tests of their own.
 - CI builds main's bench with main's own patches now (`tools/share_downloads.py`), in all four workflows and in `bench-files-study`. No limit changed.
 - Local results: 55 of 55 tests in debug and in release, 118 tests of the tools, 14 test programs clean under AddressSanitizer, 3,000 new random scripts clean. The bytecode of the benches and of a whole game is the same as before. The Windows build was compiled but not run.
 
-What all the engine's patches cost against main, measured on Linux only (six link layouts): the geometric mean is between 1.000 and 1.019 (limit 1.03). `math_hypot` is at 1.048 (limit 1.04), `random_choice` at 1.047 (limit 1.05), and `array_insert_last_string` between 1.01 and 1.04 (limit 1.04). About half of `math_hypot`'s cost is the check of small arguments in the x86-64 Linux call code (`angelscript-small-arguments.patch`), which Windows does not have. The gate runs on Windows; what it says there is not known yet.
+What all the engine's patches cost against main, measured on Linux only (six link layouts): the geometric mean is between 1.000 and 1.019 (limit 1.03). `math_hypot` is at 1.048 (limit 1.04), `random_choice` at 1.047 (limit 1.05), and `array_insert_last_string` between 1.01 and 1.04 (limit 1.04). About half of `math_hypot`'s cost is the check of small arguments in the x86-64 Linux call code (`angelscript-small-arguments.patch`), which Windows does not have. The gate runs on Windows.
+
+CI run 52905962799 on 3b66236 is green: 55 of 55 on Linux in debug and in release, 63 and 64 on Windows. This was the first run against main's bench with main's own patches: the geometric mean is 0.9890 (limit 1.03), `math_hypot` 1.001, `random_choice` 1.000 and `array_insert_last_string` 1.016, so on Windows the patches cost nothing that shows. hello.exe has 4,700,160 bytes.
 
 2.40.0 as of 2026-12-28 was compared with Zodiac's engine in full. These faults of 2.39.0 crash or read freed memory, and are being fixed next:
 
