@@ -15,6 +15,7 @@
 // - Copies made by an opAssign that takes a reference to a handle (cmake/patches/angelscript-handle-assignment.patch).
 // - A script function that takes any number of arguments, which is refused (cmake/patches/angelscript-variadic-script.patch).
 // - The engine's own copies of a dictionary_value (cmake/patches/angelscript-auxiliary-copy.patch).
+// - What such a copy leaves when the opAssign of a member or an element throws (cmake/patches/angelscript-stopped-copy.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -1018,6 +1019,34 @@ item self=made(2);self=self;seen(self);
 }
 void main(){run();run();}
 )","3333 3333 3333 5555 3334 3334 3334 6666 7777 3334 3334 3334 889 3334 66 17 2222 3333 3333 3333 5555 3334 3334 3334 6666 7777 3334 3334 3334 889 3334 66 17 2222");
+}
+
+TEST_CASE("a copy ends at the opAssign that throws")
+{
+// The members and the elements after it were copied before the exception came.
+expect(R"(
+class part{int n;part& opAssign(const part&in o){if(o.n==9)throw("nine");n=o.n;return this;}}
+class base{part first;int a;}
+class derived:base{int b;part second;int c;string s;}
+class listed{int a;array<part> l(3);int b;}
+class nested{derived d;int a;}
+class kept{int a;dictionary d;int b;}
+class own{int a;part p;int b;own& opAssign(const own&in o){a=o.a;p=o.p;b=o.b;return this;}}
+class holder{int a;own o;int b;}
+class copied{int n;copied(){}copied(const copied&in o){if(o.n==9)throw("nine");n=o.n;}copied& opAssign(const copied&in o){n=o.n;return this;}}
+bool failed(){return exception_info().length()>0;}
+void main(){
+derived a,b;b.a=1;b.b=2;b.c=5;b.s="x";b.second.n=9;try{a=b;note("bad");}catch{note(""+a.a+a.b+a.c+(a.s=="")+failed());}
+derived c;b.first.n=9;try{c=b;note("bad");}catch{note(""+c.a+c.b+c.c+c.first.n);}
+listed d,e;e.a=1;e.b=2;e.l[0].n=3;e.l[1].n=9;e.l[2].n=4;try{d=e;note("bad");}catch{note(""+d.a+d.b+d.l[0].n+d.l[1].n+d.l[2].n);}
+nested f,g;g.d.b=2;g.d.second.n=9;g.a=3;try{f=g;note("bad");}catch{note(""+f.d.b+f.a);}
+array<nested> h(3),i(3);i[0].a=1;i[1].d.first.n=9;i[2].a=3;try{h=i;note("bad");}catch{note(""+h[0].a+h[2].a);}
+array<own> j(3),k(3);k[0].b=1;k[1].a=2;k[1].p.n=9;k[1].b=3;k[2].b=4;try{j=k;note("bad");}catch{note(""+j[0].b+j[1].a+j[1].b+j[2].b);}
+holder l,m;m.a=1;m.o.a=2;m.o.p.n=9;m.o.b=3;m.b=4;try{l=m;note("bad");}catch{note(""+l.a+l.o.a+l.o.b+l.b);}
+kept n,o;copied q;q.n=9;try{o.d["k"]=q;note("bad");}catch{note("a");}q.n=1;o.d["k"]=q;o.a=o.b=2;n=o;note(""+n.a+n.b+cast<copied>(n.d["k"]).n);
+b.first.n=1;b.second.n=2;a=b;e.l[1].n=5;d=e;i[1].d.first.n=6;h=i;note(""+a.a+a.b+a.second.n+a.c+a.s+d.b+d.l[1].n+d.l[2].n+h[1].d.first.n+h[2].a);
+}
+)","120truetrue 0000 10300 20 10 1200 1200 a 221 1225x25463");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")
