@@ -621,6 +621,35 @@ REQUIRE(engine->RegisterObjectProperty("device","int number",asOFFSET(Device,num
 });
 }
 
+TEST_CASE("a class that cannot be copied because of one declared behind it, several steps away, is refused as well")
+{
+// Each class here is declared before the one that decides about it, so one look at the classes in their order is not enough.
+expect(R"(
+class c3:c2{int z=3;string s=text(3);}
+class c2{int y=2;c1 m;}
+class c1:c0{int x=1;}
+class c0{int n;c0(){}c0(const c0&in)delete;c0& opAssign(const c0&in)delete;}
+class e3:e2{int z=3;string s=text(3);}
+class e2{int y=2;e1 m;}
+class e1:e0{int x=1;}
+class e0{int n;e0& opAssign(const e0&in)delete;}
+string kind(){string reason=exception_info();return reason.find("class 'c3' cannot be copied: its base class 'c2' cannot be assigned")>=0?"copy":reason.find("3' cannot be assigned by value: its base class '")>=0?"assign":reason;}
+void main()
+{
+array<c3> a(1),b(2);b[0].m.n=5;
+try{a.insert_last(b[0]);note("done");}catch{note(kind());}
+try{a=b;note("done");}catch{note(kind());}
+note(""+a.length()+a[0].m.n);
+array<e3> c(1),d(2);d[0].m.n=5;d[0].z=9;
+try{c.insert_last(d[0]);note("done");}catch{note(kind());}
+try{c=d;note("done");}catch{note(kind());}
+e3 q(c[1]);note(""+c.length()+c[1].m.n+c[1].z+q.m.n+number_in(q.s));
+}
+)","copy assign 10 done assign 25953");
+refuse("class c3:c2{}class c2{c1 m;}class c1:c0{}class c0{c0(){}c0(const c0&in)delete;c0& opAssign(const c0&in)delete;}void take(c3 a){}void main(){c3 a;take(a);}","An object of class 'c3' cannot be copied: its base class 'c2' cannot be assigned"+give_copy("c3"));
+refuse("class e3:e2{}class e2{e1 m;}class e1:e0{}class e0{e0& opAssign(const e0&in)delete;}void main(){e3 a,b;b=a;}","An object of class 'e3' cannot be assigned by value: its base class 'e2' cannot be assigned"+give_assignment("e3"));
+}
+
 TEST_CASE("a class with an opAssign or a copy constructor of its own is copied by it, whatever its base class and members are")
 {
 expect(std::string(uncopyable)+R"(
@@ -861,6 +890,18 @@ whole.replace(whole.find('$'),1,parameter);
 whole.replace(whole.find('%'),1,change);
 expect(whole,"3true 3true 8true 3true 3true 383883 337733 41 62 666 121 435 3 null 33 1 a b c d e f 1");
 }
+// The variable that holds the handle disturbs no other argument, also when that one is itself a call with such copies.
+for(const char* const parameter:{"kept@","kept@&in","const kept&in"})
+expect("class kept{int n;string s=text(1);kept(){}kept("+std::string(parameter)+R"( o){n=o.n+1;s=o.s;}kept@ self(){return this;}}
+kept made(int i){kept k;k.n=i;return k;}
+int four(kept a,kept b,int c,kept d){return a.n+b.n*10+c*100+d.n*1000;}
+int two(kept a,kept b){return a.n+b.n*10;}
+void main(){
+kept a;a.n=1;kept@ h=a;
+note(""+four(a,made(2),four(a,a,0,a),made(3))+" "+four(a.self(),a,two(a,made(3)),h)+" "+two(yes()?a:made(4),yes()?h:a)+" "+four(made(1),h,two(h,made(two(a,a))),made(two(h,a))));
+array<kept> l={a,made(two(a,h)),h};note(""+l[0].n+l[1].n+l[2].n+a.n);
+}
+)","206232 6222 22 46222 22321");
 // The generated copy constructor of a derived class gives it to the one of the base class, which needs a constant one.
 for(const char* const parameter:{"const base@","const base@&in","const base&in"})
 expect("class base{int n=5;string s=text(5);base(){}base("+std::string(parameter)+" o){n=o.n+1;s=o.s;}}class derived:base{string t=text(6);}class holder{derived d;}\n"

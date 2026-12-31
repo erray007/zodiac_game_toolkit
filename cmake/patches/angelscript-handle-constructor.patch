@@ -64,7 +64,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 +				asCDataType dt = param;
 +				dt.MakeReference(false);
 +				dt.MakeReadOnly(false);
-+				handle = AllocateVariableNotIn(dt, true, false, arg);
++				handle = AllocateVariable(dt, true);
 +				ctx->bc.InstrSHORT(asBC_PSF, (short)handle);
 +				ctx->bc.InstrPTR(asBC_REFCPY, type.GetTypeInfo());
 +				ctx->bc.Instr(asBC_PopPtr);
