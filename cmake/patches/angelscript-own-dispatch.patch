@@ -1,0 +1,37 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-missing-member.patch.
+
+asBC_Thiscall1 calls a native method that takes one integer, such as an array's [] or a string's byte_at. After the call it looks whether the script is
+to be stopped. In 2.39.0 the usual case, where it isn't, went straight on. Since that check differs from the one after other native calls (an abort
+waits there, see angelscript-pending-abort.patch), Clang no longer took the two for the same code, and the usual case jumped over the check.
+The instruction now goes straight on to a jump to the next instruction, one of its own. An empty assembly statement, which makes no code, keeps the
+compiler from sharing that jump with other instructions.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -2449,9 +2449,13 @@ void asCContext::CallInterfaceMethod(asCScriptFunction *func)
+ #define INSTRUCTION(x) case_##x
+ #define NEXT_INSTRUCTION() goto *(const void*) dispatch_table[*(asBYTE*)l_bc]
+ #define BEGIN() NEXT_INSTRUCTION();
++// Zodiac (altered source): the same, with a jump of its own where a condition comes just before: the compiler makes one jump for all such places
++// otherwise. The empty assembly makes no code, it only keeps the compiler from taking the place for one of those
++#define NEXT_INSTRUCTION_APART() do { __asm__ volatile("" : "+r"(l_bc)); NEXT_INSTRUCTION(); } while( 0 )
+ #else
+ #define INSTRUCTION(x) case x
+ #define NEXT_INSTRUCTION() break
++#define NEXT_INSTRUCTION_APART() break
+ #define BEGIN() switch( *(const asBYTE*)l_bc )
+ #endif
+
+@@ -5171,7 +5175,9 @@ static const void *const dispatch_table[256] = {
+ 			// Update the program position after the call so that line number is correct
+ 			l_bc += 2;
+
+-			if( m_regs.doProcessSuspend )
++			if( !m_regs.doProcessSuspend )
++				NEXT_INSTRUCTION_APART();
++			else
+ 			{
+ 				// Should the execution be suspended?
+ // Zodiac (altered source): not in place of an exception.
