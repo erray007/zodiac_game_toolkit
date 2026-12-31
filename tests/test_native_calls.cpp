@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <string>
 #include <string_view>
@@ -363,6 +364,52 @@ seen=std::to_string(reference)+" "+std::to_string(tiny.x)+" "+std::to_string(tin
 check(engine->RegisterGlobalFunction("void take_tiny(const int8 &in, tiny, int8)",asFUNCTION(take_tiny),asCALL_CDECL),"take_tiny");
 with_dirty_values(calls.fixture,"tiny a;a.x=5;a.y=-6;take_tiny(i,a,i);return \"\";");
 CHECK(seen=="-3 5 -6 -3");
+}
+
+TEST_CASE("small objects passed by value reach a native function whole, in registers and on the stack"*doctest::skip(!caller_extends))
+{
+// The arrays that take the arguments are not cleared before a call (cmake/patches/angelscript-native-call.patch).
+struct Three{
+int a,b,c;
+};
+struct Pair{
+std::int64_t a,b;
+};
+struct Point{
+float x,y,z;
+};
+struct Direction{
+double x,y;
+};
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+constexpr asDWORD value=asOBJ_VALUE|asOBJ_POD;
+constexpr asDWORD floats=asOBJ_APP_CLASS_ALLFLOATS;
+constexpr asDWORD integers=asOBJ_APP_CLASS_ALLINTS;
+check(engine->RegisterObjectType("three",sizeof(Three),value|integers|asGetTypeTraits<Three>()),"three");
+check(engine->RegisterObjectType("pair",sizeof(Pair),value|integers|asGetTypeTraits<Pair>()),"pair");
+check(engine->RegisterObjectType("point",sizeof(Point),value|floats|asGetTypeTraits<Point>()),"point");
+check(engine->RegisterObjectType("direction",sizeof(Direction),value|floats|asGetTypeTraits<Direction>()),"direction");
+check(engine->RegisterObjectProperty("three","int a",asOFFSET(Three,a)),"a");
+check(engine->RegisterObjectProperty("three","int b",asOFFSET(Three,b)),"b");
+check(engine->RegisterObjectProperty("three","int c",asOFFSET(Three,c)),"c");
+check(engine->RegisterObjectProperty("pair","int64 a",asOFFSET(Pair,a)),"a");
+check(engine->RegisterObjectProperty("pair","int64 b",asOFFSET(Pair,b)),"b");
+check(engine->RegisterObjectProperty("point","float x",asOFFSET(Point,x)),"x");
+check(engine->RegisterObjectProperty("point","float y",asOFFSET(Point,y)),"y");
+check(engine->RegisterObjectProperty("point","float z",asOFFSET(Point,z)),"z");
+check(engine->RegisterObjectProperty("direction","double x",asOFFSET(Direction,x)),"x");
+check(engine->RegisterObjectProperty("direction","double y",asOFFSET(Direction,y)),"y");
+static std::string seen;
+// The six integer and the eight floating point registers are full where an object ends. An object that would be split is all on the stack in C++,
+// which AngelScript does not do.
+constexpr void (*take)(Three,Point,int,Pair,Direction,float,int,Point,float,Direction,Three,int,Pair,double)=[](Three a,Point b,int c,Pair d,Direction e,float f,int g,Point h,float i,Direction j,Three k,int l,Pair m,double n){
+seen.clear();
+for(const double number:std::initializer_list<double>{double(a.a),double(a.b),double(a.c),b.x,b.y,b.z,double(c),double(d.a),double(d.b),e.x,e.y,f,double(g),h.x,h.y,h.z,i,j.x,j.y,double(k.a),double(k.b),double(k.c),double(l),double(m.a),double(m.b),n})seen.append(std::to_string(static_cast<int>(number))).append(" ");
+};
+check(engine->RegisterGlobalFunction("void take(three,point,int,pair,direction,float,int,point,float,direction,three,int,pair,double)",asFUNCTION(take),asCALL_CDECL),"take");
+REQUIRE(fixture.run("void main(){three a;a.a=-1;a.b=2;a.c=-3;point b;b.x=4;b.y=-5;b.z=6;pair d;d.a=-7;d.b=8;direction e;e.x=9;e.y=-10;for(int i=0;i<2;++i)take(a,b,11,d,e,12,13,b,14,e,a,15,d,16);}","void main()")==asEXECUTION_FINISHED);
+CHECK(seen=="-1 2 -3 4 -5 6 11 -7 8 9 -10 12 13 4 -5 6 14 9 -10 -1 2 -3 15 -7 8 16 ");
 }
 
 TEST_CASE("a method of a template's instance receives a small argument")
