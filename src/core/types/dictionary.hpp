@@ -76,13 +76,14 @@
 // - Table: entries live in segments that never move (the 16 entries of segment 0, then doubling), so a reference returned
 //   by d[key] stays valid memory for the dictionary's lifetime; removed entries go to a free list for reuse. Keys are
 //   chained in insertion order. An open-addressing index (linear probing, power-of-two size, at most half full,
-//   backward-shift removal, no tombstones) stores each key's 64-bit String::table_hash() next to its entry number, so lookups
-//   hash the key once (heap keys cache it), compare hashes before bytes and never allocate. A key's home slot is the low bits
-//   of that hash. table_hash() is keyed by per-process secrets from the operating system's entropy source (string.hpp), so
-//   keys that untrusted input (players, the network, save files) picks to collide in the script-visible String::hash(),
-//   fully or in some bits, do not degrade the table; only slot positions vary between runs, never the iteration order or
-//   serialize()'s text. Insert, lookup and remove are amortized O(1); iteration is in insertion order. clear() keeps the
-//   memory. At most 2^30 entries ("out of memory" beyond).
+//   backward-shift removal, no tombstones) stores the low 32 bits of each key's String::table_hash() next to its entry
+//   number, so lookups hash the key once (heap keys cache it), compare these bits before bytes and never allocate. A slot
+//   is 8 bytes because a lookup in a large table mostly waits for memory: the index of 100 000 keys is 2 MB, about what one
+//   core's cache holds. A key's home slot is the low bits of the hash. table_hash() is keyed by per-process secrets from the
+//   operating system's entropy source (string.hpp), so keys that untrusted input (players, the network, save files) picks to
+//   collide in the script-visible String::hash(), fully or in some bits, do not degrade the table; only slot positions vary
+//   between runs, never the iteration order or serialize()'s text. Insert, lookup and remove are amortized O(1); iteration is
+//   in insertion order. clear() keeps the memory. At most 2^30 entries ("out of memory" beyond).
 // - Script code can run inside set, remove, clear, assignment, deserialize and the proxy's assignments (a value's copy,
 //   opAssign or destructor). Every such operation makes new values before it changes the table and releases old values only
 //   after the table is consistent again; get() holds a reference to the value it copies from; assignment copies from a
@@ -280,11 +281,11 @@ friend class DictionaryCloner;
 friend struct DictionaryTestAccess;
 struct Entry;
 struct Slot {
-// The key's String::table_hash().
-std::uint64_t hash;
+// The low 32 bits of the key's String::table_hash(): every bit home() can use, since an index has at most 2^31 slots, and enough to turn away
+// nearly every other key without reading its entry. Keys whose bits here are equal are told apart by their bytes.
+std::uint32_t hash;
 // Entry number plus one; 0 marks an empty slot.
 std::uint32_t entry;
-std::uint32_t unused;
 };
 static constexpr int segment_count=27;
 

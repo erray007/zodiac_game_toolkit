@@ -547,7 +547,7 @@ thread_local bool dictionary_blocks_closed=false;
 thread_local DictionaryBlocks dictionary_blocks{};
 // The sizes of Entry and Slot (asserted where they are complete, in the constructor).
 constexpr std::size_t entry_size=64;
-constexpr std::size_t index_slot_size=16;
+constexpr std::size_t index_slot_size=8;
 void release_dictionary_block(DictionaryBlock kind,void* block) noexcept
 {
 switch(kind){
@@ -742,11 +742,12 @@ while(std::uint64_t{capacity_}-used_+free_count_<count)add_segment();
 std::uint32_t Dictionary::find_position(const String& key,std::uint64_t hash) const noexcept
 {
 if(!index_)return no_entry;
+const std::uint32_t wanted=static_cast<std::uint32_t>(hash);
 for(std::uint32_t position=home(hash);;position=(position+1)&mask_){
 const Slot& slot=index_[position];
 if(!slot.entry)return no_entry;
 // The bytes are compared inline (no C runtime memcmp call).
-if(slot.hash==hash&&string_detail::same_text(entry(slot.entry-1).key.bytes(),key.bytes()))return position;
+if(slot.hash==wanted&&string_detail::same_text(entry(slot.entry-1).key.bytes(),key.bytes()))return position;
 }
 }
 
@@ -901,7 +902,7 @@ link_last(index);
 ++generation_;
 std::uint32_t position=home(hash);
 while(index_[position].entry)position=(position+1)&mask_;
-index_[position]=Slot{hash,index+1,0};
+index_[position]=Slot{static_cast<std::uint32_t>(hash),index+1};
 ++live_;
 return index;
 }
@@ -1821,7 +1822,7 @@ entry(index).key=std::move(name);
 erase_position(found);
 std::uint32_t position=home(hash);
 while(index_[position].entry)position=(position+1)&mask_;
-index_[position]=Slot{hash,index+1,0};
+index_[position]=Slot{static_cast<std::uint32_t>(hash),index+1};
 ++generation_;
 return true;
 }

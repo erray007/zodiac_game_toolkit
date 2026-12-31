@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 using zodiac_test::ScriptFixture;
@@ -40,6 +41,10 @@ return result;
 static std::uint32_t index_size(const Dictionary& dictionary)
 {
 return dictionary.index_?dictionary.mask_+1:0;
+}
+static constexpr std::size_t slot_bytes()
+{
+return sizeof(Dictionary::Slot);
 }
 static std::uint64_t generation(const Dictionary& dictionary)
 {
@@ -873,6 +878,56 @@ REQUIRE(std::is_sorted(keys.begin(),keys.end()));
 REQUIRE(std::adjacent_find(keys.begin(),keys.end())==keys.end());
 check_spread(fixture,keys);
 }
+}
+
+TEST_CASE("keys whose table hashes agree in the bits a slot keeps stay different keys")
+{
+// A slot is 8 bytes: large tables are fast because their index has few cache lines.
+CHECK(zodiac::DictionaryTestAccess::slot_bytes()==8);
+// It keeps the low 32 bits of String::table_hash(). Two keys that agree in them share their home slot in an index of any size, and only
+// their bytes tell them apart. The hash is keyed per process, so such keys are looked for here: among n keys about n*n/2^33 pairs agree,
+// so three of them, all of which belong to one dictionary below, take about 160 000 keys.
+struct Pair {
+std::string first,second;
+};
+std::vector<Pair> pairs;
+std::unordered_map<std::uint32_t,std::uint32_t> seen;
+for(std::uint32_t n=0;pairs.size()<3;++n){
+const auto [at,added]=seen.try_emplace(static_cast<std::uint32_t>(zodiac::String("key"+std::to_string(n)).table_hash()),n);
+if(!added)pairs.push_back({"key"+std::to_string(at->second),"key"+std::to_string(n)});
+}
+ScriptFixture fixture;
+REQUIRE(fixture.run("dictionary@ make(){return dictionary();}","dictionary@ make()")==asEXECUTION_FINISHED);
+auto* dictionary=static_cast<zodiac::Dictionary*>(fixture.context->GetReturnObject());
+REQUIRE(dictionary!=nullptr);
+dictionary->add_ref();
+fixture.release_context();
+const auto value_of_key=[&](const std::string& key){
+std::int64_t value=-1;
+return dictionary->get(zodiac::String(key),&value,asTYPEID_INT64)?value:-1;
+};
+for(const Pair& pair:pairs){
+INFO(pair.first," and ",pair.second);
+dictionary->set(zodiac::String(pair.first),std::int64_t{1});
+CHECK_FALSE(dictionary->exists(zodiac::String(pair.second)));
+CHECK_FALSE(dictionary->remove(zodiac::String(pair.second)));
+dictionary->set(zodiac::String(pair.second),std::int64_t{2});
+CHECK(value_of_key(pair.first)==1);
+CHECK(value_of_key(pair.second)==2);
+}
+CHECK(dictionary->length()==6);
+// The index grows several times: a slot's bits are all that places it again.
+for(int n=0;n<5000;++n)dictionary->set(zodiac::String("other"+std::to_string(n)),std::int64_t{n});
+for(const Pair& pair:pairs){
+CHECK(value_of_key(pair.first)==1);
+CHECK(value_of_key(pair.second)==2);
+CHECK(dictionary->remove(zodiac::String(pair.first)));
+CHECK(value_of_key(pair.first)==-1);
+CHECK(value_of_key(pair.second)==2);
+}
+for(int n=0;n<5000;++n)CHECK(value_of_key("other"+std::to_string(n))==n);
+CHECK(dictionary->length()==5003);
+dictionary->release();
 }
 
 TEST_CASE("small dictionaries made and dropped in a loop and on other threads reuse their cached blocks intact")
