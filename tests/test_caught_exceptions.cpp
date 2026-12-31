@@ -311,6 +311,19 @@ thing@ unpacked(int n){if(seal.number!=n||cast<thing>(any).number!=n)throw("not 
 }
 thing@ boxed_thing(int n,int site){boxed a,b;a.fill(n,site);b=a;return b.unpacked(n);}
 thing@ listed_thing(int n,int site){array<boxed> a(2),b;a[1].fill(n,site);b=a;return b[1].unpacked(n);}
+class heir:part
+{
+mark seal(8);
+thing kept=thing(3);
+thing@ held;
+string name=text(8);
+dictionary_value any=thing(4);
+heir(){}
+heir(int n,int s){site=s;seal=mark(n);kept=thing(n);@held=kept;name=text(n);any=thing(n);}
+thing@ unpacked(int n){if(seal.number!=n||held.number!=n||name!=text(n)||cast<thing>(any).number!=n)throw("not copied");return kept;}
+}
+thing@ heir_thing(int n,int site){heir a(n,site),b;b=a;return b.unpacked(n);}
+thing@ last_thing(int n,int site){array<heir> a(2);a[1]=heir(n,site);return a[1].unpacked(n);}
 int number_of(const mark&in a,mark b){return a.number;}
 string cut(const string&in joined,int n){return text(n);}
 )";
@@ -1206,7 +1219,7 @@ if(const Variable* variable=find(kind,true,false))return {variable->name,[place=
 return {"make_"+name+start+end,risky};
 }
 if(choice==4){
-const std::vector<std::string> ways{"converted_","held_","got_","boxed_","listed_"};
+const std::vector<std::string> ways{"converted_","held_","got_","boxed_","listed_","heir_","last_"};
 return {(kind==kind_thing&&chance(70)?ways[static_cast<std::size_t>(below(static_cast<int>(ways.size())))]:"make_")+name+list({{"n",n.text},{"site",s.text}}),risky};
 }
 if(choice==8&&kind==kind_mark){

@@ -1,0 +1,207 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-near-registers.patch.
+
+When class boss derives from enemy and only enemy has an opAssign, a=b with two objects of boss called that opAssign and nothing else: the members
+that boss adds kept their values. The engine's own copies of the same object (boss c=a, an array, a dictionary) copied those members too.
+
+CompileInheritedAssignment compiles such an assignment: first the call of the inherited opAssign, as before, with its exception and its place, then
+a copy of each member that its class does not have. The copies stand in the bytecode of the assignment, so that nothing is called for a number, a
+handle or a type that needs no call; a nested call for the whole object cost five times as much. Only instructions and functions that every script
+could use before are in it. The value of the expression is the object that was assigned to.
+
+As before, the inherited opAssign alone runs in b.opAssign(a), and in b=e when e is only an enemy. A class that has its own opAssign, that inherits
+none, or that adds no member keeps its bytecode. 2.40.0 copies a part as 2.39.0 does.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -3940,7 +3940,8 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
+ 						rexpr->type.isExplicitHandle = true;
+ 					}
+ 				}
+-				assigned = CompileOverloadedDualOperator(rnode, &lexpr, rexpr, false, &ctx, useHndlAssign);
++				assigned = (!useHndlAssign && CompileInheritedAssignment(rnode, &lexpr, rexpr, &ctx)) || // Zodiac (altered source)
++					CompileOverloadedDualOperator(rnode, &lexpr, rexpr, false, &ctx, useHndlAssign);
+ 				if (assigned)
+ 				{
+ 					// Pop the resulting value
+@@ -10067,6 +10068,157 @@ float fc = from->type.hasLiteralFloat ? from->type.literalFloat : float(ic);
+ 	}
+ }
+
++// Zodiac (altered source): the assignment of an object to another of the same class, when the class has no opAssign of its own but
++// inherits one. The operator only knows the members of the class it is from; the rest are copied after it, as in the engine's own
++// copies (CopyFromAs). Returns false without having compiled anything if this isn't such an assignment.
++bool asCCompiler::CompileInheritedAssignment(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx)
++{
++	asCObjectType *ot = CastToObjectType(lctx->type.dataType.GetTypeInfo());
++	const int defaultCopy = engine->scriptTypeBehaviours.beh.copy;
++	if( ot == 0 || !(ot->flags & asOBJ_SCRIPT_OBJECT) || ot->derivedFrom == 0 || ot->beh.copy != defaultCopy ||
++		lctx->type.isExplicitHandle || lctx->type.dataType.IsObjectConst() ||
++		rctx->type.dataType.GetTypeInfo() == 0 || !rctx->type.dataType.GetTypeInfo()->DerivesFrom(ot) )
++		return false;
++
++	asCObjectType *base = ot->derivedFrom;
++	while( base && base->beh.copy == defaultCopy )
++		base = base->derivedFrom;
++	if( base == 0 || base->properties.GetLength() == ot->properties.GetLength() )
++		return false;
++
++	if( ProcessPropertyGetAccessor(rctx, node) < 0 || ProcessPropertyGetAccessor(lctx, node) < 0 )
++	{
++		ctx->type.SetDummy();
++		return true;
++	}
++
++	// The call and the copies after it use the same two objects, so each must be in a local variable of its own
++	asCExprContext *expr[2] = {rctx, lctx};
++	int  object[2];
++	bool isTemporary[2];
++	for( int n = 0; n < 2; n++ )
++	{
++		asCExprValue &type = expr[n]->type;
++		sVariable *var = type.isVariable ? variables->GetVariableByOffset(type.stackOffset) : 0;
++		if( !type.isVariable || type.stackOffset <= 0 || (var && var->type.IsReference()) || (type.isTemporary && expr[1-n]->bc.IsVarUsed(type.stackOffset)) )
++		{
++			asCDataType dt = type.dataType;
++			dt.MakeReference(false);
++			dt.MakeHandle(true);
++			dt.MakeReadOnly(false);
++			int offset = AllocateVariableNotIn(dt, true, false, expr[1-n]);
++			Dereference(expr[n], true);
++			expr[n]->bc.InstrSHORT(asBC_PSF, (short)offset);
++			expr[n]->bc.InstrPTR(asBC_REFCPY, dt.GetTypeInfo());
++			expr[n]->bc.Instr(asBC_PopPtr);
++			ReleaseTemporaryVariable(type, &expr[n]->bc);
++			expr[n]->bc.InstrSHORT(asBC_PSF, (short)offset);
++			type.SetVariable(dt, offset, true);
++			type.dataType.MakeReference(true);
++		}
++		object[n]        = type.stackOffset;
++		isTemporary[n]   = type.isTemporary;
++		type.isTemporary = false;
++	}
++
++	// An earlier error in the function must not change the type of this expression, which would give errors where there are none
++	const bool hadErrors = hasCompileErrors;
++	hasCompileErrors = false;
++	bool isCompiled = CompileOverloadedDualOperator(node, lctx, rctx, false, ctx);
++	const bool isError = hasCompileErrors;
++	hasCompileErrors = hadErrors || isError;
++	if( !isCompiled || isError )
++	{
++		rctx->type.isTemporary = isTemporary[0];
++		lctx->type.isTemporary = isTemporary[1];
++		return isCompiled;
++	}
++
++	// What the operator returns isn't used
++	if( !ctx->type.dataType.IsPrimitive() )
++		ctx->bc.Instr(asBC_PopPtr);
++	ReleaseTemporaryVariable(ctx->type, &ctx->bc);
++
++	const int typeId = engine->GetTypeIdFromDataType(asCDataType::CreateType(ot, false));
++	for( asUINT p = base->properties.GetLength(); p < ot->properties.GetLength(); p++ )
++	{
++		asCObjectProperty *prop = ot->properties[p];
++		const bool isObject = prop->type.IsObject() && !prop->type.IsObjectHandle();
++		const bool isHandle = !isObject && !prop->type.IsPrimitive();
++		asCDataType dt = prop->type;
++		dt.MakeReference(false);
++		dt.MakeReadOnly(false);
++
++		// First from the member of the right object, to the stack or for a primitive to a variable, then to the one of the left
++		int value = isObject ? 0 : AllocateVariable(dt, true);
++		for( int n = 0; n < 2; n++ )
++		{
++			ctx->bc.InstrSHORT(asBC_PSF, (short)object[n]);
++			ctx->bc.Instr(asBC_RDSPtr);
++			ctx->bc.InstrSHORT_DW(asBC_ADDSi, (short)prop->byteOffset, typeId);
++			if( isObject )
++			{
++				if( prop->type.IsReference() || (prop->type.GetTypeInfo()->flags & asOBJ_REF) )
++					ctx->bc.Instr(asBC_RDSPtr);
++			}
++			else if( isHandle )
++			{
++				// The variable holds the object while the handle that is replaced is released
++				void *handleType = prop->type.IsFuncdef() ? (void*)&engine->functionBehaviours : (void*)prop->type.GetTypeInfo();
++				if( n == 0 )
++				{
++					ctx->bc.Instr(asBC_RDSPtr);
++					ctx->bc.InstrSHORT(asBC_PSF, (short)value);
++				}
++				ctx->bc.InstrPTR(asBC_REFCPY, handleType);
++				if( n == 1 )
++					ctx->bc.Instr(asBC_PopPtr);
++			}
++			else
++			{
++				ctx->bc.Instr(asBC_PopRPtr);
++				const int size = dt.GetSizeInMemoryBytes();
++				if( n == 0 )
++					ctx->bc.InstrSHORT(size == 1 ? asBC_RDR1 : size == 2 ? asBC_RDR2 : size == 4 ? asBC_RDR4 : asBC_RDR8, (short)value);
++				else
++					ctx->bc.InstrSHORT(size == 1 ? asBC_WRTV1 : size == 2 ? asBC_WRTV2 : size == 4 ? asBC_WRTV4 : asBC_WRTV8, (short)value);
++			}
++		}
++
++		if( isObject )
++		{
++			asCExprValue left, right;
++			left.Set(dt);
++			right.Set(dt);
++			PerformAssignment(&left, &right, &ctx->bc, node);
++			if( left.dataType.IsObject() || left.dataType.IsFuncdef() )
++				ctx->bc.Instr(asBC_PopPtr);
++			ReleaseTemporaryVariable(left, &ctx->bc);
++		}
++		else
++			ReleaseTemporaryVariable(value, &ctx->bc);
++	}
++
++	// The value of the expression is the object that was assigned to
++	ctx->bc.InstrSHORT(asBC_PSF, (short)object[1]);
++	ctx->bc.Instr(asBC_RDSPtr);
++	ctx->type.Set(asCDataType::CreateType(ot, false));
++	ctx->type.isLValue = true;
++	for( int n = 0; n < 2; n++ )
++		if( isTemporary[n] )
++		{
++			asSDeferredParam defer;
++			defer.argNode = 0;
++			defer.argType = expr[n]->type;
++			defer.argType.SetVariable(expr[n]->type.dataType, object[n], true);
++			defer.argInOutFlags = asTM_INOUTREF;
++			defer.origExpr = 0;
++			ctx->deferredParams.PushLast(defer);
++		}
++
++	return true;
++}
++
+ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExprContext *rctx, asCScriptNode *lexpr, asCScriptNode *rexpr, eTokenType op, asCScriptNode *opNode)
+ {
+ 	// Don't allow any operators on expressions that take address of class method
+@@ -10381,6 +10533,10 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 			return -1;
+ 		}
+
++		// Zodiac (altered source): one that the class inherits, and the members that it doesn't know
++		if( op == ttAssignment && CompileInheritedAssignment(opNode, lctx, rctx, ctx) )
++			return 0;
++
+ 		// Check for overloaded assignment operator
+ 		if( CompileOverloadedDualOperator(opNode, lctx, rctx, false, ctx) )
+ 		{
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -355,6 +355,7 @@ protected:
+ 	void PrepareOperand(asCExprContext *ctx, asCScriptNode *node);
+ 	void PrepareForAssignment(asCDataType *lvalue, asCExprContext *rvalue, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr = 0);
+ 	int  PassCopiedObjectByHandle(int funcId, asCByteCode *bc); // Zodiac (altered source)
++	bool CompileInheritedAssignment(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx); // Zodiac (altered source)
+ 	int  PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node);
+ 	bool IsVariableInitialized(asCExprValue *type, asCScriptNode *node);
+ 	void Dereference(asCExprContext *ctx, bool generateCode);

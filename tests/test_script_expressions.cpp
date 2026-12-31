@@ -16,6 +16,7 @@
 // - A script function that takes any number of arguments, which is refused (cmake/patches/angelscript-variadic-script.patch).
 // - The engine's own copies of a dictionary_value (cmake/patches/angelscript-auxiliary-copy.patch).
 // - What such a copy leaves when the opAssign of a member or an element throws (cmake/patches/angelscript-stopped-copy.patch).
+// - An assignment between objects of a class that inherits its opAssign (cmake/patches/angelscript-inherited-assignment.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -1047,6 +1048,136 @@ kept n,o;copied q;q.n=9;try{o.d["k"]=q;note("bad");}catch{note("a");}q.n=1;o.d["
 b.first.n=1;b.second.n=2;a=b;e.l[1].n=5;d=e;i[1].d.first.n=6;h=i;note(""+a.a+a.b+a.second.n+a.c+a.s+d.b+d.l[1].n+d.l[2].n+h[1].d.first.n+h[2].a);
 }
 )","120truetrue 0000 10300 20 10 1200 1200 a 221 1225x25463");
+}
+
+TEST_CASE("an assignment with an inherited opAssign copies the members that it does not know")
+{
+// They kept their values, though the engine's own copies of the same objects copied them. Every line of a script ends in ok(), which counts.
+const std::string classes=R"(
+int g_done=0;
+void ok(bool good){++g_done;if(!good)note("bad"+g_done);}
+funcdef int number();
+int one(){return 1;}
+int two(){return 2;}
+enum colour{red,green}
+class weapon{int damage=1;weapon(){}weapon(int n){damage=n;}weapon& opAssign(const weapon&in o){damage=o.damage;return this;}}
+class armour{int strength=1;string name=text(1);}
+class enemy{int health=1;int calls=0;enemy& opAssign(const enemy&in o){if(o.health==5)throw("five");health=o.health;++calls;return this;}}
+class boss:enemy{
+int rage=1;double x=1;bool on;int8 small=1;uint16 middle=1;float f=1;int64 large=1;colour c=red;string name=text(1);
+weapon sword;armour coat;weapon@ spare;number@ counted;array<int> list={1};dictionary stock;dictionary_value any=1;private int hidden=1;
+void fill(int n){health=n;rage=n;x=n+0.5;on=true;small=int8(-n);middle=uint16(n);f=n;large=n;c=green;name=text(n);sword.damage=n;coat.strength=n;coat.name=text(n);
+@spare=weapon(n);@counted=two;list={n,n};stock["k"]=n;any=n;hidden=n;}
+bool same(const boss&in o)const{return health==o.health&&rage==o.rage&&x==o.x&&on==o.on&&small==o.small&&middle==o.middle&&f==o.f&&large==o.large&&c==o.c&&name==o.name
+&&sword.damage==o.sword.damage&&coat.strength==o.coat.strength&&coat.name==o.coat.name&&spare is o.spare&&counted is o.counted
+&&list.length()==o.list.length()&&list[0]==o.list[0]&&list !is o.list&&int(stock["k"])==int(o.stock["k"])&&int(any)==int(o.any)&&hidden==o.hidden;}
+void take(const boss&in o){this=o;}boss@ self(){return this;}
+}
+class giant:boss{int size=1;string cry=text(1);bool same_giant(const giant&in o)const{return same(o)&&size==o.size&&cry==o.cry;}}
+boss made(int n){boss b;b.fill(n);return b;}
+boss@ handle(int n){boss b;b.fill(n);return b;}
+)";
+const auto count=[&](const std::string& body,int checks,const std::string& more={}){
+const std::string once=std::to_string(checks);
+expect(classes+more+"void run(){boss a;a.fill(2);\n"+body+"}\nvoid main(){for(int i=0;i<2;++i){g_done=0;run();note(\"\"+g_done);}}",once+" "+once);
+};
+// Variables, handles, values of functions, and the assignment as an expression.
+count(R"(
+boss b;b=a;ok(b.same(a)&&b.calls==1&&a.calls==0);
+boss c,d;d=c=a;ok(d.same(a)&&c.same(a));(c=a).rage=7;ok(c.rage==7&&a.rage==2);
+const boss@ steady=a;boss e;e=steady;ok(e.same(a));
+boss@ h=a;boss f;f=h;ok(f.same(a));boss@ g=f;g=made(3);ok(f.rage==3&&f.name==text(3)&&f.sword.damage==3);
+f=handle(4);ok(f.rage==4&&f.name==text(4)&&f.spare.damage==4);
+g_boss=a;ok(g_boss.same(a));g_boss=g_other;ok(g_boss.same(g_other)&&g_boss.rage==4);
+boss i;i.take(a);ok(i.same(a));i=i;ok(i.rage==2&&i.list[1]==2&&i.name==text(2)&&int(i.any)==2);i=i.self();ok(i.rage==2&&i.list[1]==2);
+b=yes()?a:c;ok(b.same(a));b=yes()?made(9):c;ok(b.rage==9&&b.sword.damage==9);(yes()?b:c)=a;ok(b.same(a));b=made(3)=a;ok(b.same(a));
+for(int n=0;n<4;++n){b=made(n);ok(b.rage==n&&b.health==n);}
+)",20,"boss g_boss;boss g_other=made(4);");
+// Members, properties, elements and output arguments.
+count(R"(
+holder h;h.own=a;ok(h.own.same(a));h.held=a;ok(h.held.same(a));h.hand=a;ok(h.hand.same(a));h[2]=made(8);ok(h[2].rage==8);
+h.own=h.got;ok(h.own.rage==3&&h.own.name==text(3));h.own=h.held;ok(h.own.same(a));h.at[1]=made(7);ok(h.hand.rage==7);
+array<boss> l(3);l[0]=a;l[1]=l[0];ok(l[1].same(l[0])&&l[0].same(a));l[2]=made(4);ok(l[2].rage==4);
+array<boss@> k={a,boss()};k[1]=a;ok(k[1].same(a)&&k[1] !is a);
+dictionary d;d.set("k",a);boss b;ok(d.get("k",b)&&b.same(a));d["m"]=a;boss c;d.get("m",c);ok(c.same(a));boss e;e=cast<boss>(d["m"]);ok(e.same(a));
+boss o;give(o);ok(o.rage==6&&o.name==text(6)&&o.calls==1);give(l[1]);ok(l[1].rage==6&&l[1].list[0]==6);give(h.own);ok(h.own.rage==6);give(h.hand);ok(h.hand.rage==6);
+)",17,R"(
+class holder{
+boss own;boss@ held=boss();private boss@ kept=boss();
+boss@ hand{get{return kept;}set{@kept=value;}}
+boss got{get{return made(3);}}
+boss@ opIndex(int i){return kept;}
+boss@ get_at(int i) property{return kept;}
+}
+void give(boss&out o){o=made(6);}
+)");
+// Several levels of inheritance: what is copied is what the class of the variable has. A mixin's opAssign, and classes with other copies.
+count(R"(
+giant p,q;p.fill(2);p.size=2;p.cry=text(2);q=p;ok(q.same_giant(p));boss b;b=p;ok(b.same(p));boss@ h=q;h=made(7);ok(q.rage==7&&q.health==7&&q.size==2);
+enemy e;e.health=9;b=e;ok(b.health==9&&b.rage==2);b.fill(3);b.opAssign(a);ok(b.health==2&&b.rage==3&&b.name==text(3));e=a;ok(e.health==2);
+own o,r;o.rage=3;o.health=4;r=o;ok(r.rage==30&&r.health==1);
+bare s,t;s.health=4;t=s;ok(t.health==4&&t.calls==1);
+over u,v;u.k=2;u.j=3;u.s=text(3);v=u;ok(v.k==2&&v.j==3&&v.s==text(3));
+by_handle w,x;w.k=2;w.j=3;w.s=text(3);x=w;ok(x.k==2&&x.j==3&&x.s==text(3));
+none y,z;y.k=2;y.j=3;z=y;ok(z.k==0&&z.j==3);
+hidden_copy m,n;m.rage=5;m.health=3;n=m;ok(n.rage==5&&n.health==3);
+added aa,ab;aa.k=1;aa.j=1;ab.k=2;ab.j=2;aa+=ab;ok(aa.k==3&&aa.j==1);aa=ab;ok(aa.k==2&&aa.j==2);
+no_copy ac=given_copy();ok(ac.k==4&&ac.j==5&&ac.s==text(6));ok(g_no_copy.k==4&&g_no_copy.j==5&&g_no_copy.s==text(6));
+)",16,R"(
+class adding{int k=1;adding& opAssign(const adding&in o){k=o.k;return this;}adding& opAddAssign(const adding&in o){k+=o.k;return this;}}
+class added:adding{int j=1;}
+// Without a copy constructor, a variable that starts with another object is made and then assigned.
+class no_copy:adding{int j=1;string s;no_copy(){}no_copy(const no_copy&in) delete;}
+no_copy@ given_copy(){no_copy c;c.k=4;c.j=5;c.s=text(6);return c;}
+no_copy g_no_copy=given_copy();
+class own:enemy{int rage=1;own& opAssign(const own&in o){rage=o.rage*10;return this;}}
+class bare:enemy{void f(){}}
+mixin class copying{mixed& opAssign(const mixed&in o){k=o.k;return this;}}
+class mixed:copying{int k=1;}
+class over:mixed{int j=1;string s;}
+class handled{int k=1;handled& opAssign(const handled@&in o){k=o.k;return this;}}
+class by_handle:handled{int j=1;string s;}
+class nothing_back{int k=0;void opAssign(const nothing_back&in o){}}
+class none:nothing_back{int j=1;}
+class hidden_copy:enemy{int rage=1;hidden_copy(){}hidden_copy(int n){rage=n;}}
+)");
+// An exception ends it where it is thrown, in its own words.
+count(R"(
+array<boss> l(1);boss b;b.fill(3);l[0]=b;a.health=5;
+try{b=a;ok(false);}catch{ok(exception_info()=="five"&&b.rage==3&&b.health==3);}
+try{l[0]=a;ok(false);}catch{ok(exception_info()=="five"&&l[0].rage==3);}
+try{b=handle(5);ok(false);}catch{ok(b.rage==3);}
+try{b=made(5);ok(false);}catch{ok(b.rage==3);}
+boss@ none;try{b=none;ok(false);}catch{ok(exception_info()=="Null pointer access"&&b.rage==3&&b.calls==0);}try{none=b;ok(false);}catch{ok(exception_info()=="Null pointer access");}
+last c,d;c.any.k=9;c.after=2;c.before=2;try{d=c;ok(false);}catch{ok(exception_info()=="nine"&&d.before==2&&d.after==1);}
+)",7,R"(
+class nine{int k=1;nine& opAssign(const nine&in o){if(o.k==9)throw("nine");k=o.k;return this;}}
+class last:enemy{int before=1;nine any;int after=1;}
+)");
+// Everything made is destroyed once.
+expect(R"(
+int g_alive=0;
+final class part{int n;part(int k=1){n=k;++g_alive;}part(const part&in o){n=o.n;++g_alive;}~part(){--g_alive;}part& opAssign(const part&in o){if(o.n==5)throw("five");n=o.n;return this;}}
+class enemy{part first;enemy& opAssign(const enemy&in o){first=o.first;return this;}}
+final class boss:enemy{part second;part@ third=part(2);string s=text(1);boss@ self(){return this;}}
+boss made(int n){boss b;b.first.n=n;b.second.n=n;@b.third=part(n);return b;}
+void change(boss&out o){o=made(4);}
+void run(){
+boss a,b;b=a;b=made(3);b=b;b=b.self();(b=a)=made(4);array<boss> l(2);l[0]=made(6);l[1]=l[0];change(l[0]);change(a);dictionary d;d["a"]=a;d.get("a",b);b=cast<boss>(d["a"]);
+note(""+a.second.n+b.third.n+l[0].second.n+l[1].third.n);
+for(int i=0;i<2;++i){try{a=made(5);note("bad");}catch{note("a");}a.first.n=7;try{l[1]=a=made(5);note("bad");}catch{note("b");}boss c;c.second.n=5;try{b=c;note("bad");}catch{note("c");}}
+}
+void main(){run();note(""+g_alive);run();note(""+g_alive);}
+)","4446 a b c a b c 0 4446 a b c a b c 0");
+refuse("class enemy{int k;enemy& opAssign(const enemy&in o){return this;}}class boss:enemy{int j;}void main(){boss a;const boss b;b=a;}","Reference is read-only");
+// An error before it does not give another one at the assignment.
+ScriptFixture fixture;
+asIScriptModule* const module=fixture.engine->GetModule("source",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("source",R"(class enemy{int k;enemy& opAssign(const enemy&in o){return this;}}class boss:enemy{int j;}void show(boss@ b){}
+void main(){boss a,b;int c="x";show(a=b);})")>=0);
+CHECK(module->Build()<0);
+CHECK(fixture.messages.contains("'const string' to 'int'"));
+CHECK_FALSE(fixture.messages.contains("signatures"));
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")

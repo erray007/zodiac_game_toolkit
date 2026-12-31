@@ -76,6 +76,8 @@ string reason = exception_info();
 }
 ```
 
+A class that has no `opAssign` of its own but inherits one, such as `class boss : enemy`, is copied whole all the same: `b = a` between two `boss` objects runs the `opAssign` of `enemy` and then copies the members that `boss` adds. Writing the call yourself, `b.opAssign(a)`, runs that method alone.
+
 [Back to contents](#contents)
 
 ### class array
