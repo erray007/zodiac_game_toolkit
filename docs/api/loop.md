@@ -407,7 +407,7 @@ wait(5);
 }
 ```
 
-An exception in a constructor can leave an object without some of its members. When a string, an array or another object is among the missing ones, the destructor does not run, as it could not use it. When only numbers and handles are missing, the destructor does run, and finds `0` and `null` in them. For a class with a base class, each of the two destructors runs or does not run by this rule, for all members its class has, the inherited ones included.
+An exception in a constructor can leave an object without some of its members. When a string, an array or another object is among the missing ones, the destructor does not run, as it could not use it. When only numbers and handles are missing, the destructor does run, and finds `0` and `null` in them. For a class with a base class, each of the two destructors runs or does not run by this rule, for all members its class has, the inherited ones included. If the constructor has stored a handle to the object somewhere, the object can still be used, but using a missing string, array or other object in it, also by copying the object, throws `Null pointer access`. A method that the constructor calls before it has made such a member gets the same exception.
 
 [Back to contents](#contents)
 

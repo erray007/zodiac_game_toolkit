@@ -1,0 +1,104 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-called-reference.patch.
+
+A member of a class that is an object, such as a string, is missing until the constructor has made it: a method that the constructor calls can read it
+too early, and an object that the constructor has stored somewhere stays without it when an exception ends the constructor. A call on such a member
+was a null pointer access, but as an argument the null pointer reached the function: a crash. So did the engine's own copy of the object.
+- asBC_RDSPtr, which reads the member's pointer, ends with the same exception. A handle can be null, so the instruction has a mark, in a part of it
+  that was unused, when it reads an object: AddReferences sets it by the type of the member that asBC_ADDSi before it names. That happens when
+  a function is compiled and when it is loaded, and the mark is not saved, so the bytecode is the same as before.
+- CopyFromAs raises the exception for a member that is missing in one of the two objects.
+The interpreter looks at the mark only when the pointer is null; reading members takes the same time as before.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -3101,7 +3101,10 @@ static const void *const dispatch_table[256] = {
+ 		{
+ 			// The pointer must not be null
+ 			asPWORD a = *(asPWORD*)l_sp;
+-			if( a == 0 )
++			// Zodiac (altered source): nor the one read, if it is an object that is a member of a class (asCScriptFunction::AddReferences marks these).
++			// The object is missing when the constructor has not made it: not yet, or because an exception ended it
++			asPWORD value = 0;
++			if( a == 0 || ((value = *(asPWORD*)a) == 0 && asBC_WORDARG0(l_bc)) )
+ 			{
+ 				m_regs.programPointer    = l_bc;
+ 				m_regs.stackPointer      = l_sp;
+@@ -3111,7 +3114,7 @@ static const void *const dispatch_table[256] = {
+ 				return;
+ 			}
+ 			// Pop an address from the stack, read a pointer from that address and push it on the stack
+-			*(asPWORD*)l_sp = *(asPWORD*)a;
++			*(asPWORD*)l_sp = value;
+ 		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+diff --git a/angelscript/source/as_scriptfunction.cpp b/angelscript/source/as_scriptfunction.cpp
+--- a/angelscript/source/as_scriptfunction.cpp
++++ b/angelscript/source/as_scriptfunction.cpp
+@@ -1155,6 +1155,20 @@ bool asCScriptFunction::IsSignatureExceptNameAndReturnTypeEqual(const asCArray<a
+ 	return true;
+ }
+
++// Zodiac (altered source): is the address that this asBC_ADDSi gives that of a script class's member that is an object?
++static bool ReadsObjectMember(asCScriptEngine *engine, const asDWORD *addSi)
++{
++	const asCObjectType *type = engine->GetObjectTypeFromTypeId(asBC_INTARG(addSi));
++	if( type == 0 || !(type->flags & asOBJ_SCRIPT_OBJECT) )
++		return false;
++
++	const int offset = asBC_SWORDARG0(addSi);
++	for( asUINT n = 0; n < type->properties.GetLength(); n++ )
++		if( type->properties[n]->byteOffset == offset )
++			return type->properties[n]->type.IsObject() && !type->properties[n]->type.IsObjectHandle();
++	return false;
++}
++
+ // internal
+ void asCScriptFunction::AddReferences()
+ {
+@@ -1199,10 +1213,22 @@ void asCScriptFunction::AddReferences()
+
+ 		// Go through the byte code and add references to all resources used by the function
+ 		asCArray<asDWORD> &bc = scriptData->byteCode;
++		asDWORD *member = 0; // Zodiac (altered source): the asBC_ADDSi just before the instruction
+ 		for( asUINT n = 0; n < bc.GetLength(); n += asBCTypeSize[asBCInfo[*(asBYTE*)&bc[n]].type] )
+ 		{
++			asDWORD *before = member;
++			member = 0;
+ 			switch( *(asBYTE*)&bc[n] )
+ 			{
++			// Zodiac (altered source): reading a member that is an object, and no handle, is marked in the instruction's unused part. The mark is not
++			// saved: the function of a script loaded from bytecode gets it here too
++			case asBC_ADDSi:
++				member = &bc[n];
++				break;
++			case asBC_RDSPtr:
++				asBC_WORDARG0(&bc[n]) = before && ReadsObjectMember(engine, before) ? 1 : 0;
++				break;
++
+ 			// Object types
+ 			case asBC_OBJTYPE:
+ 			case asBC_FREE:
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -995,7 +995,17 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 					{
+ 						int r;
+ 						if( prop->type.IsReference() || (prop->type.GetTypeInfo()->flags & asOBJ_REF) )
++						{
++							// Zodiac (altered source): one of them is missing when its constructor was ended by an exception
++							if( *src == 0 || *dst == 0 )
++							{
++								asIScriptContext *ctx = asGetActiveContext();
++								if( ctx )
++									ctx->SetException(TXT_NULL_POINTER_ACCESS);
++								return asERROR;
++							}
+ 							r = CopyObject(*src, *dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
++						}
+ 						else
+ 							r = CopyObject(src, dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
+ 						if( r < 0 )

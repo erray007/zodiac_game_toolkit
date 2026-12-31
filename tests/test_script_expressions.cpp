@@ -21,6 +21,7 @@
 // - Copies that only fail at run time, of arrays with objects that cannot be copied (cmake/patches/angelscript-copy-exception.patch).
 // - A cast by an operator that returns a reference, or of a reference to a handle (cmake/patches/angelscript-cast-reference.patch).
 // - The call of a function handle that is a reference parameter (cmake/patches/angelscript-called-reference.patch).
+// - Reading a member that the constructor has not made (cmake/patches/angelscript-missing-member.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -1184,6 +1185,81 @@ try{@p=cast<body>(d["c"]);note("bad");}catch{note("c");}
 void main(){run();run();note(""+g_alive);}
 )","83 8 83 8true true0 83 3333 93 093 53535353553 33330 no 53 6 22 Null pointer access 333333 33 33 83330833333 3343 c 83 8 83 8true true0 83 3333 93 093 53535353553 33330 no 53 6 22 Null pointer access 333333 33 33 83330833333 3343 c 0");
 refuse("class body{}class enemy{body kept;const body& opCast()const{return kept;}}void main(){enemy e;body@ p=cast<body>(e);}","No conversion from 'const body@' to 'body@' available.");
+}
+
+TEST_CASE("a member that the constructor has not made is a null pointer access")
+{
+// As an argument the null pointer reached the function, and as a part of a copied object the opAssign: a crash.
+const std::string script=R"(
+bool g_throw=true;
+body@ g_kept;
+int keep(body@ o){if(g_throw)@g_kept=o;return 7;}
+string checked(int n){if(g_throw)throw("no");return text(n);}
+class part{int n=6;string s=text(2);int more(){return n+1;}}
+class body{
+int kept=keep(this);
+string s=checked(1);
+part p=part();
+array<int> l={1,2};
+dictionary d={{"a",1}};
+dictionary_value v=1;
+part@ handle=part();
+int number=4;
+int by_name(){return number_in(s);}
+int by_index(int i){return l[i];}
+}
+class boss:body{string t="b";}
+class owner{body b;}
+void take_text(const string&in s){}
+void take_value(string s){}
+void take_part(const part&in o){}
+void take_part_value(part o){}
+void take_handle(part@ o){}
+void take_list(const array<int>&in o){}
+void fill(string&out s){s="new";}
+void main(){
+try{body o;note("made");}catch{note(exception_info());}
+body@ g=g_kept;note(""+g.kept+g.number+(g.handle is null)+(g is null));
+)";
+const std::vector<std::string> uses{"take_text(g.s);","take_value(g.s);","string t=g.s;","string t=\"a\"+g.s;","string t=g.s+\"a\";","g.s=\"a\";","g.s+=\"a\";","bool b=g.s==\"a\";","int n=g.s.length();","int n=number_in(g.s);","fill(g.s);",
+"take_part(g.p);","take_part_value(g.p);","take_handle(g.p);","part@ o=g.p;","part o=g.p;","g.p=part();","int n=g.p.n;","g.p.n=1;","int n=g.p.more();","take_text(g.p.s);",
+"take_list(g.l);","g.l=array<int>(3);","int n=g.l[0];","foreach(int n:g.l){}","array<int>@ l=g.l;","g.d[\"a\"]=1;","g.v=2;","int n=int(g.v);","dictionary d=g.d;",
+"int n=g.by_name();","int n=g.by_index(0);","array<string> l={g.s};","array<string> l;l.insert_last(g.s);","string t=yes()?g.s:g.p.s;","dictionary d;d.set(\"a\",g.s);"};
+std::string body=script;
+std::string notes="no 70truefalse";
+for(const std::string& use:uses){
+body+="try{"+use+"note(\"done: "+std::to_string(&use-uses.data())+"\");}catch{note(exception_info());}\n";
+notes+=" Null pointer access";
+}
+// The numbers and the handles of such an object can still be used, and a whole object can take their place.
+body+="g.number=5;@g.handle=part();note(\"\"+g.number+g.handle.n);g_throw=false;body w;note(\"\"+w.by_name()+w.p.n+w.l[1]+int(w.v)+w.handle.n);\n";
+notes+=" 56 16216";
+// Copies that the engine and the compiler make.
+for(const std::string use:{"w=g;","g=w;","body c=g;","array<body> l={g};","array<body> l;l.insert_last(g);","array<body> l(2);l[1]=g;","dictionary d;d[\"a\"]=g;","dictionary d;d.set(\"a\",g);"}){
+body+="try{"+use+"note(\"done\");}catch{string e=exception_info();note(e==\"Null pointer access\"||e==\"An exception occurred in a nested call\"?\"copy\":e);}\n";
+notes+=" copy";
+}
+body+="note(\"\"+w.by_name());}";
+notes+=" 1";
+expect(body,notes);
+// Also in a base class, in an object that is a member itself, and in a method that the constructor calls too early.
+expect(R"(
+bool g_throw=true;
+string checked(){if(g_throw)throw("no");return text(1);}
+class base{string s=checked();int look(){return number_in(s);}}
+base@ g_base;holder@ g_holder;
+class derived:base{string t=text(2);derived(){@g_base=this;super();}int both(){return number_in(t);}}
+class holder{int kept;base b;holder(){@g_holder=this;b=base();}}
+class early{
+int first=look();string s=text(3);string plain;
+int look(){try{return number_in(s);}catch{note(exception_info());}try{s="a";note("done");}catch{note(exception_info());}return plain.length();}
+}
+void main(){
+try{derived d;}catch{note(exception_info());}
+if(g_base !is null){try{note(""+g_base.look());}catch{note(exception_info());}try{note(""+cast<derived>(g_base).both());}catch{note(exception_info());}}
+g_throw=false;early e;note(""+e.first+number_in(e.s));
+}
+)","no Null pointer access 2 Null pointer access Null pointer access 03");
 }
 
 TEST_CASE("an opAssign can take a reference to a handle")
