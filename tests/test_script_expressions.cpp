@@ -7,6 +7,7 @@
 // - An opAssign that a class gets from a mixin class (cmake/patches/angelscript-mixin-assignment.patch).
 // - Copies of an object of a class that cannot be copied (cmake/patches/angelscript-not-copyable.patch).
 // - Named arguments in another order than the parameters (cmake/patches/angelscript-named-arguments.patch).
+// - An output argument that is a virtual property with a handle (cmake/patches/angelscript-property-assignment.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -625,6 +626,65 @@ expect(script+"void main(){array<string> l(2);array<pair> q(1);pair p;made m;joi
 expect(script+"void main(){note(derived(1).s);made x(c:text(1)+\"\",a:text(2),b:text(3)+\"\");note(x.s);made@ y=made(b:text(1)+\"\",c:text(2),a:text(3)+\"\");note(y.s);pair o(k:number(3)+1);note(shown(o));for(int i=0;i<3;++i)note(strings(text(i),c:text(1)+\"\",b:text(2)));}","2 3 1 2 3 1 3 1 2 4 0 2 1 1 2 1 2 2 1");
 // An exception in one of them destroys the others once.
 expect(script+"pair@ none;string fails(int n){return none.s+n;}void main(){for(int i=0;i<3;++i)try{note(strings(b:text(1)+\"\",c:text(2),a:i==1?text(3):fails(i)));}catch{note(\"caught\");}}","caught 3 1 2 caught");
+}
+
+TEST_CASE("an output argument is copied into the object of a virtual property that gives a handle, and the handle is released")
+{
+// Each weapon counts itself, and the engine's debug build stops when a temporary variable is left. Without a class derived from it, no player
+// waits for the garbage collector.
+const std::string script=R"(
+int g_alive=0;
+final class weapon{
+int power=0;string s;
+weapon(){++g_alive;}
+weapon(int p){++g_alive;power=p;s=text(p);}
+weapon(const weapon&in o){++g_alive;power=o.power;s=o.s;}
+~weapon(){--g_alive;}
+$
+}
+class player{
+weapon@ kept=weapon(1);array<int>@ list=array<int>();array<string> strings;
+weapon@ hand{get{return kept;}set{@kept=value;}}
+weapon@ fresh{get{return weapon(2);}}
+weapon@ get_at(int i)property{return kept;}
+weapon@ get_opIndex(const string&in i)property{return kept;}
+array<int>@ numbers{get{return list;}set{@list=value;}}
+array<string>@ words{get{return strings;}}
+}
+player@ g_player;
+player@ found(){return g_player;}
+bool find(weapon&out w,int p){w=weapon(p);return true;}
+string& named(weapon&out w,int p){w=weapon(p);return g_notes;}
+void fill(array<int>&out a){a={1,2,3};}
+void fill(array<string>&out a,int n){a={text(n),text(n)};}
+void power(player@ p){note(""+p.kept.power+(p.kept.s==text(p.kept.power)));}
+void all(){
+player p;@g_player=p;weapon@ first=p.kept;
+find(p.hand,3);power(p);
+if(find(p.at[2],4))power(p);
+find(p[text(1)],5);power(p);
+find(found().hand,6);power(p);
+int length=named(p.hand,7).length();power(p);
+find(p.fresh,8);power(p);
+find(found()[text(p.at[1].power)],9);power(p);
+for(int i=0;i<3;++i)find(p.hand,i);power(p);
+p.hand=weapon(3);power(p);
+find(p.kept,4);power(p);
+note(""+(first is p.kept));
+fill(p.numbers);fill(found().numbers);fill(p.words,2);fill(found().words,3);
+note(""+p.list.length()+p.strings.length()+(p.strings[1]==text(3)));
+@g_player=null;
+}
+void main(){all();note(""+g_alive);}
+)";
+// The class's own opAssign, whatever it returns, and the engine's.
+for(const char* const assignment:{"weapon& opAssign(const weapon&in o){power=o.power;s=o.s;return this;}","weapon@ opAssign(const weapon&in o){power=o.power;s=o.s;return this;}","weapon opAssign(const weapon&in o){power=o.power;s=o.s;return this;}","void opAssign(const weapon&in o){power=o.power;s=o.s;}","int opAssign(const weapon&in o){power=o.power;s=o.s;return 5;}",""}){
+std::string whole=script;
+whole.replace(whole.find('$'),1,assignment);
+expect(whole,"3true 4true 5true 6true 7true 7true 9true 2true 3true 4true true 32true 0");
+}
+// It is released once, too, when the assignment throws.
+expect("int g_alive=0;class weapon{weapon(){++g_alive;}~weapon(){--g_alive;}weapon& opAssign(const weapon&in o){throw(\"no\");return this;}}class player{weapon@ hand{get{return weapon();}}}void find(weapon&out w){}\nvoid main(){for(int i=0;i<3;++i)try{player p;find(p.hand);}catch{note(exception_info()+g_alive);}}","no0 no0 no0");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")

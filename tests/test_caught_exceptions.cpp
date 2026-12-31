@@ -290,7 +290,7 @@ int number_of(const mark&in a,mark b){return a.number;}
 string cut(const string&in joined,int n){return text(n);}
 )";
 // Virtual properties and index accessors that lead to the element of an array: view_mark, view_thing and view_text. Those with an index get it
-// as a number, a string or an object by value, and none looks at it.
+// as a number, a string or an object by value, and none looks at it. One of a view_thing gives a handle to the element.
 std::string views()
 {
 std::string all;
@@ -303,6 +303,7 @@ all+=type+" get_it() const property"+read+"void set_it(const "+type+"&in v) prop
 all+=type+" get_at(int i) const property"+read+"void set_at(int i,const "+type+"&in v) property"+write;
 all+=type+" get_by(const string&in i) const property"+read+"void set_by(const string&in i,"+type+" v) property"+write;
 all+=type+" get_of(thing i) const property{i=thing(9);return held[0];}\nvoid set_of(thing i,"+type+"&in v) property{i=thing(9);held[0]=v;}\n";
+if(type=="thing")all+="thing@ get_own() property"+read+"void set_own(thing@ v) property"+write;
 all+=type+" get_opIndex(int i) const property"+read+"void set_opIndex(int i,const "+type+"&in v) property"+write+"}\n";
 }
 return all;
@@ -946,7 +947,7 @@ const auto behind=[&](const std::string& text,std::function<void(Frame&)> evalua
 return Target{made.text+text,[first=made.evaluate,evaluate=std::move(evaluate)](Frame& frame){first(frame);evaluate(frame);}};
 };
 switch(below(5)){
-case 0:return behind(".it",[](Frame&){});
+case 0:return behind(kind==kind_thing&&chance(60)?".own":".it",[](Frame&){});
 case 1:{
 const Expression index=expression(kind_text,depth-1);
 return behind(".by["+index.text+"]",[=](Frame& frame){index.evaluate(frame);});

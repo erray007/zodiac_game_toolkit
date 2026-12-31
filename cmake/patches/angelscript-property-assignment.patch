@@ -1,0 +1,35 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-named-arguments.patch.
+
+find(p.hand), where the argument is an output argument (&out) and hand a virtual property that gives a handle, assigns to the object of the handle.
+When the class of the object has an opAssign, script class or registered type such as array<int>, the variable that held the handle was forgotten,
+because the assignment puts the reference that the opAssign returned in its place: the object was never released, and a debug build of the engine
+stopped at an assertion. DoAssignment now releases it at the end of the expression, as a call of a method does with its object.
+2.40.0 has the fault too.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -10405,11 +10405,22 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 			}
+ 		}
+
++		// Zodiac (altered source): a class's own opAssign leaves the reference that it returns, and not the variable that holds the handle to the object
++		asCExprValue object = lctx->type;
+ 		PerformAssignment(&lctx->type, &rctx->type, &ctx->bc, opNode);
+
+ 		ReleaseTemporaryVariable(rctx->type, &ctx->bc);
+
+ 		ctx->type = lctx->type;
++		if( object.isTemporary && !(ctx->type.isTemporary && ctx->type.stackOffset == object.stackOffset) )
++		{
++			asSDeferredParam defer;
++			defer.argNode = 0;
++			defer.argType = object;
++			defer.argInOutFlags = asTM_INOUTREF;
++			defer.origExpr = 0;
++			ctx->deferredParams.PushLast(defer);
++		}
+ 	}
+
+ 	return 0;
