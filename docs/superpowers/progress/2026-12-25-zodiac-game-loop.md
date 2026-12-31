@@ -781,6 +781,14 @@ So the code is not slower in general. What slowed the two processes is not known
 
 Found on the way, a gap in CI that is still to be closed: the build of main that the benchmark compares with uses the AngelScript sources of the branch, patches included (`FETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK` in "Build main's bench"; `gate-replica`, `bench-ab` and `placement-study` do the same for another commit). A patch that slows the engine down does not show there. So far this was measured only on the development machine. Main's bench has to be built with main's own patches.
 
+2026-12-31, the second review, of 698430f..8b0c596: ready. All findings are cured and no regression was found. Copies in 32 kinds of classes and 18 ways of copying are now the same from source and from bytecode. It found three more older faults, which are being fixed together with the classes that cannot be copied:
+
+1. Important: named arguments written in another order than the parameters, `greet(how:name(1),who:name(2)+name(3))`, use freed memory when they need temporary objects. A release crashes.
+2. An `&out` argument by value, written into a virtual property that holds a handle, leaks one object.
+3. A copy constructor that takes a handle, `enemy(enemy@ o)`, crashes when such an object is passed by value.
+
+Some changes to the new code also survived the tests and get tests of their own.
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
