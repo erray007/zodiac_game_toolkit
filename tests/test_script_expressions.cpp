@@ -1469,6 +1469,12 @@ kept n,o;copied q;q.n=9;try{o.d["k"]=q;note("bad");}catch{note("a");}q.n=1;o.d["
 b.first.n=1;b.second.n=2;a=b;e.l[1].n=5;d=e;i[1].d.first.n=6;h=i;note(""+a.a+a.b+a.second.n+a.c+a.s+d.b+d.l[1].n+d.l[2].n+h[1].d.first.n+h[2].a);
 }
 )","120truetrue 0000 10300 20 10 1200 1200 a 221 1225x25463");
+// Also when the array grows for the elements.
+expect(R"(
+class part{int n;part& opAssign(const part&in o){n=o.n;throw("t");return this;}}
+class listed{array<part> l;int k;}
+void main(){listed a,b;b.l.resize(1);b.k=5;try{a=b;note("bad");}catch{note("a");}note(""+a.k);}
+)","a 0");
 }
 
 TEST_CASE("an assignment with an inherited opAssign copies the members that it does not know")
