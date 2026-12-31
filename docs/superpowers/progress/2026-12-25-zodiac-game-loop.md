@@ -829,6 +829,24 @@ Open, for the owner: when a class has its own `opAssign` and another class deriv
 
 2026-12-31, looked at for the owner: `b=a`, `dictionary.get("k",b)` and `v[0]=a` lose the derived members; `boss c=a`, storing in a dictionary, copying a whole dictionary or array and `insert_last` do not. The untouched 2.39.0 gives the same results with NVGT's own dictionary and array source (NVGT itself was not run). Decided by the owner: copy the derived members too, but if that slows things down much, leave it as it is in NVGT. It is measured before it is taken.
 
+2026-12-31, written: b84b02b..fc46c4a, 19 commits, 43 patches in all. CI and the review are still to come.
+
+- The six faults found by comparing with 2.40.0 are fixed, and so are all findings of the last review. A script function with `...` is a compile error now. Two more crashes were met on the way and fixed: the engine's own copy of what holds a `dictionary_value`, and the garbage collector at a `dictionary_value` that was never made.
+- Assigning an object of a derived class copies all of it now. It costs nothing beyond the members that are copied: 18 ns before and 31 ns now with numbers (an `opAssign` written by hand: 35 ns), 18 and about 120 ns with numbers, a string and an object (by hand: about 127 ns). Classes that are not concerned compile to the same bytecode. So it is taken. The value of `a=b` is a `boss&` now, no longer an `enemy&`.
+- Native calls on Linux are faster: whether a call needs anything special is decided once, 774 bytes are no longer cleared at each call, and the registers lie near the state in memory. Against main, on Linux: geometric mean 1.043 before and 0.904 now, `math_hypot` 1.069 and 0.958, `random_choice` 1.029 and 0.851. What the interpreter's other patches cost is about 1.3 % on average, for stopping a script on abort.
+- What a game developer can notice besides: when a class's `opAssign` throws, `insert_last`, `insert_at`, the array's constructor with a value and `dictionary.set` add nothing (an array kept a half-made element before), and a copy ends at the `opAssign` that threw.
+- A limit that remains and is in the docs: `=` between arrays of objects that hold a non-empty array of uncopyable objects can change the left array in part.
+- Local results: 55 of 55 tests in debug and in release, 118 tests of the tools, 14 test programs clean under AddressSanitizer. The bytecode of the benches, of a whole game and of 885 other scripts is the same as before. Bytecode exchange with two older engines was tried with 2,021 scripts: no new crash. The Windows build was compiled but not run.
+
+Older faults met on the way, being fixed next as a last small batch:
+
+1. `cast<y>(q)` where `opCast` returns `y&` reads past the stack.
+2. A function handle that is a reference parameter (`fn@&in g`) crashes when it is called directly.
+3. An object that its constructor stored somewhere before throwing has null members, and reading one crashes.
+4. Loading bytecode with a shared class whose `opAssign` is deleted, next to a module that defines it, stops at an assertion.
+
+`test_pack_mount` fails now and then because its limit of 30 s is measured by the wall clock, and other programs slowed it to 42 s here. It is to measure its own processor time; the limit stays.
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
