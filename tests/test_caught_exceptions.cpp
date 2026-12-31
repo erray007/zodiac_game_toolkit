@@ -11,7 +11,8 @@
 //   on the stack, reference types with destructors, handles, strings, arrays and temporary objects, and exceptions from script functions,
 //   constructors, native functions and the engine itself (null handles, divisions, powers, indexes) at random places, also in the middle of an
 //   expression: in conditional expressions passed by value, in output arguments, in arguments with the names of their parameters and in another
-//   order, in && and || and in the conditions of loops. What is read and
+//   order, in && and || and in the conditions of loops; also in a class's own conversions and in an opAssign that the engine calls when it
+//   copies an object or an array. What is read and
 //   what an output argument is written to can be a virtual property, with and without an index. Each script is generated together with a C++
 //   function that does the same on C++ objects, whose lifetimes the compiler takes care of. Between any two statements both write down which
 //   objects are alive. Then the script runs a few times more and is stopped each time at another step, also in a destructor, or suspended
@@ -286,6 +287,30 @@ int get(){return zero;}
 plain only_plain;
 plain@ maybe_plain(int site){if(pick(site))return null;return only_plain;}
 array<int>@ maybe_zeros(int site){if(pick(site))return null;return zeros;}
+// Ways to a thing(n) through a conversion or a copy of the engine's own.
+class wrapper
+{
+int number;
+int site;
+wrapper(int n,int s){number=n;site=s;}
+thing@ opImplCast(){mark b(7);thing a(number);risk(site);return a;}
+}
+thing@ given(thing@&in v){return v;}
+thing@ converted_thing(int n,int site){return given(wrapper(n,site));}
+thing@ held_thing(int n,int site){dictionary d;@d["a"]=wrapper(n,site);return cast<thing>(d["a"]);}
+thing@ got_thing(int n,int site){dictionary d;@d["a"]=wrapper(n,site);thing@ a=thing(7);d.get("a",@a);return a;}
+class part{int site=-1;part& opAssign(const part&in other){thing b(7);if(other.site>=0)risk(other.site);site=other.site;return this;}}
+class boxed
+{
+mark seal(8);
+part first;
+thing kept=thing(3);
+dictionary_value any=thing(4);
+void fill(int n,int s){seal=mark(n);first.site=s;kept=thing(n);any=thing(n);}
+thing@ unpacked(int n){if(seal.number!=n||cast<thing>(any).number!=n)throw("not copied");return kept;}
+}
+thing@ boxed_thing(int n,int site){boxed a,b;a.fill(n,site);b=a;return b.unpacked(n);}
+thing@ listed_thing(int n,int site){array<boxed> a(2),b;a[1].fill(n,site);b=a;return b[1].unpacked(n);}
 int number_of(const mark&in a,mark b){return a.number;}
 string cut(const string&in joined,int n){return text(n);}
 )";
@@ -318,11 +343,12 @@ explicit Forms(bool line_cues=true)
 add_types(fixture.engine);
 REQUIRE(fixture.engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES,!line_cues)>=0);
 }
-// The copy constructor of a thing takes a constant reference, or this.
-void build(const std::string& body,const std::string& copied="const thing&in")
+// The copy constructor and the opAssign of a thing take a constant reference, or these.
+void build(const std::string& body,const std::string& copied="const thing&in",const std::string& assigned="const thing&in")
 {
 std::string types(prelude);
 types.replace(types.find("const thing&in other"),14,copied);
+types.replace(types.find("opAssign(const thing&in")+9,14,assigned);
 modules=zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,types+views()+body);
 }
 // Runs "void main()" of one of the three, or another function. The world then ends with the result and what is still alive.
@@ -1179,7 +1205,10 @@ if(choice==2||choice==3){
 if(const Variable* variable=find(kind,true,false))return {variable->name,[place=variable->place](Frame& frame){return frame.places[static_cast<std::size_t>(place)];}};
 return {"make_"+name+start+end,risky};
 }
-if(choice==4)return {"make_"+name+list({{"n",n.text},{"site",s.text}}),risky};
+if(choice==4){
+const std::vector<std::string> ways{"converted_","held_","got_","boxed_","listed_"};
+return {(kind==kind_thing&&chance(70)?ways[static_cast<std::size_t>(below(static_cast<int>(ways.size())))]:"make_")+name+list({{"n",n.text},{"site",s.text}}),risky};
+}
 if(choice==8&&kind==kind_mark){
 if(chance(50))return {"marks_of"+start+end+"[1-divisor("+s.text+")]",risky};
 return {"maybe_thing"+start+end+".member",[=](Frame& frame){
@@ -1677,7 +1706,7 @@ std::vector<std::shared_ptr<Function>> functions;
 const std::string source=Generator(seed).generate(functions);
 // A third without line cues: then no instruction parts one statement from the next.
 Forms forms(seed%3!=0);
-forms.build(source,seed%4==1?"thing@":seed%4==2?"const thing@&in":"const thing&in");
+forms.build(source,seed%4==1?"thing@":seed%4==2?"const thing@&in":"const thing&in",seed%5==1?"thing@&in":seed%5==2?"const thing@&in":"const thing&in");
 ++totals.scripts;
 for(std::uint32_t run=0;run<8;++run){
 World expected;
