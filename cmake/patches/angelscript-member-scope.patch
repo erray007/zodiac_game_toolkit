@@ -1,0 +1,40 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-any-argument.patch.
+
+The expressions that the members of a class are declared with are compiled after the code of the constructor and run before it. They saw the local
+variables of the constructor: with "int x=1;int k=x;" and a local variable x, k got what the memory of that variable happened to hold, and with a string
+or an object the script read one that did not exist. Local variables are not seen any more. The constructor's parameters, which have their values then,
+still are.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -685,6 +685,19 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
+ {
+ 	asASSERT( m_classDecl );
+
++	// Zodiac (altered source): the expressions that the members are declared with don't see the local variables of the constructor, which
++	// have no value yet
++	asCVariableScope *origVariables = variables;
++	asCVariableScope parameters(0);
++	for( asCVariableScope *scope = variables; scope; scope = scope->parent )
++		for( asUINT n = 0; n < scope->variables.GetLength(); n++ )
++		{
++			const sVariable *v = scope->variables[n];
++			if( v->stackOffset <= 0 && v->name != "return" )
++				parameters.DeclareVariable(v->name.AddressOf(), v->type, v->stackOffset, v->onHeap);
++		}
++	variables = &parameters;
++
+ 	// Initialize each member in the order they were declared
+ 	for( asUINT n = 0; n < outFunc->objectType->properties.GetLength(); n++ )
+ 	{
+@@ -784,6 +797,8 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
+ #endif
+ 		}
+ 	}
++
++	variables = origVariables; // Zodiac (altered source)
+ }
+
+ // Entry

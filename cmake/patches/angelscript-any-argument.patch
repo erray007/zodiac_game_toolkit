@@ -1,0 +1,56 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-plain-calls.patch.
+
+A function that returns a reference may return one to an argument, so the objects that the call makes for its parameters live until the statement ends.
+AngelScript left out those for a parameter of any type (?&in) and destroyed them right after the call. The call of the destructor uses the register that
+still held the returned reference: d["a"]=d["b"]="x"+n; read the value of d["b"] from an address that was none, and the program ended. They are now kept
+like the others, and destroyed before these, so that the bytecode of a statement that doesn't use the reference stays as it was.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -13178,6 +13178,9 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
+ 	// Parameters that are sent by reference should be assigned
+ 	// to the evaluated expression if it is an lvalue
+
++	// Zodiac (altered source): objects for parameters of any type live as long as the others when a reference is returned, and are the first to go
++	asCArray<asSDeferredParam> ofAnyType;
++
+ 	// Evaluate the arguments from last to first
+ 	int n = (int)args.GetLength() - 1;
+ 	for( ; n >= 0; n-- )
+@@ -13189,7 +13192,9 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
+ 		// All &out arguments must be deferred, except if the argument is clean, in which case the actual reference was passed in to the function
+ 		// If deferAll is set all objects passed by reference or handle must be deferred
+ 		if( (descr->parameterTypes[realParamIdx].IsReference() && (descr->inOutFlags[realParamIdx] & asTM_OUTREF) && !args[realParamIdx]->isCleanArg) ||
+-			(descr->parameterTypes[realParamIdx].IsObject() && deferAll && (descr->parameterTypes[realParamIdx].IsReference() || descr->parameterTypes[realParamIdx].IsObjectHandle())) )
++			// Zodiac (altered source): the type of the argument counts for a parameter of any type
++			((descr->parameterTypes[realParamIdx].IsObject() || (descr->parameterTypes[realParamIdx].GetTokenType() == ttQuestion && args[n]->type.dataType.IsObject())) &&
++			 deferAll && (descr->parameterTypes[realParamIdx].IsReference() || descr->parameterTypes[realParamIdx].IsObjectHandle())) )
+ 		{
+ 			asASSERT( !(descr->parameterTypes[realParamIdx].IsReference() && (descr->inOutFlags[realParamIdx] == asTM_OUTREF) && !args[realParamIdx]->isCleanArg) || args[realParamIdx]->origExpr );
+
+@@ -13204,7 +13209,7 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
+ 				outParam.argInOutFlags = descr->inOutFlags[realParamIdx];
+ 				outParam.origExpr = args[n]->origExpr;
+
+-				ctx->deferredParams.PushLast(outParam);
++				(descr->parameterTypes[realParamIdx].GetTokenType() == ttQuestion && descr->inOutFlags[realParamIdx] == asTM_INREF ? ofAnyType : ctx->deferredParams).PushLast(outParam);
+ 			}
+ 		}
+ 		else
+@@ -13221,6 +13226,14 @@ void asCCompiler::AfterFunctionCall(int funcID, asCArray<asCExprContext*> &args,
+ 		}
+ 		args[n]->deferredParams.SetLength(0);
+ 	}
++
++	// Zodiac (altered source)
++	if( ofAnyType.GetLength() )
++	{
++		for( asUINT m = 0; m < ctx->deferredParams.GetLength(); m++ )
++			ofAnyType.PushLast(ctx->deferredParams[m]);
++		ctx->deferredParams = ofAnyType;
++	}
+ }
+
+ void asCCompiler::ProcessDeferredParams(asCExprContext *ctx, bool processOnlyOutRef)

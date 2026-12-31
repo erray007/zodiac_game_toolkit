@@ -1,0 +1,163 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-member-scope.patch.
+
+A constructor that initializes a string or another member of a value type in one path of an 'if', and changes it in a loop, a switch or a part of an
+expression that isn't always evaluated in the other, was refused: if(c)s="a";else for(int i=0;i<3;i++)s+="x"; . In the other path the member now starts
+as it is declared, before the code of that path. That also goes for a compound assignment on its own, which made the member where it stood, so that code
+before it in that path read a member that did not exist.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -146,8 +146,8 @@ void asCCompiler::Reset(asCBuilder *in_builder, asCScriptCode *in_script, asCScr
+
+ 	byteCode.ClearAll();
+ 	m_initializedProperties.SetLength(0);
+-	m_constructedProperties.SetLength(0); // Zodiac (altered source)
+ 	m_declaredProperties.SetLength(0); // Zodiac (altered source)
++	m_elsePath = 0; // Zodiac (altered source)
+ 	m_propertyAccessCount.EraseAll();
+ }
+
+@@ -680,8 +680,8 @@ void asCCompiler::CompileMemberInitializationCopy(asCByteCode* bc)
+ 	}
+ }
+
+-// Zodiac (altered source): only is the one member to initialize, or null for all that the code of the constructor doesn't
+-void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults, asCObjectProperty *only)
++// Zodiac (altered source): only holds the members to initialize, or is null for all that the code of the constructor doesn't
++void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults, const asCArray<asCObjectProperty*> *only)
+ {
+ 	asASSERT( m_classDecl );
+
+@@ -704,7 +704,7 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
+ 		asCObjectProperty *prop = outFunc->objectType->properties[n];
+
+ 		// Don't compile additional member initialization if it has already been explicitly initialized in the body
+-		if (only ? prop != only : engine->ep.memberInitMode == 1 && m_initializedProperties.IndexOf(prop) >= 0 && m_declaredProperties.IndexOf(prop) < 0)
++		if (only ? !only->Exists(prop) : engine->ep.memberInitMode == 1 && m_initializedProperties.IndexOf(prop) >= 0 && m_declaredProperties.IndexOf(prop) < 0)
+ 			continue;
+
+ 		// Check if the property has an initialization expression
+@@ -5150,6 +5150,12 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
+ 		m_hasReturned = origHasReturned;
+ 		m_propertyAccessCount = origPropertyAccessCount;
+
++		// Zodiac (altered source): the code of this path may need members that the other path initializes to start as they are declared
++		asSElsePath path;
++		path.outer = m_elsePath;
++		path.initialized = &initializedProperties1;
++		m_elsePath = &path;
++
+ 		int afterElse = 0;
+ 		if( !hasReturn1 )
+ 		{
+@@ -5166,6 +5172,26 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
+ 		asCByteCode elseBC(engine);
+ 		CompileStatement(inode->lastChild, &hasReturn2, &elseBC);
+
++		// Zodiac (altered source): their initialization comes before the code of this path, where a call to super() in it has not been made and
++		// the members that it assigns are not initialized
++		m_elsePath = path.outer;
++		if( path.declared.GetLength() )
++		{
++			const bool isConstructorCalled = m_isConstructorCalled;
++			const asCMap<asCObjectProperty*, asUINT> propertyAccessCount = m_propertyAccessCount;
++			m_isConstructorCalled = origIsConstructorCalled;
++			CompileMemberInitialization(bc, true, &path.declared);
++			CompileMemberInitialization(bc, false, &path.declared);
++			m_isConstructorCalled = isConstructorCalled;
++			m_propertyAccessCount = propertyAccessCount;
++
++			for( asUINT n = 0; n < path.declared.GetLength(); n++ )
++			{
++				m_declaredProperties.RemoveValue(path.declared[n]);
++				m_initializedProperties.PushLast(path.declared[n]);
++			}
++		}
++
+ 		// Add byte code for the else statement
+ 		LineInstr(bc, inode->lastChild->tokenPos);
+ 		bc->AddCode(&elseBC);
+@@ -10405,36 +10431,23 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 				// then compile the assignment as initialization instead of a normal assignment
+ 				// TODO: Need to keep track of the code path, as the initialization may have been in a different if-else scope
+ 				// Zodiac (altered source): a compound assignment reads the member, and one that isn't always evaluated leaves it as it is, so for these
+-				// the member starts as it is declared, and the assignment is a normal one. A value of an object type that the other path of an 'if' has
+-				// initialized cannot be made twice, so it is made here
++				// the member starts as it is declared, and the assignment is a normal one. It does so when the constructor starts, but a value of an
++				// object type that the other path of an 'if' has initialized cannot be made twice, so that one does so when this path starts
+ 				bool isInitialized = prop == 0 || m_initializedProperties.IndexOf(prop) >= 0 || m_declaredProperties.IndexOf(prop) >= 0;
+ 				const bool isUsed = !isInitialized && IsAssignmentUsed(opNode);
+ 				const bool isConditional = isUsed && IsAssignmentConditional(opNode);
+ 				if (!isInitialized && (op != ttAssignment || isConditional))
+ 				{
+-					if (!prop->type.IsObject() || !(prop->type.GetTypeInfo()->flags & asOBJ_VALUE) || m_constructedProperties.IndexOf(prop) < 0)
+-						m_declaredProperties.PushLast(prop);
+-					else if (continueLabels.GetLength() > 0)
+-						Error(TXT_CANNOT_INIT_MEMBERS_IN_LOOPS, opNode);
+-					else if (breakLabels.GetLength() > 0)
+-						Error(TXT_CANNOT_INIT_MEMBERS_IN_SWITCH, opNode);
+-					else if (isConditional)
+-					{
+-						asCString msg;
+-						msg.Format(TXT_BOTH_CONDITIONS_MUST_INIT_MEMBER_s, prop->name.AddressOf());
+-						Error(msg, opNode);
+-					}
+-					else
+-					{
+-						m_initializedProperties.PushLast(prop);
+-						CompileMemberInitialization(&ctx->bc, true, prop);
+-						CompileMemberInitialization(&ctx->bc, false, prop);
+-					}
++					asSElsePath *path = prop->type.IsObject() && (prop->type.GetTypeInfo()->flags & asOBJ_VALUE) ? m_elsePath : 0;
++					while (path && !path->initialized->Exists(prop))
++						path = path->outer;
++					if (path)
++						path->declared.PushLast(prop);
++					m_declaredProperties.PushLast(prop);
+ 					isInitialized = true;
+ 				}
+ 				if (!isInitialized)
+ 				{
+-					m_constructedProperties.PushLast(prop);
+ 					m_initializedProperties.PushLast(prop);
+
+ 					// Give an error if the initialization is happening inside a loop or switch statement
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -270,6 +270,14 @@ struct asSFailedMatch
+ 		func(func), reason(reason), arg(asUINT(-1)), argName(argName) { }
+ };
+
++// Zodiac (altered source): the 'else' of an 'if' in a constructor
++struct asSElsePath
++{
++	asSElsePath                         *outer;
++	const asCArray<asCObjectProperty*>  *initialized; // by the other path of the 'if'
++	asCArray<asCObjectProperty*>         declared;    // start as they are declared when this path starts
++};
++
+ class asCCompiler
+ {
+ public:
+@@ -335,7 +343,7 @@ protected:
+ 	int  CompileArgumentList(asCScriptNode *node, asCArray<asCExprContext *> &args, asCArray<asSNamedArgument> &namedArgs);
+ 	int  CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExprContext*> &args, int funcId, asCObjectType *type, asCArray<asSNamedArgument> *namedArgs = 0);
+ 	int  CompileVariableAccess(const asCString &name, const asCString &scope, asCExprContext *ctx, asCScriptNode *errNode, bool isOptional = false, asCObjectType *objType = 0);
+-	void CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults, asCObjectProperty *only = 0); // Zodiac (altered source): only
++	void CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults, const asCArray<asCObjectProperty*> *only = 0); // Zodiac (altered source): only
+ 	void CompileMemberInitializationCopy(asCByteCode* bc);
+ 	bool CompileAutoType(asCDataType &autoType, asCExprContext &compiledCtx, asCScriptNode *exprNode, asCScriptNode *errNode);
+ 	bool CompileInitialization(asCScriptNode *node, asCByteCode *bc, const asCDataType &type, asCScriptNode *errNode, int offset, asQWORD *constantValue, EVarGlobOrMem isVarGlobOrMem, asCExprContext *preCompiled = 0);
+@@ -464,8 +472,8 @@ protected:
+ 	bool                         m_isConstructorCalled;
+ 	bool                         m_hasReturned;
+ 	asCArray<asCObjectProperty*> m_initializedProperties; // Doesn't hold reference
+-	asCArray<asCObjectProperty*> m_constructedProperties; // Zodiac (altered source): those that some path of the code initializes. Doesn't hold reference
+ 	asCArray<asCObjectProperty*> m_declaredProperties;    // Zodiac (altered source): those that start as they are declared, whatever the code does. Doesn't hold reference
++	asSElsePath                 *m_elsePath;              // Zodiac (altered source): the innermost 'else' that is being compiled, or null
+ 	asCArray<asSNameSpace*>      m_namespaceVisibility;
+ 	asCMap<asCObjectProperty*, asUINT> m_propertyAccessCount; // Doesn't hold reference
+ 	asCMap<asCObjectProperty*, asCScriptNode*> m_inheritedPropertyAccess; // Doesn't hold reference

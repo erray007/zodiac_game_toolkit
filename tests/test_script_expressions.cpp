@@ -23,6 +23,9 @@
 // - The call of a function handle that is a reference parameter (cmake/patches/angelscript-called-reference.patch).
 // - Reading a member that the constructor has not made (cmake/patches/angelscript-missing-member.patch).
 // - The value of an assignment that makes a member in a constructor, and compound ones (cmake/patches/angelscript-chained-initialization.patch).
+// - An object given to a parameter of any type of a function that returns a reference (cmake/patches/angelscript-any-argument.patch).
+// - A member declared with an expression in which a name is also a constructor's local variable (cmake/patches/angelscript-member-scope.patch).
+// - A member that one path of an if initializes and the other changes in a loop or conditionally (cmake/patches/angelscript-else-member.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -1719,6 +1722,7 @@ std::string with_false;
 bool only_constructor=false;
 };
 constexpr std::string_view member_types=R"(
+int g_number=4;
 class part{int v=1;part(){}part(int n){v=n;}}
 class own{int v=1;own(){}own(int n){v=n;}own(const own&in o){v=o.v;}own& opAssign(const own&in o){v=o.v;return this;}own& opAssign(int n){v=n;return this;}own& opAddAssign(int n){v+=n;return this;}int get()const{return v;}}
 class odd{int v=1;int opAssign(int n){v=n;return n*2;}}
@@ -1921,6 +1925,196 @@ const auto constructor=[](const std::string& members,const std::string& code){re
 refuse(constructor("int k;int j;","for(int i=0;i<n;++i)k=j=i;"),"Can't initialize the members in loops");
 refuse(constructor("int j=1;","if(c)j=n;"),"Both conditions must initialize member 'j'");
 refuse(constructor("int j=1;int k;","note(\"\"+j);k=j=n;"),"The member 'j' is accessed before the initialization");
-refuse(constructor("string k;","if(c)k=\"c\";else for(int i=0;i<n;++i)k+=\"b\";"),"Can't initialize the members in loops");
-refuse(constructor("string k;string l;","if(c){k=\"c\";l=k;}else l=c?(k=\"b\"):\"d\";"),"Both conditions must initialize member 'k'");
+refuse(constructor("string k;","if(c)k=\"c\";else for(int i=0;i<n;++i)k=\"b\";"),"Can't initialize the members in loops");
+}
+
+namespace {
+// What the functions below return. They take an object of any type, which the caller has to destroy after them.
+struct Sink{
+int number=0;
+Sink* self=this;
+int taken=0;
+};
+Sink the_sink;
+int string_type=0;
+void take(Sink& sink,const void* any,int type){sink.taken+=type==string_type?static_cast<int>(static_cast<const zodiac::String*>(any)->bytes().size()):-1;}
+void register_sink(asIScriptEngine* engine)
+{
+the_sink=Sink{};
+the_sink.self=&the_sink;
+string_type=engine->GetTypeInfoByName("string")->GetTypeId();
+constexpr Sink& (*object)(Sink*,const void*,int)=[](Sink* sink,const void* any,int type)->Sink&{take(*sink,any,type);return *sink;};
+constexpr int& (*number)(Sink*,const void*,int)=[](Sink* sink,const void* any,int type)->int&{take(*sink,any,type);return sink->number;};
+constexpr Sink*& (*reference)(Sink*,const void*,int)=[](Sink* sink,const void* any,int type)->Sink*&{take(*sink,any,type);return sink->self;};
+constexpr Sink* (*handle)(Sink*,const void*,int)=[](Sink* sink,const void* any,int type)->Sink*{take(*sink,any,type);return sink;};
+constexpr double (*fraction)(Sink*,const void*,int)=[](Sink* sink,const void* any,int type)->double{take(*sink,any,type);return 2.5;};
+constexpr const zodiac::String& (*same)(const void*,int)=[](const void* any,int)->const zodiac::String&{return *static_cast<const zodiac::String*>(any);};
+constexpr const zodiac::String& (*last)(int,const void*,int,const zodiac::String&)=[](int,const void*,int,const zodiac::String& text)->const zodiac::String&{return text;};
+REQUIRE(engine->RegisterObjectType("sink",0,asOBJ_REF|asOBJ_NOCOUNT)>=0);
+REQUIRE(engine->RegisterObjectProperty("sink","int number",asOFFSET(Sink,number))>=0);
+REQUIRE(engine->RegisterObjectProperty("sink","int taken",asOFFSET(Sink,taken))>=0);
+REQUIRE(engine->RegisterObjectMethod("sink","sink &object(const ?&in)",asFUNCTION(object),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("sink","sink &opShl(const ?&in)",asFUNCTION(object),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("sink","int &number_of(const ?&in)",asFUNCTION(number),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("sink","int &opIndex(const ?&in)",asFUNCTION(number),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("sink","sink@ &reference(const ?&in)",asFUNCTION(reference),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("sink","sink@ handle(const ?&in)",asFUNCTION(handle),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("sink","double fraction(const ?&in)",asFUNCTION(fraction),asCALL_CDECL_OBJFIRST)>=0);
+REQUIRE(engine->RegisterObjectMethod("sink","sink &every(const ?&in ...)",asFUNCTION(+[](asIScriptGeneric* call){
+Sink* const sink=static_cast<Sink*>(call->GetObject());
+for(int n=0;n<call->GetArgCount();++n)take(*sink,call->GetArgAddress(static_cast<asUINT>(n)),call->GetArgTypeId(static_cast<asUINT>(n)));
+call->SetReturnAddress(sink);
+}),asCALL_GENERIC)>=0);
+REQUIRE(engine->RegisterGlobalFunction("const string &same(const ?&in)",asFUNCTION(same),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalFunction("const string &last(int,const ?&in,const string &in)",asFUNCTION(last),asCALL_CDECL)>=0);
+REQUIRE(engine->RegisterGlobalProperty("sink the_sink",&the_sink)>=0);
+}
+}
+
+TEST_CASE("a function that returns a reference can take an object that the call makes for a parameter of any type")
+{
+// The object was destroyed before the reference was read, from the register that the call of the destructor uses too: a crash.
+SUBCASE("a dictionary's values"){
+expect(R"(
+class own{int v=1;own(){}own(int n){v=n;}}
+string of(const dictionary_value&in a){return string(a);}
+void main(){
+int n=3;
+dictionary d;
+d["a"]=d["b"]=d["c"]="x"+n;
+note(string(d["a"])+string(d["b"])+string(d["c"]));
+dictionary_value i,j;
+i=j=text(n);
+note(number_in(string(i))+","+number_in(string(j)));
+note(string(j="y"+n)+string(j));
+note(yes()?string(j="z"+n):"no");
+note(of(d["b"]=text(4))==text(4)?"same":"other");
+i=(j="v"+n);
+note(string(i));
+i=j=own(n);
+note(""+cast<own>(i).v);
+@i=@j=own(n+1);
+note(""+cast<own>(i).v);
+i=j=array<int>(n);
+note(""+cast<array<int>>(i).length());
+i=j=n+0.5;
+note(""+double(i));
+array<dictionary_value> a(2);
+a[0]=a[1]="w"+n;
+note(string(a[0]));
+}
+)","x3x3x3 3,3 y3y3 z3 same v3 3 4 3 3.5 w3");
+}
+SUBCASE("functions of the application"){
+expect(R"(
+void main(){
+string s="ab";
+int n=3;
+the_sink.taken=0;
+note(""+the_sink.object(s+n).taken);
+the_sink.object(s+n).object(s+n+n).object(n).number=5;
+note(the_sink.taken+","+the_sink.number);
+note(""+(the_sink<<s+n<<n+s).taken);
+the_sink.number_of(s+n)=7;
+note(""+(the_sink.number_of(s+n)+the_sink[s+n]));
+the_sink[n+s]+=1;
+note(""+the_sink.number);
+note(""+the_sink.reference(s+n).number);
+sink@ other=the_sink.reference(s+n);
+note(""+other.handle(s+n).number);
+note(""+the_sink.fraction(s+n));
+note(""+the_sink.every(s+n,s+n+n,n).every(s+n).number);
+the_sink.object(s+n);
+note(""+the_sink.taken);
+}
+)","3 9,5 15 14 8 8 8 2.5 8 51",register_sink);
+}
+SUBCASE("a reference to the object itself"){
+expect(R"(
+void main(){
+string s="ab";
+note(same(s+1));
+note(same(s+1)+same(s+2)+same(same(s+3)+"c"));
+note(last(1,s+4,s+5)+last(2,s+6,s));
+string kept=same(text(5));
+note(""+number_in(kept));
+}
+)","ab1 ab1ab2ab3c ab5ab 5",register_sink);
+}
+}
+
+TEST_CASE("the value that a member is declared with does not see the local variables of a constructor")
+{
+// One with the name of a global variable or a member was taken instead, before it had a value: what the memory happened to hold.
+check_members({
+{"int x=1;int k=x;","int x=7;","k","1","1"},
+{"int x=1;int k=x+n_of();int n_of(){return x;}","int x=7;x+=n;","k","2","2"},
+{"int k=g_number;","int g_number=7;","k","4","4"},
+{"int x=1;int k=x;","int j=0;for(int x=5;x<7;++x)j+=x;","k","1","1"},
+{"int x=1;int k=x;","if(c){int x=7;x+=1;}","k","1","1"},
+{"string x=\"m\";string k=x+\"1\";","string x=text(n);","k","m1","m1"},
+{"own x=own(5);int k=x.v;","own x(9);","k","5","5"},
+{"own x=own(5);own@ k=x;","own@ x=own(9);","k.v","5","5"},
+{"array<int> x={4,5};array<int> k={x[1],x.length()};","array<int> x={1};","k[0]+k[1]*10","25","25"},
+{"int x=1;int k=x;","int k=7;","k","1","1"},
+{"int x=1;op@ k=function(a){return a+twice(2);};","int a=7;","k(2)","6","6"},
+{":own int x=2;int k=x;","int x=7;super(x);","k*10+v","27","27",true},
+});
+refuse("class box{int k=y;box(){int y=7;}}void main(){}","No matching symbol 'y'");
+}
+
+TEST_CASE("a path of an if can change a member in a loop or conditionally when the other path initializes it")
+{
+// Neither path can make the member for the other, so in the one that changes it, it starts as it is declared.
+SUBCASE("loops, conditions and switches"){
+check_members({
+{"string k;","if(c)k=\"a\";else for(int i=0;i<3;i++)k+=\"x\";","k","a","xxx"},
+{"string k=\"d\";","if(c)k=\"a\";else for(int i=0;i<3;i++)k+=\"x\";","k","a","dxxx"},
+{"string k=\"d\";","if(c)for(int i=0;i<3;i++)k+=\"x\";else k=\"a\";","k","dxxx","a"},
+{"string k=\"d\";","if(c)k=\"a\";else{int i=0;while(i<n){k+=\"x\";++i;}}","k","a","dxxx"},
+{"string k=\"d\";","if(c)k=\"a\";else{int i=0;do{k+=i;++i;}while(i<n);}","k","a","d012"},
+{"string k=\"d\";","if(c)k=\"a\";else switch(n){case 3:k+=\"x\";break;default:k+=\"y\";}","k","a","dx"},
+{"string k=\"d\";","if(c)k=\"a\";else if(n==3)k+=\"x\";","k","a","dx"},
+{"string k=\"d\";","if(c)k=\"a\";else if(n==4)k+=\"x\";","k","a","d"},
+{"string k=\"d\";int j;","if(c){k=\"a\";j=0;}else j=n==3&&(k+=\"x\")==\"dx\"?1:2;","k+j","a0","dx1"},
+{"string k=\"d\";int j;","if(c){k=\"a\";j=0;}else j=n==4&&(k=\"x\")==\"x\"?1:2;","k+j","a0","d2"},
+{"string k=\"d\";string j;","if(c){k=\"a\";j=k;}else j=n==3?(k=\"b\"):\"e\";","k+j","aa","bb"},
+{"string k=\"d\";","if(c)k=\"a\";else{for(int i=0;i<n;++i)k+=\"x\";k=k+\"y\";k=k+\"z\";}k+=\"!\";","k","a!","dxxxyz!"},
+{"string k=\"d\";","if(c)k=\"a\";else{string before=k;for(int i=0;i<n;++i)k+=before;}","k","a","dddd"},
+{"string k=\"d\";","if(c)k=\"a\";else{string before=k;k+=before+1;}","k","a","dd1"},
+{"string k=\"d\";","if(c){k=\"a\";return;}else for(int i=0;i<n;++i)k+=\"x\";k+=\"!\";","k","a","dxxx!"},
+});
+}
+SUBCASE("ifs within ifs"){
+check_members({
+{"string k=\"d\";","if(c)k=\"a\";else if(n==4)k=\"b\";else for(int i=0;i<n;++i)k+=\"x\";","k","a","dxxx"},
+{"string k=\"d\";","if(c)k=\"a\";else if(n==3)for(int i=0;i<n;++i)k+=\"x\";else k=\"b\";","k","a","dxxx"},
+{"string k=\"d\";","if(c)k=\"a\";else if(n==4)for(int i=0;i<n;++i)k+=\"x\";else k=\"b\";","k","a","b"},
+{"string k=\"d\";","if(c)k=\"a\";else{if(n==4)for(int i=0;i<n;++i)k+=\"x\";k+=\"y\";}","k","a","dy"},
+{"string k=\"d\";","if(c)k=\"a\";else{if(n==3){if(n==3)k=\"b\";else for(int i=0;i<n;++i)k+=\"x\";}else k=\"e\";}","k","a","b"},
+{"string k=\"d\";","if(!c){if(n==4)k=\"b\";else for(int i=0;i<n;++i)k+=\"x\";}else{for(int i=0;i<n;++i)k+=\"y\";k=k+1;}","k","dyyy1","dxxx"},
+{"string k=\"d\";string j=\"e\";","if(c){k=\"a\";j=\"b\";}else for(int i=0;i<n;++i){k+=\"x\";j+=k;}","k+j","ab","dxxxedxdxxdxxx"},
+{"string k=\"d\";string j=\"e\";","if(c)k=\"a\";else for(int i=0;i<2;++i)k+=\"x\";if(c)for(int i=0;i<2;++i)j+=k;else j=k;","k+j","aeaa","dxxdxx"},
+});
+}
+SUBCASE("the value that the member is declared with"){
+check_members({
+{"int x=4;string k=text(x)+x;","int x=n;if(c)k=text(x)+x;else{int y=8;string z=text(y);for(int i=0;i<2;++i)k+=z;}","k.length()","64","190"},
+{"string k=sid(sid(\"d\")+sid(\"e\"));","string a=text(1);if(c)k=\"a\";else{string b=text(2);string e=text(3);if(n==3)k+=1;if(number_in(a)+number_in(b)+number_in(e)!=6)k=\"wrong\";}","k","a","de1"},
+{":own string k=\"d\"+v;","if(c)k=\"a\";else for(int i=0;i<2;++i)k+=\"x\";","k","a","d1xx"},
+{":own string k=\"d\";","if(c){k=\"a\";super(n);}else{super(5);for(int i=0;i<2;++i)k+=\"x\";}","k+v","a3","dxx5",true},
+{"dictionary_value k=4;","if(c)k=1;else if(n==3&&int(k=7)==7)n=4;","int(k)","1","7"},
+{"dictionary_value k=4;","if(c)k=1;else if(n==4&&int(k=7)==7)n=3;","int(k)","1","4"},
+});
+}
+SUBCASE("a path that throws"){
+expect(R"(
+class box{
+string k=text(1);
+string j=text(2);
+box(int n){if(n==0)k="a";else{string z=text(n);for(int i=0;i<n;++i){k+=z;if(i==1)throw("stop");}}j=k;}
+}
+void main(){for(int n=0;n<4;++n)try{box b(n);note(""+b.j.length());}catch{note(exception_info());}}
+)","1 126 stop stop");
+}
 }
