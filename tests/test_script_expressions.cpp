@@ -1572,6 +1572,36 @@ for(int i=0;i<2;++i){try{a=made(5);note("bad");}catch{note("a");}a.first.n=7;try
 }
 void main(){run();note(""+g_alive);run();note(""+g_alive);}
 )","4446 a b c a b c 0 4446 a b c a b c 0");
+// The opAssign of the nearest class that has one, when classes further up have one too: "Found more than one matching operator".
+expect(R"(
+class a{int n;a& opAssign(const a&in o){n=o.n;return this;}}
+class b:a{int i;b& opAssign(const b&in o){n=o.n;i=o.i;return this;}}
+class c:b{int j;}
+class nothing_new:b{}
+class d:c{string s;}
+class e:d{int m;e& opAssign(const e&in o){n=o.n;m=o.m;i=7;return this;}}
+class f:e{int z;}
+mixin class copying{mixed& opAssign(const mixed&in o){n=o.n;k=o.k;return this;}}
+class mixed:copying,a{int k;}
+class over:mixed{int j;}
+class over_again:over{}
+void main(){
+c x,y;x.n=1;x.i=2;x.j=3;y=x;note(""+y.n+y.i+y.j);c@ h=x;c made;made=h;note(""+made.n+made.i+made.j);
+nothing_new p,q;p.n=1;p.i=2;q=p;note(""+q.n+q.i);
+d r,t;r.n=1;r.i=2;r.j=3;r.s=text(1);t=r;note(""+t.n+t.i+t.j+number_in(t.s));
+f u,v;u.n=1;u.m=2;u.z=3;u.j=5;v=u;note(""+v.n+v.i+v.j+v.m+v.z);
+over g,k;g.n=1;g.k=2;g.j=3;k=g;note(""+k.n+k.k+k.j);over_again l,m;l.n=1;l.k=2;l.j=3;m=l;note(""+m.n+m.k+m.j);
+c@ w=f();x.n=8;x.i=9;x.j=4;w=x;note(""+w.n+w.i+w.j);
+array<c> o(2);o[0]=x;o[1]=o[0];note(""+o[1].n+o[1].i+o[1].j);
+}
+)","123 123 12 1231 17023 123 123 894 894");
+// The variable that has the object on the right can be one that the left side uses.
+expect(R"(
+class enemy{int k;enemy& opAssign(const enemy&in o){k=o.k;return this;}}
+class boss:enemy{int j;boss(){}boss(int n){k=n;j=n;}boss@ self{get{return this;}}}
+int changed(boss&out o){o=boss(9);return 0;}
+void main(){boss a;array<boss> l(1);l[changed(a)]=boss(3).self;note(""+l[0].k+l[0].j+a.k+a.j);}
+)","3399");
 refuse("class enemy{int k;enemy& opAssign(const enemy&in o){return this;}}class boss:enemy{int j;}void main(){boss a;const boss b;b=a;}","Reference is read-only");
 // An error before it does not give another one at the assignment.
 ScriptFixture fixture;

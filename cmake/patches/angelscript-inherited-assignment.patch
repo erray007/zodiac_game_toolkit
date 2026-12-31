@@ -9,6 +9,9 @@ a copy of each member that its class does not have. The copies stand in the byte
 handle or a type that needs no call; a nested call for the whole object cost five times as much. Only instructions and functions that every script
 could use before are in it. The value of the expression is the object that was assigned to.
 
+The operator is the one of the nearest class that has one for its own type, as in the engine's copies. When a class further up had one too, both were
+found and the assignment did not compile: "Found more than one matching operator". 2.40.0 does the same.
+
 As before, the inherited opAssign alone runs in b.opAssign(a), and in b=e when e is only an enemy. A class that has its own opAssign, that inherits
 none, or that adds no member keeps its bytecode. 2.40.0 copies a part as 2.39.0 does.
 
@@ -25,7 +28,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  				if (assigned)
  				{
  					// Pop the resulting value
-@@ -10067,6 +10068,157 @@ float fc = from->type.hasLiteralFloat ? from->type.literalFloat : float(ic);
+@@ -10067,6 +10068,174 @@ float fc = from->type.hasLiteralFloat ? from->type.literalFloat : float(ic);
  	}
  }
 
@@ -37,15 +40,29 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 +	asCObjectType *ot = CastToObjectType(lctx->type.dataType.GetTypeInfo());
 +	const int defaultCopy = engine->scriptTypeBehaviours.beh.copy;
 +	if( ot == 0 || !(ot->flags & asOBJ_SCRIPT_OBJECT) || ot->derivedFrom == 0 || ot->beh.copy != defaultCopy ||
-+		lctx->type.isExplicitHandle || lctx->type.dataType.IsObjectConst() ||
++		lctx->type.isExplicitHandle || lctx->type.dataType.IsObjectConst() || engine->ep.disallowValueAssignForRefType ||
 +		rctx->type.dataType.GetTypeInfo() == 0 || !rctx->type.dataType.GetTypeInfo()->DerivesFrom(ot) )
 +		return false;
 +
 +	asCObjectType *base = ot->derivedFrom;
 +	while( base && base->beh.copy == defaultCopy )
 +		base = base->derivedFrom;
-+	if( base == 0 || base->properties.GetLength() == ot->properties.GetLength() )
++	if( base == 0 )
 +		return false;
++
++	// The method of that class. Those of the classes that it derives from in turn, which the class also has, know fewer members
++	int assign = 0;
++	for( asUINT n = 0; n < ot->methods.GetLength() && assign == 0; n++ )
++		if( engine->scriptFunctions[ot->methods[n]]->IsSignatureEqual(engine->scriptFunctions[base->beh.copy]) )
++			assign = ot->methods[n];
++	if( base->properties.GetLength() == ot->properties.GetLength() )
++	{
++		ctx->exprNode = node;
++		int r = CompileOverloadedDualOperator2(node, "opAssign", lctx, rctx, false, ctx, false, asCDataType::CreatePrimitive(ttVoid, false), assign);
++		if( r < 0 )
++			ctx->type.SetDummy();
++		return r != 0;
++	}
 +
 +	if( ProcessPropertyGetAccessor(rctx, node) < 0 || ProcessPropertyGetAccessor(lctx, node) < 0 )
 +	{
@@ -60,8 +77,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 +	for( int n = 0; n < 2; n++ )
 +	{
 +		asCExprValue &type = expr[n]->type;
-+		sVariable *var = type.isVariable ? variables->GetVariableByOffset(type.stackOffset) : 0;
-+		if( !type.isVariable || type.stackOffset <= 0 || (var && var->type.IsReference()) || (type.isTemporary && expr[1-n]->bc.IsVarUsed(type.stackOffset)) )
++		if( !type.isVariable || type.stackOffset <= 0 || (type.isTemporary && expr[1-n]->bc.IsVarUsed(type.stackOffset)) )
 +		{
 +			asCDataType dt = type.dataType;
 +			dt.MakeReference(false);
@@ -85,7 +101,11 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 +	// An earlier error in the function must not change the type of this expression, which would give errors where there are none
 +	const bool hadErrors = hasCompileErrors;
 +	hasCompileErrors = false;
-+	bool isCompiled = CompileOverloadedDualOperator(node, lctx, rctx, false, ctx);
++	ctx->exprNode = node;
++	const int r = CompileOverloadedDualOperator2(node, "opAssign", lctx, rctx, false, ctx, false, asCDataType::CreatePrimitive(ttVoid, false), assign);
++	const bool isCompiled = r != 0;
++	if( r < 0 )
++		ctx->type.SetDummy();
 +	const bool isError = hasCompileErrors;
 +	hasCompileErrors = hadErrors || isError;
 +	if( !isCompiled || isError )
@@ -183,7 +203,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExprContext *rctx, asCScriptNode *lexpr, asCScriptNode *rexpr, eTokenType op, asCScriptNode *opNode)
  {
  	// Don't allow any operators on expressions that take address of class method
-@@ -10381,6 +10533,10 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+@@ -10381,6 +10550,10 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
  			return -1;
  		}
 
@@ -194,9 +214,36 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  		// Check for overloaded assignment operator
  		if( CompileOverloadedDualOperator(opNode, lctx, rctx, false, ctx) )
  		{
+@@ -15846,7 +16019,7 @@ bool asCCompiler::CompileOverloadedDualOperator(asCScriptNode *node, asCExprCont
+ // Returns negative on compile error
+ //         zero on no matching operator
+ //         one on matching operator
+-int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char *methodName, asCExprContext *lctx, asCExprContext *rctx, bool leftToRight, asCExprContext *ctx, bool specificReturn, const asCDataType &returnType)
++int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char *methodName, asCExprContext *lctx, asCExprContext *rctx, bool leftToRight, asCExprContext *ctx, bool specificReturn, const asCDataType &returnType, int onlyMethod)
+ {
+ 	// Find the matching method
+ 	if( lctx->type.dataType.IsObject() &&
+@@ -15866,7 +16039,7 @@ int asCCompiler::CompileOverloadedDualOperator2(asCScriptNode *node, const char
+ 		{
+ 			asCScriptFunction *func = engine->scriptFunctions[ot->methods[n]];
+ 			asASSERT( func );
+-			if( func && func->name == methodName &&
++			if( func && func->name == methodName && (onlyMethod == 0 || func->id == onlyMethod) && // Zodiac (altered source)
+ 				(!specificReturn || func->returnType == returnType) &&
+ 				func->parameterTypes.GetLength() == 1 &&
+ 				(!isConst || func->IsReadOnly()) )
 diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
 --- a/angelscript/source/as_compiler.h
 +++ b/angelscript/source/as_compiler.h
+@@ -323,7 +323,7 @@ protected:
+ 	void CompileComparisonOperator(asCScriptNode *node, asCExprContext *l, asCExprContext *r, asCExprContext *out, eTokenType opToken = ttUnrecognizedToken);
+ 	void CompileBooleanOperator(asCScriptNode *node, asCExprContext *l, asCExprContext *r, asCExprContext *out, eTokenType opToken = ttUnrecognizedToken);
+ 	bool CompileOverloadedDualOperator(asCScriptNode *node, asCExprContext *l, asCExprContext *r, bool leftToRight, asCExprContext *out, bool isHandle = false, eTokenType opToken = ttUnrecognizedToken);
+-	int  CompileOverloadedDualOperator2(asCScriptNode *node, const char *methodName, asCExprContext *l, asCExprContext *r, bool leftToRight, asCExprContext *out, bool specificReturn = false, const asCDataType &returnType = asCDataType::CreatePrimitive(ttVoid, false));
++	int  CompileOverloadedDualOperator2(asCScriptNode *node, const char *methodName, asCExprContext *l, asCExprContext *r, bool leftToRight, asCExprContext *out, bool specificReturn = false, const asCDataType &returnType = asCDataType::CreatePrimitive(ttVoid, false), int onlyMethod = 0); // Zodiac (altered source): onlyMethod
+
+ 	void CompileInitList(asCExprValue *var, asCScriptNode *node, asCByteCode *bc, int isVarGlobOrMem);
+ 	int  CompileInitListElement(asSListPatternNode *&patternNode, asCScriptNode *&valueNode, int bufferTypeId, short bufferVar, asUINT &bufferSize, asCByteCode &byteCode, int &elementsInSubList);
 @@ -355,6 +355,7 @@ protected:
  	void PrepareOperand(asCExprContext *ctx, asCScriptNode *node);
  	void PrepareForAssignment(asCDataType *lvalue, asCExprContext *rvalue, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr = 0);
