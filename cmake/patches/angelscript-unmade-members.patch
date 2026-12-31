@@ -6,6 +6,9 @@ destructor when the object goes. A destructor that uses such a member, for examp
 pointer. With this patch the destructor of a class does not run as long as one of the class's own or inherited object members was never made.
 A constructor that is interrupted later, when they are all there, changes nothing: the destructor runs, as before.
 
+The garbage collector, too, went into such a member when it was of a value type that can hold references (dictionary_value), and crashed: it did so
+for an object that stands in a cycle or that an abort left behind. It passes over a member that was never made.
+
 diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
 --- a/angelscript/source/as_scriptobject.cpp
 +++ b/angelscript/source/as_scriptobject.cpp
@@ -41,3 +44,23 @@ diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scri
  		if( funcIndex )
  		{
  			if( ctx == 0 )
+@@ -843,7 +861,8 @@ void asCScriptObject::EnumReferences(asIScriptEngine *engine)
+
+ 			// The members of the value type needs to be enumerated
+ 			// too, since the value type may be holding a reference.
+-			if ((prop->type.GetTypeInfo()->flags & asOBJ_VALUE) && (prop->type.GetTypeInfo()->flags & asOBJ_GC))
++			// Zodiac (altered source): it isn't there if something interrupted the constructor before it was made
++			if (ptr && (prop->type.GetTypeInfo()->flags & asOBJ_VALUE) && (prop->type.GetTypeInfo()->flags & asOBJ_GC))
+ 			{
+ 				reinterpret_cast<asCScriptEngine*>(engine)->CallObjectMethod(ptr, engine, CastToObjectType(prop->type.GetTypeInfo())->beh.gcEnumReferences);
+ 			}
+@@ -886,7 +905,8 @@ void asCScriptObject::ReleaseAllHandles(asIScriptEngine *engine)
+ 				else
+ 					ptr = (void*)(((char*)this) + prop->byteOffset);
+
+-				reinterpret_cast<asCScriptEngine*>(engine)->CallObjectMethod(ptr, engine, CastToObjectType(prop->type.GetTypeInfo())->beh.gcReleaseAllReferences);
++				if (ptr) // Zodiac (altered source): as in EnumReferences
++					reinterpret_cast<asCScriptEngine*>(engine)->CallObjectMethod(ptr, engine, CastToObjectType(prop->type.GetTypeInfo())->beh.gcReleaseAllReferences);
+ 			}
+ 		}
+ 		else if (prop->type.IsFuncdef())

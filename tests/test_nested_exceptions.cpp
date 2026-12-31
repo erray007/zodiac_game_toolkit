@@ -213,6 +213,12 @@ const char* heirs=
 "class grandchild:heir{~grandchild(){noted+=\"grandchild \";noted+=kept.length()+\" \";}}\n";
 CHECK(run_rounds(fixture,"noted=\"\";fail=true;try{heir a;}catch{}try{grandchild a;}catch{}noted+=\"| \";fail=false;{grandchild b;}return noted;",heirs)==
 "| grandchild 64 heir 64 |live=0");
+// The garbage collector looks into a dictionary_value for the references it holds, also in an object that only itself keeps.
+const char* knots=
+"string noted;\n"
+"class knot{knot@ me;int tied=tie();dictionary_value any=wanted();\n"
+"int tie(){@me=this;return 1;}string wanted(){if(fail)throw(thrown);return text(\"any\");}~knot(){noted+=\"knot \"+string(any).length()+\" \";}}\n";
+CHECK(run_rounds(fixture,"noted=\"\";fail=true;for(int i=0;i<3;++i){try{knot a;}catch{noted+=\"caught \";}}return noted;",knots)=="caught caught caught |live=0");
 }
 
 TEST_CASE("the arguments of a registered method called on a null object are cleaned up once")
