@@ -923,3 +923,36 @@ called=0;
 CHECK(fixture.run("void main(){string s=\"held\";fail(0);fail(1);fail(0);}","void main()")==asEXECUTION_EXCEPTION);
 CHECK(called==2);
 }
+
+namespace {
+// An object of the application that only counts its references.
+struct Counted{
+int references=1;
+};
+Counted the_counted;
+void register_counted(asIScriptEngine* engine)
+{
+the_counted={};
+check(engine->RegisterObjectType("counted",0,asOBJ_REF),"counted");
+check(engine->RegisterObjectBehaviour("counted",asBEHAVE_ADDREF,"void f()",asFUNCTION(+[](Counted* object){++object->references;}),asCALL_CDECL_OBJLAST),"addref");
+check(engine->RegisterObjectBehaviour("counted",asBEHAVE_RELEASE,"void f()",asFUNCTION(+[](Counted* object){--object->references;}),asCALL_CDECL_OBJLAST),"release");
+check(engine->RegisterGlobalProperty("counted the_counted",&the_counted),"the_counted");
+}
+}
+
+TEST_CASE("a handle that the engine counts for a native function is released after the call")
+{
+// Such a function can have few arguments, but the shorter call has no place for what is to be done after it.
+static int seen=0;
+seen=0;
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+register_counted(engine);
+check(engine->RegisterGlobalFunction("void take(counted@+)",asFUNCTION(+[](Counted* object){seen+=object==&the_counted?1:100;}),asCALL_CDECL),"take");
+check(engine->RegisterGlobalFunction("int take_two(int,counted@+)",asFUNCTION(+[](int number,Counted* object){seen+=object?100:10;return number+1;}),asCALL_CDECL),"take_two");
+check(engine->RegisterObjectMethod("counted","void meet(counted@+)",asFUNCTION(+[](Counted* object,Counted* other){seen+=object==other?1000:100;}),asCALL_CDECL_OBJFIRST),"meet");
+REQUIRE(fixture.run("string main(){for(int i=0;i<3;++i)take(the_counted);int n=take_two(1,null);the_counted.meet(the_counted);return \"\"+n;}","string main()")==asEXECUTION_FINISHED);
+CHECK(fixture.returned_string()=="2");
+CHECK(seen==1013);
+CHECK(the_counted.references==1);
+}

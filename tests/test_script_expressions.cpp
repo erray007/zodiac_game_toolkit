@@ -485,6 +485,40 @@ run("first");
 }
 }
 
+TEST_CASE("a module that only names a shared class as external takes the one that is there, whatever its opAssign")
+{
+// Its bytecode says that the class it was compiled with has a deleted opAssign. That is only compared where the class is declared.
+const std::string start="shared class counter{int n=1;counter(){}counter(const counter&in)delete;int more(int a){return n+a;}";
+const std::string removed=start+"counter& opAssign(const counter&in)delete;}";
+const std::string assigned=start+"counter& opAssign(const counter&in o){n=o.n;return this;}}";
+const auto build=[](ScriptFixture& fixture,const char* name,const std::string& script){
+asIScriptModule* const module=fixture.engine->GetModule(name,asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("script",script.c_str())>=0);
+REQUIRE(module->Build()>=0);
+return module;
+};
+for(const bool strip:{false,true}){
+CAPTURE(strip);
+zodiac_test::ByteCode saved;
+{
+ScriptFixture earlier;
+build(earlier,"first",removed);
+REQUIRE(build(earlier,"second","external shared class counter;int main(){counter a;a.n=4;return a.more(1);}")->SaveByteCode(&saved,strip)>=0);
+}
+ScriptFixture fixture;
+build(fixture,"first",assigned);
+asIScriptModule* const module=fixture.engine->GetModule("second",asGM_ALWAYS_CREATE);
+const int loaded=module->LoadByteCode(&saved);
+CAPTURE(fixture.messages);
+REQUIRE(loaded>=0);
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("int main()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+CHECK(context->GetReturnDWord()==5);
+context->Release();
+}
+}
+
 TEST_CASE("an array's list takes an object of a derived class, whatever its base class has for copies")
 {
 // Without a copy constructor that the list could use, the engine lost the type of the value: "Can't implicitly convert from '<unrecognized token>'".
@@ -1926,6 +1960,8 @@ refuse(constructor("int k;int j;","for(int i=0;i<n;++i)k=j=i;"),"Can't initializ
 refuse(constructor("int j=1;","if(c)j=n;"),"Both conditions must initialize member 'j'");
 refuse(constructor("int j=1;int k;","note(\"\"+j);k=j=n;"),"The member 'j' is accessed before the initialization");
 refuse(constructor("string k;","if(c)k=\"c\";else for(int i=0;i<n;++i)k=\"b\";"),"Can't initialize the members in loops");
+// The member starts where the else starts, before the base class is there. That the other path has made it doesn't count, nor what comes later.
+refuse("class base{int v=1;base(){}base(int n){v=n;}}class box:base{string k=\"d\"+v;box(bool c){if(c){super(2);k=\"a\";}else{for(int i=0;i<2;++i)k+=\"x\";super(3);}}}void main(){}","The member 'v' is accessed before the initialization");
 }
 
 namespace {
