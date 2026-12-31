@@ -42,6 +42,12 @@ static std::uint32_t index_size(const Dictionary& dictionary)
 {
 return dictionary.index_?dictionary.mask_+1:0;
 }
+static std::uint32_t used_slots(const Dictionary& dictionary)
+{
+std::uint32_t used=0;
+for(std::uint32_t at=0;at<index_size(dictionary);++at)used+=dictionary.index_[at].entry!=0;
+return used;
+}
 static constexpr std::size_t slot_bytes()
 {
 return sizeof(Dictionary::Slot);
@@ -928,6 +934,70 @@ CHECK(value_of_key(pair.second)==2);
 for(int n=0;n<5000;++n)CHECK(value_of_key("other"+std::to_string(n))==n);
 CHECK(dictionary->length()==5003);
 dictionary->release();
+}
+
+namespace {
+// A new dictionary with count keys, short enough to be stored in the String itself.
+zodiac::Dictionary* filled_dictionary(asIScriptEngine* engine,int count)
+{
+auto* const dictionary=static_cast<zodiac::Dictionary*>(engine->CreateScriptObject(engine->GetTypeInfoByDecl("dictionary")));
+if(!dictionary)return nullptr;
+for(int n=0;n<count;++n)dictionary->set(zodiac::String("k"+std::to_string(n)),std::int64_t{n});
+return dictionary;
+}
+}
+
+TEST_CASE("clearing a dictionary empties every slot of its index")
+{
+// A slot left over leads a lookup to an entry that is gone. Which keys that hurts depends on the hash, which differs in every process.
+ScriptFixture fixture;
+for(int count:{1,8,16,5000}){
+CAPTURE(count);
+zodiac::Dictionary* const dictionary=filled_dictionary(fixture.engine,count);
+REQUIRE(dictionary!=nullptr);
+const std::uint32_t size=zodiac::DictionaryTestAccess::index_size(*dictionary);
+CHECK(zodiac::DictionaryTestAccess::used_slots(*dictionary)==static_cast<std::uint32_t>(count));
+dictionary->clear();
+CHECK(zodiac::DictionaryTestAccess::index_size(*dictionary)==size);
+CHECK(zodiac::DictionaryTestAccess::used_slots(*dictionary)==0);
+dictionary->release();
+}
+}
+
+TEST_CASE("dictionaries give back exactly the memory they said they hold")
+{
+// They are made and dropped on a thread of their own: a thread keeps some of the blocks for its next dictionaries, and they count as held
+// until it ends. More dictionaries than it keeps blocks for (16 of a kind) go back both ways.
+struct Case {
+int dictionaries,keys;
+std::int64_t least;
+};
+ScriptFixture fixture;
+asPrepareMultithread();
+for(const Case one:{Case{40,5,40*16*8},Case{40,12,40*32*8},Case{1,100000,262144*8}}){
+CAPTURE(one.dictionaries);
+CAPTURE(one.keys);
+const std::int64_t before=asAddHeldMemory(0);
+std::int64_t held=0;
+bool made=true;
+std::thread([&]{
+std::vector<zodiac::Dictionary*> all;
+for(int n=0;n<one.dictionaries;++n){
+all.push_back(filled_dictionary(fixture.engine,one.keys));
+made=made&&all.back();
+}
+held=asAddHeldMemory(0)-before;
+for(zodiac::Dictionary* dictionary:all)if(dictionary)dictionary->release();
+// The collection holds a reference to each, too.
+fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
+asThreadCleanup();
+// Passes on what the thread has gathered. The caches do it for what they release as the thread ends, but AddressSanitizer's build has none.
+asAddHeldMemory(0);
+}).join();
+CHECK(made);
+CHECK(held>one.least);
+CHECK(asAddHeldMemory(0)==before);
+}
 }
 
 TEST_CASE("small dictionaries made and dropped in a loop and on other threads reuse their cached blocks intact")

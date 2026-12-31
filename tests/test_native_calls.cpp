@@ -980,6 +980,18 @@ check(engine->RegisterGlobalFunction("plain@ get_plain(int)",asFUNCTION(+[](int)
 check(engine->RegisterObjectMethod("plain","plain@ next(int)",asFUNCTION(+[](Counted* object,int){return returned(object);}),asCALL_CDECL_OBJFIRST),"next");
 check(engine->RegisterGlobalFunction("handler@ get_handler(int)",asFUNCTION(+[](int){handler->AddRef();return returned(handler);}),asCALL_CDECL),"get_handler");
 check(engine->RegisterGlobalFunction("void keep_handler(handler@)",asFUNCTION(+[](asIScriptFunction* function){handler=function;}),asCALL_CDECL),"keep_handler");
+// A script's function that runs in the same context first must leave the type of what is returned as it was.
+check(engine->RegisterGlobalFunction("counted@ get_after_call(handler@)",asFUNCTION(+[](asIScriptFunction* function){
+asIScriptContext* const context=asGetActiveContext();
+CHECK(context->PushState()==asSUCCESS);
+CHECK(context->Prepare(function)==asSUCCESS);
+CHECK(context->SetArgDWord(0,1)==asSUCCESS);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+CHECK(context->PopState()==asSUCCESS);
+function->Release();
+++the_counted.references;
+return returned(&the_counted);
+}),asCALL_CDECL),"get_after_call");
 check(engine->RegisterGlobalFunction("void raise_from_now()",asFUNCTION(+[]{raises=true;}),asCALL_CDECL),"raise_from_now");
 raises=false;
 REQUIRE(fixture.run(R"(
@@ -991,6 +1003,7 @@ try{counted@ a=borrow_counted(1);++n;}catch{}
 try{get_plain(1);++n;}catch{}
 try{plain@ a=get_plain(1);++n;}catch{}
 try{handler@ a=get_handler(1);n+=a(2);}catch{}
+try{get_after_call(twice);++n;}catch{}
 return n;
 }
 string main(){
@@ -1003,7 +1016,7 @@ try{object.next(1);++raised;}catch{raised+=10;}
 return ""+finished+" "+raised+" "+exception_info();
 }
 )","string main()")==asEXECUTION_FINISHED);
-CHECK(fixture.returned_string()=="8 10 raised");
+CHECK(fixture.returned_string()=="9 10 raised");
 CHECK(the_counted.references==1);
 handler->Release();
 }
@@ -1046,4 +1059,57 @@ REQUIRE(fixture.run("string main(){the_shelf.first(1)+=5;int i=2;return \"\"+the
 CHECK(fixture.returned_string()=="30 25 40 10");
 CHECK(shelf.numbers[1]==25);
 CHECK(keeper.correct);
+}
+
+TEST_CASE("the instruction for a method with one number that returns a reference is used for just those with one object")
+{
+// Without it every call still works, only slower, so nothing but the bytecode tells. The functions of the methods of another object are only
+// compiled here, as a call by that instruction would crash.
+struct Shelf{
+int numbers[2]={10,20};
+int& at(int index)
+{
+return numbers[index];
+}
+};
+struct Keeper{
+int& first(Shelf* shelf,int index)
+{
+return shelf->numbers[index];
+}
+int& last(int index,Shelf* shelf)
+{
+return shelf->numbers[index];
+}
+};
+static Shelf shelf;
+shelf={};
+Keeper keeper;
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+check(engine->RegisterObjectType("shelf",0,asOBJ_REF|asOBJ_NOCOUNT),"shelf");
+check(engine->RegisterGlobalProperty("shelf the_shelf",&shelf),"the_shelf");
+check(engine->RegisterObjectMethod("shelf","int& at(int)",asMETHOD(Shelf,at),asCALL_THISCALL),"at");
+check(engine->RegisterObjectMethod("shelf","int& first(int)",asMETHOD(Keeper,first),asCALL_THISCALL_OBJFIRST,&keeper),"first");
+check(engine->RegisterObjectMethod("shelf","int& last(int)",asMETHOD(Keeper,last),asCALL_THISCALL_OBJLAST,&keeper),"last");
+REQUIRE(fixture.run("int call_at(){return the_shelf.at(1);}\nint call_first(){return the_shelf.first(1);}\nint call_last(){return the_shelf.last(1);}","int call_at()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==20);
+// How often a function of the script has the instruction for such a method, and the one for any native function.
+const auto calls=[&](const char* declaration){
+asIScriptFunction* const function=engine->GetModule("test")->GetFunctionByDecl(declaration);
+REQUIRE(function!=nullptr);
+std::pair<int,int> found{0,0};
+asUINT length=0;
+const asDWORD* const code=function->GetByteCode(&length);
+for(asUINT at=0;at<length;){
+const asBYTE instruction=*reinterpret_cast<const asBYTE*>(code+at);
+found.first+=instruction==asBC_Thiscall1;
+found.second+=instruction==asBC_CALLSYS;
+at+=static_cast<asUINT>(asBCTypeSize[asBCInfo[instruction].type]);
+}
+return found;
+};
+CHECK(calls("int call_at()")==std::pair{1,0});
+CHECK(calls("int call_first()")==std::pair{0,1});
+CHECK(calls("int call_last()")==std::pair{0,1});
 }
