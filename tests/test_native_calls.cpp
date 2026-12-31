@@ -8,6 +8,7 @@
 // Also the call of an opAssign that is a method of another object, when the engine copies: cmake/patches/angelscript-auxiliary-copy.patch. And
 // that of a factory of any kind, when the engine makes an object: cmake/patches/angelscript-method-factory.patch.
 // And functions with a few arguments of every type and order, whose calls the engine makes in a shorter way: cmake/patches/angelscript-plain-calls.patch.
+// And an object that a function returns although it raises an exception: cmake/patches/angelscript-raised-return.patch.
 #include "script_fixture.hpp"
 #include <array>
 #include <cstddef>
@@ -955,4 +956,53 @@ REQUIRE(fixture.run("string main(){for(int i=0;i<3;++i)take(the_counted);int n=t
 CHECK(fixture.returned_string()=="2");
 CHECK(seen==1013);
 CHECK(the_counted.references==1);
+}
+
+TEST_CASE("an object that a native function returns although it raises an exception is released, if its type has a count")
+{
+// One of a type without a count was released as well, with function 0: a crash.
+static Counted plain;
+static asIScriptFunction* handler=nullptr;
+static bool raises=false;
+static constexpr auto returned=[](auto* object){
+if(raises)asGetActiveContext()->SetException("raised");
+return object;
+};
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+register_counted(engine);
+check(engine->RegisterObjectType("plain",0,asOBJ_REF|asOBJ_NOCOUNT),"plain");
+check(engine->RegisterFuncdef("int handler(int)"),"handler");
+check(engine->RegisterGlobalFunction("counted@ get_counted(int)",asFUNCTION(+[](int){++the_counted.references;return returned(&the_counted);}),asCALL_CDECL),"get_counted");
+check(engine->RegisterGlobalFunction("counted@+ borrow_counted(int)",asFUNCTION(+[](int){return returned(&the_counted);}),asCALL_CDECL),"borrow_counted");
+check(engine->RegisterGlobalFunction("plain@ get_plain(int)",asFUNCTION(+[](int){return returned(&plain);}),asCALL_CDECL),"get_plain");
+check(engine->RegisterObjectMethod("plain","plain@ next(int)",asFUNCTION(+[](Counted* object,int){return returned(object);}),asCALL_CDECL_OBJFIRST),"next");
+check(engine->RegisterGlobalFunction("handler@ get_handler(int)",asFUNCTION(+[](int){handler->AddRef();return returned(handler);}),asCALL_CDECL),"get_handler");
+check(engine->RegisterGlobalFunction("void keep_handler(handler@)",asFUNCTION(+[](asIScriptFunction* function){handler=function;}),asCALL_CDECL),"keep_handler");
+check(engine->RegisterGlobalFunction("void raise_from_now()",asFUNCTION(+[]{raises=true;}),asCALL_CDECL),"raise_from_now");
+raises=false;
+REQUIRE(fixture.run(R"(
+int twice(int n){return n*2;}
+int all(){
+int n=0;
+try{get_counted(1);++n;}catch{}
+try{counted@ a=borrow_counted(1);++n;}catch{}
+try{get_plain(1);++n;}catch{}
+try{plain@ a=get_plain(1);++n;}catch{}
+try{handler@ a=get_handler(1);n+=a(2);}catch{}
+return n;
+}
+string main(){
+plain@ object=get_plain(1);
+keep_handler(twice);
+int finished=all();
+raise_from_now();
+int raised=all();
+try{object.next(1);++raised;}catch{raised+=10;}
+return ""+finished+" "+raised+" "+exception_info();
+}
+)","string main()")==asEXECUTION_FINISHED);
+CHECK(fixture.returned_string()=="8 10 raised");
+CHECK(the_counted.references==1);
+handler->Release();
 }

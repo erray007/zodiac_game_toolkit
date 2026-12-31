@@ -1,0 +1,22 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-else-member.patch.
+
+A native function that raised a script exception and also returned a handle had the object released by its type's release behaviour. A type without
+reference counting has none, so the engine called function 0, and for a function handle it read the behaviours of a type that has none. The object is
+now cleaned up as elsewhere in the context, which knows both.
+
+diff --git a/angelscript/source/as_callfunc.cpp b/angelscript/source/as_callfunc.cpp
+--- a/angelscript/source/as_callfunc.cpp
++++ b/angelscript/source/as_callfunc.cpp
+@@ -929,8 +929,9 @@ static int CallAnySystemFunction(asCScriptFunction *descr, asCContext *context)
+ 			// Clean-up the returned object if there is an exception
+ 			if( context->m_status == asEXECUTION_EXCEPTION && context->m_regs.objectRegister )
+ 			{
+-				engine->CallObjectMethod(context->m_regs.objectRegister, CastToObjectType(descr->returnType.GetTypeInfo())->beh.release);
+-				context->m_regs.objectRegister = 0;
++				// Zodiac (altered source): it can be of a type without reference counting, which has no release behaviour, or a function
++				context->m_regs.objectType = descr->returnType.GetTypeInfo();
++				context->CleanReturnObject();
+ 			}
+ 		}
+ 		else if (retPointer)
