@@ -1,9 +1,10 @@
 // Tests the script maths library (register_math, spec 8.5 of the core-types design and 8.1 of the library-and-packs design):
 // half-away-from-zero rounding, decimal rounding of the shortest round-trip form, the fast path agreeing bit for bit with the
-// exact decimal path over 1 000 000 values, the exact path agreeing with an independent decimal-string rounding, and the
-// script functions, constants and their two exceptions.
+// exact decimal path over 1 000 000 values, the exact path agreeing with an independent decimal-string rounding, floor,
+// ceil, trunc and round with and without the processor's instruction, and the script functions, constants and their two exceptions.
 #include "script_fixture.hpp"
 #include <core/library/round.hpp>
+#include <platform/cpu.hpp>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -146,6 +147,87 @@ CHECK(round_half_away(9007199254740993.0)==9007199254740993.0);
 CHECK(round_half_away(1e300)==1e300);
 CHECK(std::isnan(round_half_away(std::numeric_limits<double>::quiet_NaN())));
 CHECK(round_half_away(-std::numeric_limits<double>::infinity())==-std::numeric_limits<double>::infinity());
+}
+
+TEST_CASE("floor, ceil, trunc and round give the same bits with the processor's instruction and without")
+{
+// The C library's result, but a NaN with every bit it had: the C library may make a signalling one quiet.
+constexpr auto expected=[](double (*function)(double),double x){return std::isnan(x)?x:function(x);};
+using unary=double(*)(double);
+const unary references[]={[](double x){return std::floor(x);},[](double x){return std::ceil(x);},[](double x){return std::trunc(x);},[](double x){return std::round(x);}};
+const char* const names[]={"floor","ceil","trunc","round"};
+const zodiac::RoundingFunctions sets[]={zodiac::portable_rounding(),zodiac::fastest_rounding()};
+#if defined(__x86_64__)
+CHECK(zodiac::platform::cpu_runs_sse41()==(__builtin_cpu_supports("sse4.1")!=0));
+CHECK((sets[1].floor!=sets[0].floor)==zodiac::platform::cpu_runs_sse41());
+#elif defined(__aarch64__)
+CHECK(sets[1].floor!=sets[0].floor);
+#endif
+long mismatches=0;
+const auto check=[&](double x){
+for(const zodiac::RoundingFunctions& set:sets){
+const unary functions[]={set.floor,set.ceil,set.trunc,set.round};
+for(int n=0;n<4;++n){
+const double result=functions[n](x);
+if(same(result,expected(references[n],x))||++mismatches>10)continue;
+FAIL_CHECK(names[n],&set==sets?" without":" with"," the instruction, x=",shortest(x),": ",shortest(result)," and not ",shortest(references[n](x)));
+}
+}
+};
+const auto check_around=[&](double x){
+for(const double value:{x,std::nextafter(x,-HUGE_VAL),std::nextafter(x,HUGE_VAL)}){
+check(value);
+check(-value);
+}
+};
+// Zero, the smallest numbers, integers, halves and quarters.
+for(const double x:{0.0,std::numeric_limits<double>::denorm_min(),std::numeric_limits<double>::min()})check_around(x);
+for(int quarter=0;quarter<=4000;++quarter)check_around(quarter*0.25);
+// Around the powers of two: the last quarters (2^50), the last halves (2^51), odd integers, only even ones (2^53) and the end of int64.
+for(int power=20;power<=70;++power)for(const double off:{0.0,0.25,0.5,0.75,1.0,1.5,2.5,3.0})for(const double from:{std::ldexp(1.0,power)+off,std::ldexp(1.0,power)-off})check_around(from);
+for(const double x:{1e300,std::numeric_limits<double>::max(),std::numeric_limits<double>::infinity()}){
+check(x);
+check(-x);
+}
+// NaNs, quiet and signalling, of both signs and with something in every part.
+for(const std::uint64_t bits:{0x7FF8000000000000ull,0xFFF8000000000000ull,0x7FF8000000001234ull,0xFFFFFFFFFFFFFFFFull,0x7FF0000000000001ull,0xFFF0000000000001ull,0x7FF4000012345678ull})check(std::bit_cast<double>(static_cast<std::uint64_t>(bits)));
+std::mt19937_64 random(0xF100Full);
+for(int i=0;i<300000;++i){
+check(std::bit_cast<double>(random()));
+check(static_cast<double>(static_cast<std::int64_t>(random()))*0x1p-31);
+check(static_cast<double>(static_cast<std::int64_t>(random()>>10))*0.5);
+}
+INFO("mismatches: ",mismatches);
+CHECK(mismatches==0);
+}
+
+TEST_CASE("a script's floor, ceil, trunc and round keep every bit")
+{
+ScriptFixture fixture;
+asIScriptModule* const module=fixture.engine->GetModule("rounding",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("rounding","double f(double x){return floor(x);}double c(double x){return ceil(x);}double t(double x){return trunc(x);}double r(double x){return round(x);}")>=0);
+REQUIRE(module->Build()>=0);
+asIScriptContext* const context=fixture.engine->CreateContext();
+const auto call=[&](const char* name,double x){
+REQUIRE(context->Prepare(module->GetFunctionByName(name))>=0);
+REQUIRE(context->SetArgDouble(0,x)>=0);
+REQUIRE(context->Execute()==asEXECUTION_FINISHED);
+return context->GetReturnDouble();
+};
+CHECK(same(call("f",-0.0),-0.0));
+CHECK(same(call("f",-0.5),-1.0));
+CHECK(same(call("f",2.5),2.0));
+CHECK(same(call("c",-0.5),-0.0));
+CHECK(same(call("c",2.5),3.0));
+CHECK(same(call("t",-0.5),-0.0));
+CHECK(same(call("t",-2.5),-2.0));
+CHECK(same(call("r",-0.4),-0.0));
+CHECK(same(call("r",0.49999999999999994),0.0));
+CHECK(same(call("r",2.5),3.0));
+CHECK(same(call("r",-2.5),-3.0));
+const double signalling=std::bit_cast<double>(std::uint64_t(0x7FF4000012345678ull));
+for(const char* const name:{"f","c","t","r"})for(const double x:{signalling,-signalling,std::numeric_limits<double>::infinity(),-0x1p60,4503599627370497.0})CHECK(same(call(name,x),x));
+context->Release();
 }
 
 TEST_CASE("round_digits rounds the shortest decimal form")

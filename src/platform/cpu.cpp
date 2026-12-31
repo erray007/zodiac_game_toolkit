@@ -24,4 +24,13 @@ return (b&(1u<<5))!=0;
 return false;
 #endif
 }
+bool cpu_runs_sse41() noexcept
+{
+#if defined(__x86_64__)
+unsigned a=0,b=0,c=0,d=0;
+return __get_cpuid(1,&a,&b,&c,&d)&&(c&(1u<<19))!=0;
+#else
+return false;
+#endif
+}
 }

@@ -1,9 +1,8 @@
 // The script maths library (contract in library.hpp). Every function is a noexcept native asCALL_CDECL function; the two
 // that can fail raise their script exception themselves, so none needs the guarded<> wrapper.
-// floor, ceil, trunc and round are computed inline (truncation through int64 below 2^52, where every double with a
-// fraction lies), so they cost no call into the C library on targets without SSE4.1 rounding; sqrt is one instruction; the
-// others are the C library's own functions, registered by address (no wrapper of Zodiac's; with the UCRT DLL a call still goes
-// through the import's thunk).
+// floor, ceil, trunc and round use the processor's rounding instruction where it has one, asked once when they are registered
+// (round.hpp), and call no C library function without one either; sqrt is one instruction; the others are the C library's own
+// functions, registered by address (no wrapper of Zodiac's; with the UCRT DLL a call still goes through the import's thunk).
 #include <core/library/library.hpp>
 #include <core/library/round.hpp>
 #include <core/types/script_guard.hpp>
@@ -18,7 +17,6 @@
 
 namespace zodiac {
 namespace {
-constexpr double kTwo52=0x1p52;
 constexpr char kOverflow[]="integer overflow";
 constexpr char kClampOrder[]="clamp: low is greater than high";
 
@@ -69,25 +67,6 @@ T clamp_of(T x,T low,T high) noexcept
 {
 if(high<low)[[unlikely]]return clamp_order_error(x);
 return x<low?low:high<x?high:x;
-}
-// x truncated toward zero when |x| < 2^52; at or past it (and for NaN and the infinities) x is already its own floor,
-// ceiling and truncation. The results take x's sign, which keeps -0.0 and gives ceil(-0.5) its -0.0.
-double floor_of(double x) noexcept
-{
-if(!(std::fabs(x)<kTwo52))return x;
-const double t=static_cast<double>(static_cast<std::int64_t>(x));
-return std::copysign(t-(t>x?1.0:0.0),x);
-}
-double ceil_of(double x) noexcept
-{
-if(!(std::fabs(x)<kTwo52))return x;
-const double t=static_cast<double>(static_cast<std::int64_t>(x));
-return std::copysign(t+(t<x?1.0:0.0),x);
-}
-double trunc_of(double x) noexcept
-{
-if(!(std::fabs(x)<kTwo52))return x;
-return std::copysign(static_cast<double>(static_cast<std::int64_t>(x)),x);
 }
 // sqrt without the errno a negative argument sets, which scripts cannot see: one instruction where the target has it.
 double sqrt_of(double x) noexcept
@@ -144,11 +123,12 @@ function(engine,"int clamp(int,int,int)",asFUNCTION(clamp_of<std::int32_t>));
 function(engine,"int64 clamp(int64,int64,int64)",asFUNCTION(clamp_of<std::int64_t>));
 function(engine,"float clamp(float,float,float)",asFUNCTION(clamp_of<float>));
 function(engine,"double clamp(double,double,double)",asFUNCTION(clamp_of<double>));
-function(engine,"double floor(double)",asFUNCTION(floor_of));
-function(engine,"double ceil(double)",asFUNCTION(ceil_of));
-function(engine,"double round(double)",asFUNCTION(round_half_away));
+const RoundingFunctions rounding=fastest_rounding();
+function(engine,"double floor(double)",asFUNCTION(rounding.floor));
+function(engine,"double ceil(double)",asFUNCTION(rounding.ceil));
+function(engine,"double round(double)",asFUNCTION(rounding.round));
 function(engine,"double round(double,int)",asFUNCTION(round_digits));
-function(engine,"double trunc(double)",asFUNCTION(trunc_of));
+function(engine,"double trunc(double)",asFUNCTION(rounding.trunc));
 function(engine,"double sqrt(double)",asFUNCTION(sqrt_of));
 function(engine,"double pow(double,double)",asFUNCTION(static_cast<binary>(::pow)));
 function(engine,"double exp(double)",asFUNCTION(static_cast<unary>(::exp)));

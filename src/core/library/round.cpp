@@ -1,4 +1,5 @@
-// Half-away-from-zero and decimal rounding (contract in round.hpp).
+// Half-away-from-zero and decimal rounding, and rounding to integers with and without the processor's instruction (contract in
+// round.hpp).
 // Why the fast path of round_digits is exact: let S be the shortest round-trip decimal of x, y=fl(x*p) and p=10^digits
 // (exact for 0<=digits<=22). The exact answer rounds S*p; |y-S*p| <= |y-x*p|+p*|x-S| <= 2^-53*|x*p|+p*2^-53*|x|, so
 // at most 2^-52*|y| (to first order). When the fraction of |y| is farther than twice that (and than 2^-20) from 0.5, y and
@@ -7,6 +8,7 @@
 // exact. Past 2^32 the 2^-20 bound alone is not enough (round(87364748190.165, 2) would give ...0.16), hence the relative one.
 // Near a half, near_half_round decides with exact integers instead of the decimal digits (10 times faster).
 #include <core/library/round.hpp>
+#include <platform/cpu.hpp>
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -113,6 +115,76 @@ if(!(a<kTwo52))return x;
 const double r=nearest_even(a);
 // a-r is 0.5 exactly when a tie went down to even; half away from zero takes the integer above.
 return std::copysign(r+(a-r==0.5?1.0:0.0),x);
+}
+
+namespace {
+// x truncated toward zero when |x| < 2^52; at or past it (and for NaN and the infinities) x is already its own floor,
+// ceiling and truncation. The results take x's sign, which keeps -0.0 and gives ceil(-0.5) its -0.0.
+double floor_of(double x) noexcept
+{
+if(!(std::fabs(x)<kTwo52))return x;
+const double t=static_cast<double>(static_cast<std::int64_t>(x));
+return std::copysign(t-(t>x?1.0:0.0),x);
+}
+double ceil_of(double x) noexcept
+{
+if(!(std::fabs(x)<kTwo52))return x;
+const double t=static_cast<double>(static_cast<std::int64_t>(x));
+return std::copysign(t+(t<x?1.0:0.0),x);
+}
+double trunc_of(double x) noexcept
+{
+if(!(std::fabs(x)<kTwo52))return x;
+return std::copysign(static_cast<double>(static_cast<std::int64_t>(x)),x);
+}
+
+#if defined(__x86_64__)||defined(__aarch64__)
+#if defined(__x86_64__)
+#define ZODIAC_ROUNDS_ITSELF [[gnu::target("sse4.1")]]
+#else
+#define ZODIAC_ROUNDS_ITSELF
+#endif
+// One rounding instruction each. That of round is trunc(x+c), c being the double before 0.5 with x's sign, on x86-64, which has none for
+// halves away from zero. The instructions make a signalling NaN a quiet one, hence the comparison.
+ZODIAC_ROUNDS_ITSELF double floor_instruction(double x) noexcept
+{
+if(x!=x)[[unlikely]]return x;
+return __builtin_floor(x);
+}
+ZODIAC_ROUNDS_ITSELF double ceil_instruction(double x) noexcept
+{
+if(x!=x)[[unlikely]]return x;
+return __builtin_ceil(x);
+}
+ZODIAC_ROUNDS_ITSELF double trunc_instruction(double x) noexcept
+{
+if(x!=x)[[unlikely]]return x;
+return __builtin_trunc(x);
+}
+ZODIAC_ROUNDS_ITSELF double round_instruction(double x) noexcept
+{
+if(x!=x)[[unlikely]]return x;
+return __builtin_round(x);
+}
+#undef ZODIAC_ROUNDS_ITSELF
+#endif
+}
+
+RoundingFunctions portable_rounding() noexcept
+{
+return {floor_of,ceil_of,trunc_of,round_half_away};
+}
+
+RoundingFunctions fastest_rounding() noexcept
+{
+#if defined(__x86_64__)
+if(platform::cpu_runs_sse41())return {floor_instruction,ceil_instruction,trunc_instruction,round_instruction};
+return portable_rounding();
+#elif defined(__aarch64__)
+return {floor_instruction,ceil_instruction,trunc_instruction,round_instruction};
+#else
+return portable_rounding();
+#endif
 }
 
 double round_digits(double x,int digits) noexcept
