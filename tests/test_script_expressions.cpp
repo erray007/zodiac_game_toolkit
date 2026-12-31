@@ -650,6 +650,18 @@ refuse("class c3:c2{}class c2{c1 m;}class c1:c0{}class c0{c0(){}c0(const c0&in)d
 refuse("class e3:e2{}class e2{e1 m;}class e1:e0{}class e0{e0& opAssign(const e0&in)delete;}void main(){e3 a,b;b=a;}","An object of class 'e3' cannot be assigned by value: its base class 'e2' cannot be assigned"+give_assignment("e3"));
 }
 
+TEST_CASE("a class that cannot be copied is named with its namespace")
+{
+const std::string classes="namespace a{class p{file f;}namespace b{class p{file f;}class q:a::p{}class r{q m;}}}class s{a::b::r m;}\n";
+refuse(classes+"void main(){a::p x,y;x=y;}","An object of class 'a::p' cannot be assigned by value: its member 'f' of type 'file' cannot be assigned. Give 'a::p' the method 'p &opAssign(const p &in)'");
+refuse(classes+"void take(a::b::p x){}void main(){a::b::p x;take(x);}","An object of class 'a::b::p' cannot be copied: its member 'f' of type 'file' cannot be assigned. Give 'a::b::p' the constructor 'p(const p &in)' or the method 'p &opAssign(const p &in)'");
+refuse(classes+"void main(){a::b::q x,y;x=y;}","An object of class 'a::b::q' cannot be assigned by value: its base class 'a::p' cannot be assigned. Give 'a::b::q' the method 'q &opAssign(const q &in)'");
+refuse(classes+"void main(){s x,y;x=y;}","An object of class 's' cannot be assigned by value: its member 'm' of type 'a::b::r' cannot be assigned"+give_assignment("s"));
+refuse("namespace a{class n{n(int,int){}n(const n&in)delete;n& opAssign(const n&in)delete;}}void take(a::n x){}void main(){a::n x(1,2);take(x);}","An object of class 'a::n' cannot be copied: the opAssign of the class is deleted. Give 'a::n' the constructor 'n(const n &in)'");
+refuse("namespace a{class n{n& opAssign(int i){return this;}}}void main(){a::n x,y;x=y;}","An object of class 'a::n' cannot be assigned by value: no opAssign of the class takes a 'const n &in'. Give 'a::n' the method 'n &opAssign(const n &in)'");
+expect(classes+"void main(){array<a::b::p> l(2);try{l.insert_last(l[0]);}catch{note(exception_info());}}","An object of class 'a::b::p' cannot be copied: its member 'f' of type 'file' cannot be assigned. Give 'a::b::p' the constructor 'p(const p &in)' or the method 'p &opAssign(const p &in)'");
+}
+
 TEST_CASE("a class with an opAssign or a copy constructor of its own is copied by it, whatever its base class and members are")
 {
 expect(std::string(uncopyable)+R"(

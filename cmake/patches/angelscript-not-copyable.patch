@@ -9,8 +9,8 @@ loaded from bytecode all of them were copied member by member, because nothing t
   to be copied: a class declared before it may hold it.
 - The type flag asOBJ_SCRIPT_NOT_ASSIGNABLE says it in memory and in the bytecode. An older engine that loads the bytecode does not look at the
   flag and copies as it did; bytecode of an older engine has no flag, and its classes are copied as they were.
-- The compiler's errors and the exceptions of the engine's own copies (CreateScriptObjectCopy, AssignScriptObject, CopyFrom) name the class, say
-  why it cannot be copied and what to write (asCObjectType::GetNotCopyableText). CreateScriptObjectCopy makes no object that it cannot fill.
+- The compiler's errors and the exceptions of the engine's own copies (CreateScriptObjectCopy, AssignScriptObject, CopyFrom) name the class, with its
+  namespace, say why it cannot be copied and what to write (asCObjectType::GetNotCopyableText). CreateScriptObjectCopy makes no object that it cannot fill.
 - An object of such a class with a copy constructor, its own or the generated one, is made by it in every initialization: also in T a=make(),
   T a=handle and T a=condition?b:c, where the compiler otherwise calls the default constructor and then the assignment.
 - An opAssign that such a class inherits from its base class is not used to assign its objects to one another: it copies the base class's part only.
@@ -238,7 +238,7 @@ diff --git a/angelscript/source/as_objecttype.cpp b/angelscript/source/as_object
 
  BEGIN_AS_NAMESPACE
 
-@@ -229,6 +230,81 @@ bool asCObjectType::IsInterface() const
+@@ -229,6 +230,90 @@ bool asCObjectType::IsInterface() const
  	return false;
  }
 
@@ -265,18 +265,27 @@ diff --git a/angelscript/source/as_objecttype.cpp b/angelscript/source/as_object
 +	return inherited;
 +}
 +
++// Zodiac (altered source): the name of a type as a script outside its namespace writes it
++static asCString GetFullName(const asCTypeInfo *type)
++{
++	if( type->nameSpace == 0 || type->nameSpace->name == "" )
++		return type->name;
++	return type->nameSpace->name + "::" + type->name;
++}
++
 +// Zodiac (altered source)
 +// internal
 +asCString asCObjectType::GetNotCopyableText(ECopyKind kind) const
 +{
++	const asCString fullName = GetFullName(this);
 +	asCString text;
 +	if( !(flags & asOBJ_SCRIPT_OBJECT) )
 +	{
-+		text.Format(kind == asCOPY_ASSIGN ? TXT_TYPE_s_NOT_ASSIGNABLE : TXT_TYPE_s_NOT_COPYABLE, name.AddressOf());
++		text.Format(kind == asCOPY_ASSIGN ? TXT_TYPE_s_NOT_ASSIGNABLE : TXT_TYPE_s_NOT_COPYABLE, fullName.AddressOf());
 +		return text;
 +	}
 +
-+	text.Format(kind == asCOPY_ASSIGN ? TXT_CLASS_s_NOT_ASSIGNABLE : TXT_CLASS_s_NOT_COPYABLE, name.AddressOf());
++	text.Format(kind == asCOPY_ASSIGN ? TXT_CLASS_s_NOT_ASSIGNABLE : TXT_CLASS_s_NOT_COPYABLE, fullName.AddressOf());
 +
 +	// The reason
 +	asCString reason;
@@ -291,27 +300,27 @@ diff --git a/angelscript/source/as_objecttype.cpp b/angelscript/source/as_object
 +				reason.Format(TXT_NO_OPASSIGN_TAKES_s, name.AddressOf());
 +		}
 +		if( reason == "" && derivedFrom && derivedFrom->beh.copy == 0 )
-+			reason.Format(TXT_BASE_CLASS_s_NOT_ASSIGNABLE, derivedFrom->name.AddressOf());
++			reason.Format(TXT_BASE_CLASS_s_NOT_ASSIGNABLE, GetFullName(derivedFrom).AddressOf());
 +		for( asUINT n = derivedFrom ? derivedFrom->properties.GetLength() : 0; n < properties.GetLength() && reason == ""; n++ )
 +		{
 +			const asCDataType &type = properties[n]->type;
 +			if( type.IsObject() && !type.IsObjectHandle() && !CastToObjectType(type.GetTypeInfo())->CanBeAssigned() )
-+				reason.Format(TXT_MEMBER_s_OF_TYPE_s_NOT_ASSIGNABLE, properties[n]->name.AddressOf(), type.GetTypeInfo()->name.AddressOf());
++				reason.Format(TXT_MEMBER_s_OF_TYPE_s_NOT_ASSIGNABLE, properties[n]->name.AddressOf(), GetFullName(type.GetTypeInfo()).AddressOf());
 +		}
 +		if( reason == "" )
 +			reason = TXT_OPASSIGN_IS_DELETED;
 +	}
 +	text += reason;
 +
-+	// What to write
++	// What to write, within the class's own namespace
 +	asCString advice;
 +	const char *className = name.AddressOf();
 +	if( kind == asCOPY_ASSIGN )
-+		advice.Format(TXT_GIVE_s_AN_OPASSIGN, className, className, className);
++		advice.Format(TXT_GIVE_s_AN_OPASSIGN, fullName.AddressOf(), className, className);
 +	else if( kind == asCOPY_CONSTRUCT || beh.construct == 0 )
-+		advice.Format(TXT_GIVE_s_A_COPY_CONSTRUCTOR, className, className, className);
++		advice.Format(TXT_GIVE_s_A_COPY_CONSTRUCTOR, fullName.AddressOf(), className, className);
 +	else
-+		advice.Format(TXT_GIVE_s_A_COPY_CONSTRUCTOR_OR_OPASSIGN, className, className, className, className, className);
++		advice.Format(TXT_GIVE_s_A_COPY_CONSTRUCTOR_OR_OPASSIGN, fullName.AddressOf(), className, className, className, className);
 +	text += advice;
 +
 +	return text;
