@@ -5,7 +5,8 @@
 // Every small value here has such a slot: the dirty_ functions return one with every bit above it wrong.
 // The "wide" functions take an int where the script's declaration says a smaller type, so they see all 32 bits of the argument, in a debug
 // build too, where the compiler's own code looks only at the value's. The "narrow" ones are of the ordinary kind, as the script knows them.
-// Also the call of an opAssign that is a method of another object, when the engine copies: cmake/patches/angelscript-auxiliary-copy.patch.
+// Also the call of an opAssign that is a method of another object, when the engine copies: cmake/patches/angelscript-auxiliary-copy.patch. And
+// that of a factory of any kind, when the engine makes an object: cmake/patches/angelscript-method-factory.patch.
 #include "script_fixture.hpp"
 #include <array>
 #include <cstddef>
@@ -474,6 +475,127 @@ REQUIRE(fixture.run("class holder{int before=1;gauge g;int after=2;}string main(
 CHECK(fixture.returned_string()=="7112770570");
 CHECK(setter.correct);
 CHECK(setter.calls>=5);
+}
+}
+
+TEST_CASE("a factory of any kind makes and copies the objects that the engine makes itself")
+{
+// One that is a method of another object was called as a generic function: no object for the script, and one that nobody had.
+struct Unit{
+int references=1;
+int number=0;
+};
+struct Maker{
+int live=0;
+const Maker* self=this;
+bool correct=true;
+virtual ~Maker()=default;
+Unit* add(int number)
+{
+correct=correct&&self==this;
+++live;
+return new Unit{1,number};
+}
+Unit* make()
+{
+return add(1);
+}
+Unit* copy(const Unit& other)
+{
+return add(other.number);
+}
+virtual Unit* make_virtual()
+{
+return add(1);
+}
+virtual Unit* copy_virtual(const Unit& other)
+{
+return add(other.number);
+}
+};
+// So that the maker's part of it is not at the start of the object.
+struct Before{
+std::int64_t values[3]={};
+virtual ~Before()=default;
+};
+struct Both:Before,Maker{
+Unit* make_virtual() override
+{
+return add(1);
+}
+};
+static Both maker;
+maker.live=0;
+struct Way{
+std::string name;
+asSFuncPtr make;
+asSFuncPtr copy;
+asDWORD convention;
+};
+const Way ways[]={
+{"function",asFUNCTION(+[]{return maker.make();}),asFUNCTION(+[](const Unit& other){return maker.copy(other);}),asCALL_CDECL},
+{"generic",asFUNCTION(+[](asIScriptGeneric* call){call->SetReturnAddress(maker.make());}),asFUNCTION(+[](asIScriptGeneric* call){call->SetReturnAddress(maker.copy(*static_cast<const Unit*>(call->GetArgAddress(0))));}),asCALL_GENERIC},
+{"method",asMETHODPR(Both,make,(),Unit*),asMETHODPR(Both,copy,(const Unit&),Unit*),asCALL_THISCALL_ASGLOBAL},
+{"virtual method",asMETHODPR(Both,make_virtual,(),Unit*),asMETHODPR(Both,copy_virtual,(const Unit&),Unit*),asCALL_THISCALL_ASGLOBAL},
+{"object first",asFUNCTION(+[](Both* object){return object->make();}),asFUNCTION(+[](Both* object,const Unit& other){return object->copy(other);}),asCALL_CDECL_OBJFIRST},
+{"object last",asFUNCTION(+[](Both* object){return object->make();}),asFUNCTION(+[](const Unit& other,Both* object){return object->copy(other);}),asCALL_CDECL_OBJLAST},
+};
+for(const Way& way:ways){
+CAPTURE(way.name);
+{
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+void* const object=way.convention==asCALL_CDECL||way.convention==asCALL_GENERIC?nullptr:&maker;
+check(engine->RegisterObjectType("unit",0,asOBJ_REF),"unit");
+check(engine->RegisterObjectBehaviour("unit",asBEHAVE_ADDREF,"void f()",asFUNCTION(+[](Unit* unit){++unit->references;}),asCALL_CDECL_OBJLAST),"addref");
+check(engine->RegisterObjectBehaviour("unit",asBEHAVE_RELEASE,"void f()",asFUNCTION(+[](Unit* unit){if(--unit->references==0){--maker.live;delete unit;}}),asCALL_CDECL_OBJLAST),"release");
+check(engine->RegisterObjectBehaviour("unit",asBEHAVE_FACTORY,"unit@ f()",way.make,way.convention,object),"factory");
+check(engine->RegisterObjectBehaviour("unit",asBEHAVE_FACTORY,"unit@ f(const unit&in)",way.copy,way.convention,object),"copy factory");
+check(engine->RegisterObjectMethod("unit","unit& opAssign(const unit&in)",asFUNCTION(+[](Unit* unit,const Unit& other){unit->number=other.number;return unit;}),asCALL_CDECL_OBJFIRST),"opAssign");
+check(engine->RegisterObjectProperty("unit","int number",asOFFSET(Unit,number)),"number");
+REQUIRE(fixture.run("class holder{unit u;}string main(){array<unit> a(2);a[1].number=7;a.resize(3);a.insert_last(a[1]);array<unit> b=a;holder h;h.u.number+=5;unit c;unit d=a[1];"
+"return \"\"+a.length()+a[0].number+a[1].number+a[2].number+a[3].number+b[1].number+b[2].number+h.u.number+c.number+d.number;}","string main()")==asEXECUTION_FINISHED);
+CHECK(fixture.returned_string()=="4171771617");
+}
+CHECK(maker.live==0);
+CHECK(maker.correct);
+}
+}
+
+TEST_CASE("a template callback of any kind decides about an instance")
+{
+struct Judge{
+int calls=0;
+bool method(asITypeInfo* type,bool& no_collection)
+{
+++calls;
+no_collection=true;
+return type->GetSubTypeId()!=asTYPEID_INT64;
+}
+};
+static Judge judge;
+judge.calls=0;
+struct Way{
+std::string name;
+asSFuncPtr function;
+asDWORD convention;
+};
+const Way ways[]={
+{"function",asFUNCTION(+[](asITypeInfo* type,bool& no_collection){return judge.method(type,no_collection);}),asCALL_CDECL},
+{"method",asMETHOD(Judge,method),asCALL_THISCALL_ASGLOBAL},
+{"object first",asFUNCTION(+[](Judge* object,asITypeInfo* type,bool& no_collection){return object->method(type,no_collection);}),asCALL_CDECL_OBJFIRST},
+{"object last",asFUNCTION(+[](asITypeInfo* type,bool& no_collection,Judge* object){return object->method(type,no_collection);}),asCALL_CDECL_OBJLAST},
+};
+for(const Way& way:ways){
+CAPTURE(way.name);
+const int before=judge.calls;
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+check(engine->RegisterObjectType("box<class T>",0,asOBJ_REF|asOBJ_NOCOUNT|asOBJ_TEMPLATE),"box");
+check(engine->RegisterObjectBehaviour("box<T>",asBEHAVE_TEMPLATE_CALLBACK,"bool f(int&in, bool&out)",way.function,way.convention,way.convention==asCALL_CDECL?nullptr:&judge),"callback");
+CHECK(engine->GetTypeInfoByDecl("box<int>")!=nullptr);
+CHECK(judge.calls>before);
+CHECK(engine->GetTypeInfoByDecl("box<int64>")==nullptr);
 }
 }
 

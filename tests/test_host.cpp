@@ -961,6 +961,19 @@ CHECK(g_live_counters==0);
 CHECK(g_live_counters==0);
 }
 
+TEST_CASE("an array makes the objects of a plugin's type")
+{
+g_live_counters=0;
+ScriptFixture fixture;
+g_abi=fixture.abi();
+add_counter_type(fixture.abi());
+REQUIRE(g_abi->register_method(fixture.abi(),"counter","int add(int)",counter_add,nullptr)==ZODIAC_OK);
+REQUIRE(fixture.run("int main(){array<counter> a(2);a[1].add(5);a.resize(4);a[3].add(2);a.resize(3);return int(a.length())*100+a[1].add(0)*10+a[2].add(0);}","int main()")==asEXECUTION_FINISHED);
+CHECK(fixture.context->GetReturnDWord()==350);
+fixture.release_context();
+CHECK(g_live_counters==0);
+}
+
 TEST_CASE("duplicate registration")
 {
 ScriptFixture fixture;

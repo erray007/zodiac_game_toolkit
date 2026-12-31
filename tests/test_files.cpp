@@ -373,6 +373,18 @@ CHECK(text_of(fixture,"write_file(\"s.txt\", \"abc\"); file f; f.open(\"s.txt\",
 CHECK(text_of(fixture,"write_file(\"1.txt\", \"one\"); write_file(\"2.txt\", \"two\"); file f; f.open(\"1.txt\", \"r\"); f.read(1); f.open(\"2.txt\", \"r\"); return f.read()+\",\"+f.position;")=="two,3");
 }
 
+TEST_CASE("an array makes file and pack objects")
+{
+// It threw "Null pointer access", or stayed empty, and lost the object it had made (cmake/patches/angelscript-method-factory.patch).
+ScriptFixture fixture;
+for(const std::string type:{"file","pack"}){
+CAPTURE(type);
+CHECK(text_of(fixture,"array<"+type+"> a(2);string s=\"\"+a.length()+a[0].is_open+a[1].is_open;a.resize(4);s+=a.length();s+=a[3].is_open;a.resize(1);return s+a.length()+(a[0] is a[0]);")=="2falsefalse4false1true");
+}
+CHECK(text_of(fixture,"array<file> a(2);a.resize(3);if(!a[2].open(\"listed.txt\",\"w\")||!a[2].write(\"seven\"))return a[2].error;a[2].close();a[1].open(\"listed.txt\",\"r\");return a[1].read()+a[0].is_open+a[1].is_open;")=="sevenfalsetrue");
+CHECK(text_of(fixture,"array<pack> a(1);a.resize(2);if(!a[1].open(\"listed.zpk\",\"k\",true))return a[1].error;a[1].close();return \"\"+a[0].is_open+a[1].is_open+file_exists(\"listed.zpk\");")=="falsefalsetrue");
+}
+
 TEST_CASE("read_file returns the bytes or throws")
 {
 ScriptFixture fixture;
