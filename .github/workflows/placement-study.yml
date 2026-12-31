@@ -37,6 +37,9 @@ on:
       diagnostic:
         description: "true: run bench_types with --diagnostic, so ops may name its diagnostic-only operations"
         default: "false"
+      cpu:
+        description: "a part of a processor's name: Windows jobs on any other fail at once and measure nothing (empty: all)"
+        default: ""
 
 permissions:
   contents: read
@@ -64,6 +67,16 @@ jobs:
       run:
         shell: bash
     steps:
+      # The runner's processor is a matter of luck, so a study of one asks for many jobs and ends the others before they build.
+      - name: Only the processor that the study is about
+        if: inputs.cpu != ''
+        shell: pwsh
+        env:
+          CPU: ${{ inputs.cpu }}
+        run: |
+          $name = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          if (-not $name.Contains($env:CPU)) { Write-Output "Another processor, nothing measured: $name"; exit 1 }
+          Write-Output $name
       # The whole history: a label=@<commit> variant can be a short id, which cannot be fetched by itself.
       - uses: actions/checkout@v4
         with:
