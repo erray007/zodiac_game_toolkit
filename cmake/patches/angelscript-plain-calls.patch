@@ -1,0 +1,271 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-chained-initialization.patch.
+
+Every call of a native function looked at the type of each parameter and of the returned value again, sorted the arguments into two arrays and loaded
+the registers from these in assembler code: about 260 instructions on Windows for a function with two arguments, before and after the function itself.
+
+What a function needs is now found out when it is registered. Most take no more than four pointers and numbers, with the object, and return none or one
+of these. CallSystemFunction calls them itself, as the compiler makes a call, with about 70 instructions. It loads four registers whatever the function
+is, which doesn't matter to one with fewer parameters. Where there are floats or doubles it loads their registers too: on x86-64 Linux and arm64 these
+are counted on their own, and on Windows an argument has a register of either kind by its place, so both get the value, as for a function with "...".
+
+Every other function is called as before, by CallAnySystemFunction: one with more arguments, with an object by value, that returns an object or a
+handle, that is virtual or a method of another object, with a handle to release after the call ("@+"), and on x86-64 Linux one with a bool, an 8 bit or
+a 16 bit integer, which the caller has to extend (angelscript-small-arguments.patch). So is a call with a null pointer for the object, which raises the
+exception there. The functions receive and the script gets the same as before.
+
+A C++ exception that leaves a function called in the new way becomes a script exception, as the engine means it to. Out of the assembler code clang
+lets none through, and the program ended.
+
+diff --git a/angelscript/source/as_callfunc.cpp b/angelscript/source/as_callfunc.cpp
+--- a/angelscript/source/as_callfunc.cpp
++++ b/angelscript/source/as_callfunc.cpp
+@@ -251,6 +251,85 @@ int PrepareSystemFunctionGeneric(asCScriptFunction *func, asSSystemFunctionInter
+ 	return 0;
+ }
+
++// Zodiac (altered source): where the first four pointers and integers are passed in registers, whatever the called function is, the compiler can
++// make a call that has nothing else. The registers for floats and doubles are filled independently of these, except on Windows: there each of the
++// first four arguments has a register of either kind by its place, and for a function declared with "..." the caller fills both with a double.
++// A register that the function doesn't expect to be filled doesn't matter to it.
++#if !defined(AS_MAX_PORTABILITY) && !defined(AS_BIG_ENDIAN) && (defined(AS_X64_GCC) || defined(AS_X64_MINGW) || defined(AS_X64_MSVC) || defined(AS_ARM64))
++#define AS_PLAIN_CALLS
++typedef asQWORD (*asPLAINCALL_t)(asQWORD, asQWORD, asQWORD, asQWORD);
++#if defined(AS_X64_MINGW) || defined(AS_X64_MSVC)
++typedef asQWORD (*asPLAINFLOATCALL_t)(...);
++typedef double (*asPLAINFLOATRETURN_t)(...);
++#else
++typedef asQWORD (*asPLAINFLOATCALL_t)(asQWORD, asQWORD, asQWORD, asQWORD, double, double, double, double);
++typedef double (*asPLAINFLOATRETURN_t)(asQWORD, asQWORD, asQWORD, asQWORD, double, double, double, double);
++#endif
++
++// Finds out whether CallSystemFunction can call the function so, and what each register gets
++static void PreparePlainCall(asCScriptFunction *func, asSSystemFunctionInterface *internal)
++{
++	internal->plainArgs = -1;
++
++	// The object pointer, if there is one, is passed as it is
++	const internalCallConv conv = internal->callConv;
++	const bool hasObject = conv == ICC_THISCALL || conv == ICC_CDECL_OBJFIRST || conv == ICC_CDECL_OBJLAST;
++	if( !hasObject && conv != ICC_CDECL && conv != ICC_STDCALL )
++		return;
++	if( internal->auxiliary || internal->baseOffset || internal->compositeOffset || internal->isCompositeIndirect )
++		return;
++
++	// The returned value goes to the value register, and neither it nor an argument needs anything after the call
++	const asCDataType &ret = func->returnType;
++	if( internal->hostReturnInMemory || internal->hostReturnSize > 2 || internal->cleanArgs.GetLength() ||
++		((ret.IsObject() || ret.IsFuncdef()) && !ret.IsReference()) || func->DoesReturnOnStack() || func->IsVariadic() )
++		return;
++#ifdef AS_X64_GCC
++	// The caller has to extend these
++	if( internal->smallArgs.GetLength() )
++		return;
++#endif
++
++	asUINT count = 0, offset = 0, floats = internal->hostReturnFloat ? 1 << 4 : 0;
++	if( hasObject )
++	{
++		if( conv != ICC_CDECL_OBJLAST )
++			internal->plainArg[count++] = 0;
++		offset = AS_PTR_SIZE;
++	}
++	for( asUINT n = 0; n < func->parameterTypes.GetLength(); n++ )
++	{
++		const asCDataType &dt = func->parameterTypes[n];
++		const bool isAnyType = dt.GetTokenType() == ttQuestion;
++		if( !dt.IsReference() )
++		{
++			if( dt.IsObject() && !dt.IsObjectHandle() )
++				return;
++			if( dt.IsFloatType() || dt.IsDoubleType() )
++				floats |= 1 << count;
++		}
++		if( count + (isAnyType ? 2 : 1) > 4 )
++			return;
++
++		const asUINT size = isAnyType ? AS_PTR_SIZE : dt.GetSizeOnStackDWords();
++		internal->plainArg[count++] = asBYTE(offset*2 + (size == 1));
++		offset += size;
++		if( isAnyType )
++			internal->plainArg[count++] = asBYTE(offset++*2 + 1); // the type id
++	}
++	if( conv == ICC_CDECL_OBJLAST )
++	{
++		if( count == 4 )
++			return;
++		internal->plainArg[count++] = 0;
++	}
++
++	internal->plainFloats = asBYTE(floats);
++	internal->plainObject = hasObject;
++	internal->plainArgs   = (signed char)count;
++}
++#endif
++
+ // This function should prepare system functions so that it will be faster to call them
+ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *internal, asCScriptEngine *engine)
+ {
+@@ -564,6 +643,9 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
+ 	}
+
+ 	internal->isSpecialCall = internal->hostReturnInMemory || internal->smallArgs.GetLength(); // Zodiac (altered source)
++#ifdef AS_PLAIN_CALLS
++	PreparePlainCall(func, internal);
++#endif
+ #endif // !defined(AS_MAX_PORTABILITY)
+ 	return 0;
+ }
+@@ -636,10 +718,15 @@ void CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, voi
+ #endif
+
+
+-int CallSystemFunction(int id, asCContext *context)
++// Zodiac (altered source): what CallSystemFunction does for a function that needs more than a plain call
++#ifdef _MSC_VER
++__declspec(noinline)
++#else
++__attribute__((noinline)) // inlined, its many registers and arrays would cost a plain call more than the call itself
++#endif
++static int CallAnySystemFunction(asCScriptFunction *descr, asCContext *context)
+ {
+ 	asCScriptEngine            *engine  = context->m_engine;
+-	asCScriptFunction          *descr   = engine->scriptFunctions[id];
+ 	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
+
+ 	int callConv = sysFunc->callConv;
+@@ -996,6 +1083,94 @@ int CallSystemFunction(int id, asCContext *context)
+ 	return popSize;
+ }
+
++#ifdef AS_PLAIN_CALLS
++// Zodiac (altered source)
++static inline asQWORD MakePlainCall(const asSSystemFunctionInterface *sysFunc, const asQWORD *arg)
++{
++	if( sysFunc->plainFloats )
++	{
++		// A float is in the lower half of its register, as it is in the lower half of its argument
++#if defined(AS_X64_MINGW) || defined(AS_X64_MSVC)
++		double f[4];
++		memcpy(f, arg, sizeof(f));
++		#define AS_PLAIN_FLOAT_ARGS f[0], f[1], f[2], f[3]
++#else
++		asQWORD i[4] = { 0 };
++		double  f[4] = { 0 };
++		asUINT  ints = 0, floats = 0;
++		for( int n = 0; n < sysFunc->plainArgs; n++ )
++		{
++			if( sysFunc->plainFloats & (1 << n) )
++				memcpy(&f[floats++], &arg[n], sizeof(double));
++			else
++				i[ints++] = arg[n];
++		}
++		#define AS_PLAIN_FLOAT_ARGS i[0], i[1], i[2], i[3], f[0], f[1], f[2], f[3]
++#endif
++		if( !sysFunc->hostReturnFloat )
++			return ((asPLAINFLOATCALL_t)sysFunc->func)(AS_PLAIN_FLOAT_ARGS);
++
++		asQWORD ret;
++		const double d = ((asPLAINFLOATRETURN_t)sysFunc->func)(AS_PLAIN_FLOAT_ARGS);
++		memcpy(&ret, &d, sizeof(ret));
++		return ret;
++		#undef AS_PLAIN_FLOAT_ARGS
++	}
++	return ((asPLAINCALL_t)sysFunc->func)(arg[0], arg[1], arg[2], arg[3]);
++}
++#endif
++
++// Zodiac (altered source): makes a plain call itself, which most calls are, without looking at the types of the parameters each time.
++int CallSystemFunction(int id, asCContext *context)
++{
++	asCScriptFunction *descr = context->m_engine->scriptFunctions[id];
++#ifdef AS_PLAIN_CALLS
++	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
++	const asDWORD *args  = context->m_regs.stackPointer;
++	const int      count = sysFunc->plainArgs;
++
++	// A null pointer for the object raises an exception there
++	if( count < 0 || (sysFunc->plainObject && *(const asPWORD*)args == 0) )
++		return CallAnySystemFunction(descr, context);
++
++	asQWORD arg[4] = { 0 };
++	for( int n = 0; n < count; n++ )
++	{
++		const asUINT   where = sysFunc->plainArg[n];
++		const asDWORD *from  = args + (where >> 1);
++		arg[n] = (where & 1) ? *from : *(const asQWORD*)from;
++	}
++
++	context->m_regs.objectType       = descr->returnType.GetTypeInfo();
++	context->m_callingSystemFunction = descr;
++	asQWORD ret = 0;
++#ifdef AS_NO_EXCEPTIONS
++	ret = MakePlainCall(sysFunc, arg);
++#else
++	try
++	{
++		ret = MakePlainCall(sysFunc, arg);
++	}
++	catch(...)
++	{
++		// Convert the exception to a script exception so the VM can
++		// properly report the error to the application and then clean up
++		context->HandleAppException();
++	}
++#endif
++	context->m_callingSystemFunction = 0;
++
++	if( sysFunc->hostReturnSize == 1 )
++		*(asDWORD*)&context->m_regs.valueRegister = (asDWORD)ret;
++	else
++		context->m_regs.valueRegister = ret;
++
++	return sysFunc->paramSize + (sysFunc->plainObject ? AS_PTR_SIZE : 0);
++#else
++	return CallAnySystemFunction(descr, context);
++#endif
++}
++
+ #endif // AS_MAX_PORTABILITY
+
+ END_AS_NAMESPACE
+diff --git a/angelscript/source/as_callfunc.h b/angelscript/source/as_callfunc.h
+--- a/angelscript/source/as_callfunc.h
++++ b/angelscript/source/as_callfunc.h
+@@ -107,6 +107,13 @@ struct asSSystemFunctionInterface
+ 	int                  hostReturnSize;
+ 	int                  paramSize;
+ 	bool                 takesObjByVal;
++
++// Zodiac (altered source): a call that passes no more than four pointers and numbers, and returns no more than one (see PreparePlainCall)
++	signed char          plainArgs;     // their number, with the object, or -1 for any other function
++	bool                 plainObject;   // the first thing on the stack is the object pointer
++	asBYTE               plainFloats;   // bit n for an argument n that is a float or a double, bit 4 for such a returned value
++	asBYTE               plainArg[4];   // for each argument its offset on the stack, times two, plus one if it is a DWORD
++
+ 	asCArray<bool>       paramAutoHandles; // TODO: Should be able to remove this array. Perhaps the flags can be stored together with the inOutFlags in asCScriptFunction?
+ 	bool                 returnAutoHandle;
+ 	int                  compositeOffset;
+@@ -150,6 +157,10 @@ struct asSSystemFunctionInterface
+ 		hostReturnSize      = 0;
+ 		paramSize           = 0;
+ 		takesObjByVal       = false;
++		plainArgs           = -1;
++		plainObject         = false;
++		plainFloats         = 0;
++		plainArg[0] = plainArg[1] = plainArg[2] = plainArg[3] = 0;
+ 		returnAutoHandle    = false;
+ 		compositeOffset     = 0;
+ 		isCompositeIndirect = false;
+@@ -171,6 +182,11 @@ struct asSSystemFunctionInterface
+ 		hostReturnSize      = in.hostReturnSize;
+ 		paramSize           = in.paramSize;
+ 		takesObjByVal       = in.takesObjByVal;
++		plainArgs           = in.plainArgs;
++		plainObject         = in.plainObject;
++		plainFloats         = in.plainFloats;
++		for( int n = 0; n < 4; n++ )
++			plainArg[n]     = in.plainArg[n];
+ 		returnAutoHandle    = in.returnAutoHandle;
+ 		compositeOffset     = in.compositeOffset;
+ 		isCompositeIndirect = in.isCompositeIndirect;

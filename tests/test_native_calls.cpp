@@ -7,6 +7,7 @@
 // build too, where the compiler's own code looks only at the value's. The "narrow" ones are of the ordinary kind, as the script knows them.
 // Also the call of an opAssign that is a method of another object, when the engine copies: cmake/patches/angelscript-auxiliary-copy.patch. And
 // that of a factory of any kind, when the engine makes an object: cmake/patches/angelscript-method-factory.patch.
+// And functions with a few arguments of every type and order, whose calls the engine makes in a shorter way: cmake/patches/angelscript-plain-calls.patch.
 #include "script_fixture.hpp"
 #include <array>
 #include <cstddef>
@@ -15,7 +16,9 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 using zodiac_test::ScriptFixture;
@@ -290,6 +293,130 @@ INFO(source);
 REQUIRE(fixture.run(source.c_str(),"string main()")==asEXECUTION_FINISHED);
 return fixture.returned_string();
 }
+// Functions of up to five arguments: every order of these types for up to two, and some of the orders of three to five. The engine makes the calls with
+// up to four pointers and numbers itself (cmake/patches/angelscript-plain-calls.patch), and the others as before.
+using Kinds=std::tuple<std::int32_t,std::int64_t,float,double,std::int8_t>;
+constexpr std::array<const char*,std::tuple_size_v<Kinds>> kind_names{"int","int64","float","double","int8"};
+constexpr std::size_t result_place=7;
+// A value of its own for every place, which needs the whole of its type. Every fraction here is a quarter.
+template<class T> constexpr T sample(std::size_t place)
+{
+if constexpr(std::is_same_v<T,std::int8_t>)return static_cast<T>(-3-static_cast<int>(place));
+else if constexpr(std::is_same_v<T,std::int32_t>)return -70001-static_cast<T>(place);
+else if constexpr(std::is_same_v<T,std::int64_t>)return -5000000001-static_cast<T>(place);
+else return static_cast<T>(place)-static_cast<T>(20.25);
+}
+template<class T> void write(std::string& text,T value)
+{
+if constexpr(std::is_floating_point_v<T>)text.append(" ").append(std::to_string(static_cast<int>(value*4))).append("/4");
+else text.append(" ").append(std::to_string(value));
+}
+struct Widget;
+std::string calls_seen;
+template<class Result,class... Types> Result see(const Widget* widget,Types... values)
+{
+calls_seen.append(widget?"\nmethod":"\nfunction");
+(write(calls_seen,values),...);
+if constexpr(!std::is_void_v<Result>)return sample<Result>(result_place);
+}
+struct Widget{
+template<class Result,class... Types> Result method(Types... values)
+{
+return see<Result>(this,values...);
+}
+};
+Widget the_widget;
+template<class Result,class... Types> struct Short{
+static Result function(Types... values)
+{
+return see<Result>(nullptr,values...);
+}
+static Result object_first(Widget* widget,Types... values)
+{
+return see<Result>(widget,values...);
+}
+static Result object_last(Types... values,Widget* widget)
+{
+return see<Result>(widget,values...);
+}
+};
+struct ShortCalls{
+ScriptFixture fixture;
+std::string body;
+std::string expected;
+int count=0;
+ShortCalls()
+{
+asIScriptEngine* const engine=fixture.engine;
+check(engine->RegisterObjectType("widget",0,asOBJ_REF|asOBJ_NOCOUNT),"widget");
+check(engine->RegisterGlobalProperty("widget the_widget",&the_widget),"the_widget");
+check(engine->RegisterGlobalFunction("void got(int64)",asFUNCTION(+[](asIScriptGeneric* call){write(calls_seen,static_cast<std::int64_t>(call->GetArgQWord(0)));}),asCALL_GENERIC),"got");
+check(engine->RegisterGlobalFunction("void got(double)",asFUNCTION(+[](asIScriptGeneric* call){write(calls_seen,call->GetArgDouble(0));}),asCALL_GENERIC),"got");
+}
+template<std::size_t Pattern,std::size_t... Places> void add_pattern(std::index_sequence<Places...>)
+{
+constexpr std::size_t length=sizeof...(Places);
+constexpr auto kind_at=[](std::size_t place){
+std::size_t rest=Pattern;
+while(place--)rest/=std::tuple_size_v<Kinds>;
+return rest%std::tuple_size_v<Kinds>;
+};
+constexpr std::size_t result=(Pattern+length)%(std::tuple_size_v<Kinds>+1);
+if constexpr(result==std::tuple_size_v<Kinds>)add<void,std::tuple_element_t<kind_at(Places),Kinds>...>("void",std::vector<std::string>{kind_names[kind_at(Places)]...});
+else add<std::tuple_element_t<result,Kinds>,std::tuple_element_t<kind_at(Places),Kinds>...>(kind_names[result],std::vector<std::string>{kind_names[kind_at(Places)]...});
+}
+template<class Result,class... Types> void add(const char* result,const std::vector<std::string>& names)
+{
+using Called=Short<Result,Types...>;
+std::string values;
+std::size_t place=0;
+(write(values,sample<Types>(place++)),...);
+if constexpr(std::is_integral_v<Result>)write(values,std::int64_t{sample<Result>(result_place)});
+else if constexpr(!std::is_void_v<Result>)write(values,sample<Result>(result_place));
+add(result,names,values,asFUNCTION(Called::function),asFUNCTION(Called::object_first),asFUNCTION(Called::object_last),asSMethodPtr<sizeof(void(Widget::*)())>::Convert(&Widget::method<Result,Types...>));
+}
+void add(const std::string& result,const std::vector<std::string>& names,const std::string& values,const asSFuncPtr& function,const asSFuncPtr& object_first,const asSFuncPtr& object_last,const asSFuncPtr& method)
+{
+std::string parameters;
+std::string arguments;
+for(std::size_t place=0;place<names.size();++place){
+parameters.append(place?", ":"").append(names[place]);
+arguments.append(place?",":"").append(names[place]).append("_").append(std::to_string(place));
+}
+asIScriptEngine* const engine=fixture.engine;
+const auto register_one=[&](const std::string& name,const asSFuncPtr& called,asDWORD convention){
+const std::string numbered=name+std::to_string(count);
+const std::string declaration=result+" "+numbered+"("+parameters+")";
+const bool is_method=convention!=asCALL_CDECL;
+check(is_method?engine->RegisterObjectMethod("widget",declaration.c_str(),called,convention):engine->RegisterGlobalFunction(declaration.c_str(),called,convention),declaration);
+const std::string call=(is_method?"the_widget.":"")+numbered+"("+arguments+")";
+body+=result=="void"?call+";":result.starts_with("int")?"got(int64("+call+"));":"got(double("+call+"));";
+expected+=(is_method?"\nmethod":"\nfunction")+values;
+};
+register_one("function",function,asCALL_CDECL);
+register_one("object_first",object_first,asCALL_CDECL_OBJFIRST);
+register_one("object_last",object_last,asCALL_CDECL_OBJLAST);
+register_one("method",method,asCALL_THISCALL);
+++count;
+}
+template<std::size_t Length,std::size_t Step,std::size_t... Numbers> void add_length(std::index_sequence<Numbers...>)
+{
+(add_pattern<Numbers*Step>(std::make_index_sequence<Length>()),...);
+}
+void run()
+{
+std::string source="void main(){";
+for(int place=0;place<5;++place){
+const std::string number=std::to_string(place);
+source+="int int_"+number+"=-70001-"+number+";int64 int64_"+number+"=int64(-5000000001)-"+number+";float float_"+number+"="+number+"-20.25f;double double_"+number+"="+number+"-20.25;int8 int8_"+number+"=dirty_int8("+std::to_string(5*256+(253-place))+");";
+}
+source+=body+"}";
+check(fixture.engine->RegisterGlobalFunction("int8 dirty_int8(uint)",asFUNCTION(dirty),asCALL_CDECL),"dirty_int8");
+calls_seen.clear();
+REQUIRE(fixture.run(source.c_str(),"void main()")==asEXECUTION_FINISHED);
+CHECK(calls_seen==expected);
+}
+};
 }
 
 TEST_CASE("a small value a native function returned has a slot with other bits above it")
@@ -724,4 +851,75 @@ REQUIRE(table->register_function(table,"bool plugin_bool(bool)",[](zodiac_call* 
 CHECK(with_dirty_values(fixture,"int8 ri=plugin_int8(i);uint8 ru=plugin_uint8(u);int16 rs=plugin_int16(s);uint16 rw=plugin_uint16(w);bool rb=plugin_bool(b),rt=plugin_bool(t);"
 "return (rb?\"1\":\"0\")+(rt?\"1\":\"0\")+int(ri)+\",\"+int(ru)+\",\"+int(rs)+\",\"+int(rw)+\"|\"+rb+rt+ri+ru+rs+rw;")=="01-3,200,-300,60000|falsetrue-3200-30060000");
 table=nullptr;
+}
+
+TEST_CASE("a function with a few arguments receives them and returns its value, whatever their types and their order")
+{
+SUBCASE("up to two arguments"){
+ShortCalls calls;
+calls.add_length<0,1>(std::make_index_sequence<1>());
+calls.add_length<1,1>(std::make_index_sequence<5>());
+calls.add_length<2,1>(std::make_index_sequence<25>());
+calls.run();
+}
+SUBCASE("three arguments"){
+ShortCalls calls;
+calls.add_length<3,4>(std::make_index_sequence<31>());
+calls.run();
+}
+SUBCASE("four and five arguments"){
+ShortCalls calls;
+calls.add_length<4,17>(std::make_index_sequence<36>());
+calls.add_length<5,163>(std::make_index_sequence<19>());
+calls.run();
+}
+}
+
+TEST_CASE("a function with a few arguments receives references, a \"?\" and handles")
+{
+Calls calls;
+asIScriptEngine* const engine=calls.fixture.engine;
+static std::string seen;
+static int counted=0;
+check(engine->RegisterObjectType("counted",0,asOBJ_REF|asOBJ_NOCOUNT),"counted");
+check(engine->RegisterGlobalProperty("counted the_counted",&counted),"the_counted");
+static constexpr auto text_of=[](const void* any,int type){
+return type==asTYPEID_INT32?std::to_string(*static_cast<const int*>(any)):std::string("?");
+};
+constexpr const int& (*any_first)(const void*,int,const int&)=[](const void* any,int type,const int& last)->const int&{
+seen+=text_of(any,type)+" "+std::to_string(last)+"|";
+return last;
+};
+check(engine->RegisterGlobalFunction("const int &any_first(const ?&in,const int &in)",asFUNCTION(any_first),asCALL_CDECL),"any_first");
+constexpr void (*any_last)(const int*,int,const void*,int)=[](const int* handle,int number,const void* any,int type){
+seen+=(handle==&counted?"handle ":handle?"? ":"null ")+std::to_string(number)+" "+text_of(any,type)+"|";
+};
+check(engine->RegisterGlobalFunction("void any_last(counted@,int,const ?&in)",asFUNCTION(any_last),asCALL_CDECL),"any_last");
+// With the object and the type of the "?" it has one more than four.
+constexpr std::int64_t (*any_method)(int*,int,const void*,int,std::int64_t)=[](int* object,int number,const void* any,int type,std::int64_t last)->std::int64_t{
+seen+=(object==&counted?"object ":"? ")+std::to_string(number)+" "+text_of(any,type)+" "+std::to_string(last)+"|";
+return last-1;
+};
+check(engine->RegisterObjectMethod("counted","int64 any_method(int,const ?&in,int64)",asFUNCTION(any_method),asCALL_CDECL_OBJFIRST),"any_method");
+check(engine->RegisterObjectMethod("counted","void change(int &out,double &out)",asFUNCTION(+[](int& number,double& fraction,int* object){number=42;fraction=2.5;seen+=object==&counted?"object|":"?|";}),asCALL_CDECL_OBJLAST),"change");
+seen.clear();
+REQUIRE(calls.fixture.run("string main(){int a=5,b;double c;int r=any_first(a,7);any_last(the_counted,-1,r+1);any_last(null,-2,a);int64 l=the_counted.any_method(3,a,-5000000000);the_counted.change(b,c);return \"\"+r+\" \"+l+\" \"+b+\" \"+c;}","string main()")==asEXECUTION_FINISHED);
+CHECK(calls.fixture.returned_string()=="7 -5000000001 42 2.5");
+CHECK(seen=="5 7|handle -1 8|null -2 5|object 3 5 -5000000000|object|");
+}
+
+TEST_CASE("a method with a few arguments is not called on a null handle, and a C++ exception of a function becomes a script's")
+{
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+static int called=0;
+check(engine->RegisterObjectType("widget",0,asOBJ_REF|asOBJ_NOCOUNT),"widget");
+check(engine->RegisterObjectMethod("widget","int method(int)",asFUNCTION(+[](void*,int number){++called;return number;}),asCALL_CDECL_OBJFIRST),"method");
+check(engine->RegisterGlobalFunction("int64 fail(int)",asFUNCTION(+[](int number)->std::int64_t{++called;if(number)throw number;return 5;}),asCALL_CDECL),"fail");
+called=0;
+CHECK(fixture.run("void main(){widget@ w;w.method(1);}","void main()")==asEXECUTION_EXCEPTION);
+CHECK(called==0);
+called=0;
+CHECK(fixture.run("void main(){string s=\"held\";fail(0);fail(1);fail(0);}","void main()")==asEXECUTION_EXCEPTION);
+CHECK(called==2);
 }
