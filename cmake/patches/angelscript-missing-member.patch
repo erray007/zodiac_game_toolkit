@@ -8,7 +8,9 @@ was a null pointer access, but as an argument the null pointer reached the funct
   that was unused, when it reads an object: AddReferences sets it by the type of the member that asBC_ADDSi before it names. That happens when
   a function is compiled and when it is loaded, and the mark is not saved, so the bytecode is the same as before.
 - CopyFromAs raises the exception for a member that is missing in one of the two objects.
-The interpreter looks at the mark only when the pointer is null; reading members takes the same time as before.
+The interpreter looks at the mark only when the pointer is null; reading members takes the same time as before. The compiler is told that a null
+pointer is rare, so it puts that case behind the instruction's jump to the next one, into what was padding on Windows: the instruction keeps its
+size there, and all code after it its place.
 
 diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
 --- a/angelscript/source/as_context.cpp
@@ -21,7 +23,7 @@ diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.c
 +			// Zodiac (altered source): nor the one read, if it is an object that is a member of a class (asCScriptFunction::AddReferences marks these).
 +			// The object is missing when the constructor has not made it: not yet, or because an exception ended it
 +			asPWORD value = 0;
-+			if( a == 0 || ((value = *(asPWORD*)a) == 0 && asBC_WORDARG0(l_bc)) )
++			if( a == 0 || (__builtin_expect((value = *(asPWORD*)a) == 0, 0) && asBC_WORDARG0(l_bc)) )
  			{
  				m_regs.programPointer    = l_bc;
  				m_regs.stackPointer      = l_sp;
