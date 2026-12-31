@@ -5,9 +5,25 @@ A shared class with a deleted opAssign could only be declared in one module: a d
 declared it was told that its class does not match. (A deleted constructor was accepted already; other methods cannot be deleted.)
 RegisterScriptFunction accepts the declaration when the class that is there has no opAssign for its own type. 2.40.0 does not.
 
+When the class that is there does have that opAssign, a module that deletes it does not match, and says so. A module compiled from source used the
+opAssign of the other one, without a word, as RegisterScriptFunction looked for the method by its signature alone. One loaded from bytecode found
+its methods at other places in the class's table, which an assertion in ReadFunction took for an error. The bytecode of a class that cannot be
+assigned says so, and ReadInner compares that now.
+The assertion is gone. The places also differ when the two modules declare the same methods in another order, which is allowed: the function that is
+there replaces the loaded one, with its place, and the scripts call the right methods.
+
 diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.cpp
 --- a/angelscript/source/as_builder.cpp
 +++ b/angelscript/source/as_builder.cpp
+@@ -5339,7 +5339,7 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
+ 			for( asUINT n = 0; n < objType->methods.GetLength(); n++ )
+ 			{
+ 				asCScriptFunction *func = engine->scriptFunctions[objType->methods[n]];
+-				if( func->name == name &&
++				if( func->name == name && !funcTraits.GetTrait(asTRAIT_DELETED) && // Zodiac (altered source): a deleted method isn't the one there
+ 					func->IsSignatureExceptNameEqual(returnType, parameterTypes, inOutFlags, objType, funcTraits.GetTrait(asTRAIT_CONST), funcTraits.GetTrait(asTRAIT_VARIADIC)) )
+ 				{
+ 					// Add the shared function in this module too
 @@ -5349,6 +5349,11 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
  					break;
  				}
@@ -20,3 +36,34 @@ diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.c
  		}
 
  		if( !found )
+diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.cpp
+--- a/angelscript/source/as_restore.cpp
++++ b/angelscript/source/as_restore.cpp
+@@ -254,6 +254,17 @@ int asCReader::ReadInner()
+ 					t->nameSpace == ot->nameSpace &&
+ 					t->IsInterface() == ot->IsInterface() )
+ 				{
++					// Zodiac (altered source): a class that cannot be assigned isn't the one there if that has an opAssign for its own type
++					if( (ot->flags & asOBJ_SCRIPT_NOT_ASSIGNABLE) && t->beh.copy && t->beh.copy != engine->scriptTypeBehaviours.beh.copy )
++					{
++						asCString str;
++						str.Format(TXT_SHARED_s_DOESNT_MATCH_ORIGINAL_s, t->GetName(), t->GetModule() ? t->GetModule()->GetName() : "");
++						engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, str.AddressOf());
++						asDELETE(ot, asCObjectType);
++						error = true;
++						return asERROR;
++					}
++
+ 					asDELETE(ot, asCObjectType);
+ 					ot = CastToObjectType(t);
+ 					sharedExists = true;
+@@ -1526,7 +1537,8 @@ asCScriptFunction *asCReader::ReadFunction(bool &isNew, bool addToModule, bool a
+ 				realFunc = engine->scriptFunctions[func->objectType->methods[n]];
+ 				if( realFunc && realFunc->funcType == func->funcType && func->IsSignatureEqual(realFunc) )
+ 				{
+-					asASSERT( func->vfTableIdx == realFunc->vfTableIdx );
++					// Zodiac (altered source): the place in the table can be another one, as the class can declare its methods in another order. The
++					// function that is there replaces the loaded one, with its place
+ 					found = true;
+ 					break;
+ 				}

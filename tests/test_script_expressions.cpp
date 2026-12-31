@@ -409,6 +409,68 @@ CHECK(fixture.messages.contains(message));
 }
 }
 
+TEST_CASE("a shared class matches that of another module by its opAssign, and whatever the order of its methods, from source and from bytecode")
+{
+// A module that deleted the opAssign which the class there has used it without a word, or ended in an assertion of the engine when it was loaded.
+const auto script=[](const std::string& methods){return "shared class counter{int n=1;counter(){}counter(const counter&in)delete;"+methods+"}int main(){counter a;a.n=4;return 10*a.more(1)+a.less(1);}";};
+const std::string more="int more(int a){return n+a;}";
+const std::string less="int less(int a){return n-a;}";
+const std::string removed="counter& opAssign(const counter&in)delete;";
+const std::string assigned="counter& opAssign(const counter&in o){n=o.n;return this;}";
+struct Pair{
+std::string first,second;
+bool match;
+};
+for(const Pair& pair:std::vector<Pair>{
+{assigned+more+less,removed+more+less,false},
+{more+less+assigned,removed+more+less,false},
+{removed+more+less,assigned+more+less,false},
+{removed+more+less,more+less+assigned,false},
+{removed+more+less,less+more+removed,true},
+{assigned+more+less,less+assigned+more,true},
+{more+less,less+more,true}})
+for(int form=0;form<3;++form)
+for(int next=0;next<3;++next){
+CAPTURE(pair.first);
+CAPTURE(pair.second);
+CAPTURE(form);
+CAPTURE(next);
+ScriptFixture fixture;
+const auto add=[&](const char* name,const std::string& methods,int kind){
+asIScriptModule* const module=fixture.engine->GetModule(name,asGM_ALWAYS_CREATE);
+if(kind==0){
+REQUIRE(module->AddScriptSection("script",script(methods).c_str())>=0);
+return module->Build();
+}
+zodiac_test::ByteCode saved;
+ScriptFixture earlier;
+asIScriptModule* const compiled=earlier.engine->GetModule("compiled",asGM_ALWAYS_CREATE);
+REQUIRE(compiled->AddScriptSection("compiled",script(methods).c_str())>=0);
+REQUIRE(compiled->Build()>=0);
+REQUIRE(compiled->SaveByteCode(&saved,kind==2)>=0);
+return module->LoadByteCode(&saved);
+};
+const auto run=[&](const char* name){
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(fixture.engine->GetModule(name)->GetFunctionByDecl("int main()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+CHECK(context->GetReturnDWord()==53);
+context->Release();
+};
+REQUIRE(add("first",pair.first,form)>=0);
+const int made=add("second",pair.second,next);
+CAPTURE(fixture.messages);
+if(pair.match){
+REQUIRE(made>=0);
+run("second");
+}else{
+CHECK(made<0);
+CHECK(fixture.messages.contains("Shared type 'counter' doesn't match the declaration in module 'first'"));
+}
+run("first");
+}
+}
+
 TEST_CASE("an array's list takes an object of a derived class, whatever its base class has for copies")
 {
 // Without a copy constructor that the list could use, the engine lost the type of the value: "Can't implicitly convert from '<unrecognized token>'".
