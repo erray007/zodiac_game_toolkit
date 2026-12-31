@@ -1,0 +1,131 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-script-cast.patch.
+
+An opAssign that takes a reference to a handle, enemy& opAssign(const enemy@&in o), wants the address of a variable that holds a handle. Only a=b
+written in a script gave it that. The engine's own copies, of an array's elements, a dictionary's values and the members of a class, gave it the
+object, and so did the compiler where it makes a copy itself (a new object that starts as a copy, an argument or return value by value) and in the
+generated copy constructor of a derived class: the method took the object's first bytes for a handle and read garbage or crashed.
+
+- CopyFromAs puts a handle to the object in a variable and gives the method the address of that one. The variable has its own reference, as the
+  method can put another handle in it, and is released after the call.
+- PassCopiedObjectByHandle does the same in bytecode, for the compiler's two places.
+An opAssign that takes the object itself keeps its bytecode. 2.40.0 gives the engine's copies the address of a variable that no longer exists by
+the time the method runs, and has the compiler's two places as they were.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -226,7 +226,10 @@ int asCCompiler::CompileDefaultCopyConstructor(asCBuilder* in_builder, asCScript
+ 				ctx.bc.Instr(asBC_RDSPtr);
+ 				CompileVariableAccess("this", "", &ctx, 0);
+ 				ctx.bc.Instr(asBC_RDSPtr);
++				int handle = PassCopiedObjectByHandle(outFunc->objectType->derivedFrom->beh.copy, &ctx.bc); // Zodiac (altered source)
+ 				ctx.bc.Call(asBC_CALL, outFunc->objectType->derivedFrom->beh.copy, 2 * AS_PTR_SIZE, 0);
++				if( handle )
++					ReleaseTemporaryVariable(handle, &ctx.bc);
+
+ 				ctx.bc.OptimizeLocally(tempVariableOffsets);
+ 				byteCode.AddCode(&ctx.bc);
+@@ -7063,6 +7066,30 @@ bool asCCompiler::IsLValue(asCExprValue &type)
+ 	return true;
+ }
+
++// Zodiac (altered source): for an opAssign with a reference to a handle as its parameter (e.g. const t@&in), which wants the address of
++// a variable that holds a handle. The stack has the object to copy, and above it the one to copy to; the first is replaced by the
++// address of a temporary variable. Returns the variable, to release after the call, or 0 if the opAssign takes the object.
++int asCCompiler::PassCopiedObjectByHandle(int funcId, asCByteCode *bc)
++{
++	asCScriptFunction *func = builder->GetFunctionDescription(funcId);
++	if( func->funcType == asFUNC_SYSTEM || !func->parameterTypes[0].IsObjectHandle() || !func->parameterTypes[0].IsReference() )
++		return 0;
++
++	asCDataType dt = func->parameterTypes[0];
++	dt.MakeReference(false);
++	dt.MakeReadOnly(false);
++	int offset = AllocateVariable(dt, true);
++
++	bc->Instr(asBC_SwapPtr);
++	bc->InstrSHORT(asBC_PSF, (short)offset);
++	bc->InstrPTR(asBC_REFCPY, dt.GetTypeInfo());
++	bc->Instr(asBC_PopPtr);
++	bc->InstrSHORT(asBC_PSF, (short)offset);
++	bc->Instr(asBC_SwapPtr);
++
++	return offset;
++}
++
+ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node)
+ {
+ 	if( lvalue->dataType.IsReadOnly() )
+@@ -7116,9 +7143,12 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
+ 		if( beh && beh->copy && beh->copy != engine->scriptTypeBehaviours.beh.copy )
+ 		{
+ 			asCExprContext res(engine);
++			int handle = PassCopiedObjectByHandle(beh->copy, bc); // Zodiac (altered source)
+ 			PerformFunctionCall(beh->copy, &res, false, 0, CastToObjectType(lvalue->dataType.GetTypeInfo()));
+
+ 			bc->AddCode(&res.bc);
++			if( handle )
++				ReleaseTemporaryVariable(handle, bc);
+ 			*lvalue = res.type;
+ 		}
+ 		else if( beh && beh->copy == engine->scriptTypeBehaviours.beh.copy )
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -354,6 +354,7 @@ protected:
+ 	void MakeObjectOfHandle(asCExprValue &type); // Zodiac (altered source)
+ 	void PrepareOperand(asCExprContext *ctx, asCScriptNode *node);
+ 	void PrepareForAssignment(asCDataType *lvalue, asCExprContext *rvalue, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr = 0);
++	int  PassCopiedObjectByHandle(int funcId, asCByteCode *bc); // Zodiac (altered source)
+ 	int  PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node);
+ 	bool IsVariableInitialized(asCExprValue *type, asCScriptNode *node);
+ 	void Dereference(asCExprContext *ctx, bool generateCode);
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -1049,7 +1049,16 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 				return r;
+ 			}
+
+-			r = ctx->SetArgAddress(0, const_cast<asCScriptObject*>(other));
++// Zodiac (altered source): a reference to a handle (@&in) is the address of a variable that holds one, which the method can change
++			asCScriptObject *handle = 0;
++			if( func->parameterTypes[0].IsObjectHandle() )
++			{
++				handle = const_cast<asCScriptObject*>(other);
++				handle->AddRef();
++				r = ctx->SetArgAddress(0, &handle);
++			}
++			else
++				r = ctx->SetArgAddress(0, const_cast<asCScriptObject*>(other));
+ 			asASSERT( r >= 0 );
+ 			r = ctx->SetObject(this);
+ 			asASSERT( r >= 0 );
+@@ -1069,6 +1078,8 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 				if( isNested )
+ 				{
+ 					ctx->PopState();
++					if( handle )
++						handle->Release();
+
+ 					// If the execution was aborted or an exception occurred,
+ 					// then we should forward that to the outer execution.
+@@ -1084,6 +1095,8 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 				{
+ 					// Return the context to the engine
+ 					engine->ReturnContext(ctx);
++					if( handle )
++						handle->Release();
+ 				}
+ 				return asERROR;
+ 			}
+@@ -1095,6 +1108,8 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 				// Return the context to the engine
+ 				engine->ReturnContext(ctx);
+ 			}
++			if( handle )
++				handle->Release();
+ 		}
+ 	}
+

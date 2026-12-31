@@ -12,6 +12,7 @@
 // - A global variable or a member that starts with a dictionary value a function gives (cmake/patches/angelscript-held-value.patch).
 // - An object given to a parameter that is a reference to a handle by its opImplCast (cmake/patches/angelscript-handle-argument.patch).
 // - A handle that a dictionary gives by the cast operators of the stored object's class (cmake/patches/angelscript-script-cast.patch).
+// - Copies made by an opAssign that takes a reference to a handle (cmake/patches/angelscript-handle-assignment.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -924,6 +925,58 @@ dictionary_value v;@v=e;array<dictionary_value> w(2);@w[1]=e;note(""+cast<body>(
 }
 void main(){run();run();note(""+g_alive);}
 )","3333 652 9393 9393 1313 8383 7373 6363 no nullnull no nullnull 3333 5353 0303 a b a b 20 2 33 3333 652 9393 9393 1313 8383 7373 6363 no nullnull no nullnull 3333 5353 0303 a b a b 20 2 33 0");
+}
+
+TEST_CASE("an opAssign can take a reference to a handle")
+{
+// The compiler and the engine's own copies gave it the object in place of the address of a handle, and it read whatever was there.
+const std::string script=R"(
+int g_alive=0;
+class enemy{
+int hp=3;string s=text(3);
+enemy(){++g_alive;}
+enemy(int h){++g_alive;hp=h;s=text(h);}
+!
+enemy& opAssign($ o){if(o.hp==5)throw("five");hp=o.hp;s=o.s;%return this;}
+~enemy(){--g_alive;}
+}
+class boss:enemy{int m=2;boss(){super(6);}}
+class holder{enemy e=enemy(4);array<enemy> l={enemy(1)};int k=1;}
+class player{enemy a=given();enemy b;player(){enemy q(6);b=q;}}
+void hit(enemy e){note(""+e.hp+(e.s==text(e.hp)));e.hp=99;}
+void hit_in(const enemy&in e){note(""+e.hp+(e.s==text(e.hp)));}
+void hit_boss(boss b){note(""+b.hp+b.m+(b.s==text(b.hp)));}
+enemy given(){enemy q(7);return q;}
+void copies(){
+enemy x,y(2);
+holder h,i;i.e.hp=9;i.l[0].hp=8;i.k=7;h=i;note(""+h.e.hp+h.l[0].hp+h.k);holder j(h);note(""+j.e.hp+j.l[0].hp+j.k);
+array<enemy> l(1),m={x,y};l=m;l.insert_last(y);l[0]=y;l.insert_at(0,enemy(8));note(""+l[0].hp+l[1].hp+l[2].hp+l[3].hp+m[0].hp);
+enemy a=x,b=y,c=given(),d;d=y;note(""+a.hp+b.hp+c.hp+d.hp);d=yes()?x:y;note(""+d.hp+(no()?x:enemy(1)).hp);
+hit(x);hit(enemy(8));hit(given());hit_in(x);hit_in(given());
+const enemy@ k=y;enemy z=k;note(""+z.hp+x.hp+y.hp);
+boss t;t.m=8;hit_boss(t);boss u=t;array<boss> v={t};v.insert_last(u);note(""+u.hp+u.m+v[0].hp+v[1].m);
+player p;note(""+p.a.hp+p.b.hp);dictionary q;q["a"]=y;enemy r;q.get("a",r);dictionary w=q;w.get("a",a);note(""+r.hp+a.hp);
+}
+void thrown(){
+enemy x,y;y.hp=5;holder h,i;i.e.hp=5;array<enemy> l(2),m(2);m[1].hp=5;
+for(int n=0;n<2;++n){try{x=y;note("bad");}catch{note("a");}try{h=i;note("bad");}catch{note("b");}try{l=m;note("bad");}catch{note("c");}}
+}
+void main(){copies();const int alive=g_alive;copies();thrown();note(""+(g_alive-alive==alive));}
+)";
+const std::string copied="987 987 82223 3272 31 3true 8true 7true 3true 7true 232 68true 6868 76 22 ";
+// A copy constructor of its own keeps the count; the classes with another constructor for one argument, or a deleted one, are made and then assigned.
+for(const char* const constructor:{"enemy(const enemy&in o){++g_alive;hp=o.hp;s=o.s;}","","enemy(const enemy&in) delete;"})
+for(const char* const parameter:{"enemy@&in","const enemy@&in","const enemy@ const&in","const enemy&in"})
+for(const char* const change:{"","@o=null;","@o=enemy(9);"}){
+if(*change&&(std::string(parameter).ends_with("const&in")||!std::string(parameter).contains('@')))continue;
+// The generated copy constructor of a class with such a member, which has a constant object, needs an opAssign that takes one.
+if(!std::string(constructor).ends_with("}")&&!std::string(parameter).starts_with("const"))continue;
+std::string whole=script;
+whole.replace(whole.find('!'),1,constructor);
+whole.replace(whole.find('$'),1,parameter);
+whole.replace(whole.find('%'),1,change);
+expect(whole,copied+copied+"a b c a b c true");
+}
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")
