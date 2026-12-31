@@ -25,25 +25,6 @@ set(ZODIAC_BENCH_STRING_CACHE_TOP "" CACHE STRING "String block cache study: the
 if(NOT ZODIAC_BENCH_STRING_CACHE_TOP STREQUAL "")
 set_property(SOURCE ${PROJECT_SOURCE_DIR}/src/core/types/string.cpp TARGET_DIRECTORY zodiac_core_release APPEND PROPERTY COMPILE_DEFINITIONS ZODIAC_STRING_BLOCK_CACHE_TOP=${ZODIAC_BENCH_STRING_CACHE_TOP})
 endif()
-# The lookup study (placement-study.yml): why dict_lookup_100000 got slower on the Xeon 6973P-C when native calls got shorter.
-# -DZODIAC_BENCH_WIDE_SLOTS=ON gives the dictionary's index slots their old 16 bytes, and -DZODIAC_BENCH_LOOKUP_NOPS=<n> puts that many nops
-# into each lookup, which delay no result but keep the processor from looking as far ahead. With -DZODIAC_BENCH_LOOKUP_NOPS_SKIPPED=ON they
-# are jumped over: the same addresses without the work. They change the core of this tree only; no preset sets them.
-# The order files in tests/bench/order (ZODIAC_RELEASE_ORDER) are this study's too: gap.txt has ZODIAC_BENCH_PAD's function behind
-# CallSystemFunction, so that a pad of 4799 bytes puts the interpreter's loop and what follows it back to where they were before
-# CallSystemFunction shrank, and callx64_last.txt has CallX64, which no call of the lookup runs any more, behind the others.
-option(ZODIAC_BENCH_WIDE_SLOTS "Dictionary index slots of 16 bytes (the lookup study only)" OFF)
-if(ZODIAC_BENCH_WIDE_SLOTS)
-target_compile_definitions(zodiac_core_release PUBLIC ZODIAC_DICTIONARY_WIDE_SLOTS)
-endif()
-set(ZODIAC_BENCH_LOOKUP_NOPS "0" CACHE STRING "Nops in each dictionary lookup (the lookup study only)")
-if(NOT ZODIAC_BENCH_LOOKUP_NOPS STREQUAL "0")
-set_property(SOURCE ${PROJECT_SOURCE_DIR}/src/core/types/dictionary.cpp TARGET_DIRECTORY zodiac_core_release APPEND PROPERTY COMPILE_DEFINITIONS ZODIAC_DICTIONARY_LOOKUP_NOPS=${ZODIAC_BENCH_LOOKUP_NOPS})
-endif()
-option(ZODIAC_BENCH_LOOKUP_NOPS_SKIPPED "Jump over the lookup's nops (the lookup study only)" OFF)
-if(ZODIAC_BENCH_LOOKUP_NOPS_SKIPPED)
-set_property(SOURCE ${PROJECT_SOURCE_DIR}/src/core/types/dictionary.cpp TARGET_DIRECTORY zodiac_core_release APPEND PROPERTY COMPILE_DEFINITIONS ZODIAC_DICTIONARY_LOOKUP_NOPS_SKIPPED)
-endif()
 # The placement study (placement-study.yml, Task 5c): -DZODIAC_BENCH_FIXED_BASE=ON links bench_types without ASLR, so every copy of the
 # file loads at its preferred base instead of a base Windows draws per image file. Windows only; never set by a preset.
 option(ZODIAC_BENCH_FIXED_BASE "Link bench_types without ASLR (the placement study only)" OFF)

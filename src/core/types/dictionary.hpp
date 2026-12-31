@@ -286,10 +286,6 @@ struct Slot {
 std::uint32_t hash;
 // Entry number plus one; 0 marks an empty slot.
 std::uint32_t entry;
-#if defined(ZODIAC_DICTIONARY_WIDE_SLOTS)
-// The lookup study only (tests/bench/CMakeLists.txt): the slot's old size.
-std::uint64_t unused=0;
-#endif
 };
 static constexpr int segment_count=27;
 
