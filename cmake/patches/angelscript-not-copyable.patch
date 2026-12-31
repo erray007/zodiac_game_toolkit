@@ -16,7 +16,9 @@ loaded from bytecode all of them were copied member by member, because nothing t
 - An opAssign that such a class inherits from its base class is not used to assign its objects to one another: it copies the base class's part only.
 - The reader of bytecode took an opAssign that a class inherits for the class's own: an array's assignment then copied the part of the base class
   only, and a class that cannot be assigned seemed to be assignable.
-Scripts that copy only classes that can be copied compile to the same bytecode.
+- The generated copy constructor of a class whose base class has an opAssign and no copy constructor ran the base class's constructor on the
+  script's stack: it passed the address of the variable that holds the object. 2.40.0 does so too. Only these constructors have new bytecode.
+All other scripts that copy only classes that can be copied compile to the same bytecode.
 AngelScript's development version (2.40.0 in work, 2026/12/28) does the same for scripts compiled from source, and its rule is followed; no code is
 taken from it. There the initializations above do not compile, and the inherited opAssign is used. Here a member of a registered plain type
 without an opAssign (asOBJ_POD) does not keep a class from being assigned, as its bytes are copied, and bytecode does as the source does.
@@ -135,7 +137,15 @@ diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.c
 diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
 --- a/angelscript/source/as_compiler.cpp
 +++ b/angelscript/source/as_compiler.cpp
-@@ -1709,6 +1709,13 @@ void asCCompiler::CompileInitAsCopy(asCDataType &dt, int offset, asCExprContext
+@@ -214,6 +214,7 @@ int asCCompiler::CompileDefaultCopyConstructor(asCBuilder* in_builder, asCScript
+ 			{
+ 				asCExprContext ctx(engine);
+ 				CompileVariableAccess("this", "", &ctx, 0);
++				ctx.bc.Instr(asBC_RDSPtr); // Zodiac (altered source): the object, not the variable that holds it
+ 				ctx.bc.Call(asBC_CALL, outFunc->objectType->derivedFrom->beh.construct, AS_PTR_SIZE, 0);
+
+ 				CompileVariableAccess("other", "", &ctx, 0);
+@@ -1709,6 +1710,13 @@ void asCCompiler::CompileInitAsCopy(asCDataType &dt, int offset, asCExprContext
  	}
  	else
  	{
@@ -149,7 +159,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  		// TODO: Need to reserve variables, as the default constructor may need
  		//       to allocate temporary variables to compute default args
 
-@@ -3102,8 +3109,17 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
+@@ -3102,8 +3110,17 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
  		if( funcs.GetLength() == 0 )
  		{
  			str.Format(TXT_NO_MATCHING_SIGNATURES_TO_s, str.AddressOf());
@@ -167,7 +177,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  			if( attemptsPassingClassMethod )
  			{
  				// Class methods must use delegate objects
-@@ -3593,9 +3609,14 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
+@@ -3593,9 +3610,14 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
  	// Only do this if the expression is of the same type, as the expression is an assignment
  	// and an initialization constructor may not have the same meaning.
  	// TODO: Should allow initialization constructor if it is declared as allowed for implicit conversions.
@@ -183,7 +193,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  	{
  		asSTypeBehaviour* beh = type.GetBehaviour();
  		if (beh)
-@@ -3618,7 +3639,7 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
+@@ -3618,7 +3640,7 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
  			if (f->traits.GetTrait(asTRAIT_EXPLICIT))
  				funcs.PopLast();
  			// Make sure the argument is of the right type (and not just compatible with the expression)
@@ -192,7 +202,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  				funcs.PopLast();
  		}
  	}
-@@ -7066,6 +7087,9 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
+@@ -7066,6 +7088,9 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
  			{
  				asCString msg;
  				msg.Format(TXT_NO_DEFAULT_COPY_OP_FOR_s, lvalue->dataType.GetTypeInfo()->name.AddressOf());
@@ -202,7 +212,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  				Error(msg, node);
  				return -1;
  			}
-@@ -10266,6 +10290,14 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+@@ -10266,6 +10291,14 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
  			return -1;
  		}
 

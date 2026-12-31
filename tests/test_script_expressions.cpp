@@ -531,6 +531,25 @@ holder h,i;h.w.n=4;h.w.m=5;h.w.k=6;i=h;note(""+i.w.n+i.w.m+i.w.k);
 )","12s 12s3 456");
 }
 
+TEST_CASE("the generated copy constructor makes the part of a base class that has an opAssign and no copy constructor")
+{
+// The base class's constructor ran on the script's stack instead of the new object: values of the script overwritten, the members never made.
+expect(R"(
+class based{int n=1;int m=2;string s=text(3);array<int> l(4);based(){}based(const based&in)delete;based& opAssign(const based&in o){n=o.n;return this;}}
+class wider:based{int k;}
+class widest:wider{string t=text(5);}
+class unique{int n;unique& opAssign(const unique&in)delete;}
+class held:based{unique u;int k;}
+held make(){held a;a.n=6;a.k=7;return a;}
+int take(widest a){return a.n*10+a.k;}
+void main(){
+int before=8;widest a;a.n=4;a.k=5;widest b(a);int after=9;note(""+b.n+b.m+b.k+b.l.length()+(b.s==text(3))+(b.t==text(5))+before+after);
+array<widest> l={a};l.insert_last(b);note(""+take(a)+l[1].k+l[1].l.length());
+held c=make();note(""+c.n+c.m+c.k+c.l.length());
+}
+)","4254truetrue89 4554 6274");
+}
+
 TEST_CASE("every number in a script is the same in its bytecode")
 {
 // Around every power of two, as the bytecode writes a number in one to nine bytes: as integers of 64 and 32 bits, and as the bits of a double
