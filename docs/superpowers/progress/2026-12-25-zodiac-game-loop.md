@@ -851,6 +851,13 @@ Noticed and left alone: `void opCast(?&out)` of a registered type has the same p
 
 `test_pack_mount`, concurrent reads: its limit of 30 s is wall-clock time, and in a debug build on a fully loaded machine it can go beyond that (18 s alone, 31 to 42 s beside other heavy programs). It stays as it is. Its nine threads use 71 s of processor time together, so the same limit cannot be put on that, and processor time would hide threads that wait for each other, which is what the limit is there to show. When it fails, look first at what else was running.
 
+2026-12-31, CI run 52949239721 on a36904f is red: all tests passed on both systems, but `string_byte_ascii` is at 1.067 of main (limit 1.06) on an EPYC 9V45. `gate-replica` on Windows (runs 52953103789 against main, 52953119943 against 35fbfef, 52954793493, 52954812743 and 52954832012 against the three commits before the last) shows two slowdowns, both being looked into. No limit is touched.
+
+- The dictionary: 564ef33 (reading a member that was never made) makes most `dict_*` operations 12 to 27 % slower on the Zen 3 and Zen 4 processors (EPYC 7763 and 9V74), about 20 ns each, in the add-on's dictionary as well, so the cause is in what both share. It does not show on the EPYC 9V45 or on Intel. So "no slowdown" above holds for the Linux measurement only.
+- `string_byte_ascii`: about 5 % slower than main on the EPYC 9V45 only, since before 35fbfef.
+
+2026-12-31, the review of 89df27a..fc46c4a and 9d2a3e9..d003fb1: no crash, no memory error, no wrong copy; ready but for the benchmarks. Its small findings are being fixed: two cases in which a shared class with a deleted `opAssign` is treated differently from source and from bytecode, `a=b` that does not compile when two levels of a hierarchy have an `opAssign`, a cast out of a dictionary that drops `const`, gaps in the tests and the docs, and number access in other objects that is 3 to 8 % slower in a Linux build. Recorded without a fix: `int k=(y=x)` with an inherited `opAssign` that returns `int` is a compile error now; and by-value arguments with a destructor in `asCALL_THISCALL_OBJFIRST`/`_OBJLAST` are freed wrongly, which nothing in the kit reaches.
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
