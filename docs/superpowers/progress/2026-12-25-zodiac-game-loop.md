@@ -789,6 +789,32 @@ Found on the way, a gap in CI that is still to be closed: the build of main that
 
 Some changes to the new code also survived the tests and get tests of their own.
 
+2026-12-31, written: b51fefd..1b29c93, ten commits with five more patches, 29 in all. CI and the review are still to come.
+
+- A class that cannot be copied is refused as decided above. The message names the class, says why and what to write. Source, bytecode and stripped bytecode behave alike. Arrays of such a class work as long as nothing copies an element.
+- What compiled before and does not any more: assigning an object with a member that cannot be assigned, such as a `file`, a `pack` or a plugin's type without `opAssign`. The member was lost without a word before.
+- Differs from 2.40.0 on purpose: `T a=make()` and `T a=handle` use the class's copy constructor when it has one (2.40.0 refuses them), bytecode behaves like the source, and an inherited `opAssign` that would copy only a part of such a class is refused.
+- Limits that remain: a class that holds an array of such objects compiles, and copying it raises an exception when the array is not empty, after the members before the array were already copied.
+- The three faults of the second review are cured. Named arguments could also hand over a wrong number, not only a destroyed object. A constructor that takes its own class as `&out` no longer counts as a copy constructor. Two more faults were found and fixed: a mixin's `opAssign` crashed the compiler, and from bytecode a derived class lost its own members when its base class has an `opAssign`.
+- The changes that survived the tests have tests now, and two without any effect were taken out.
+- CI builds main's bench with main's own patches now (`tools/share_downloads.py`), in all four workflows and in `bench-files-study`. No limit changed.
+- Local results: 55 of 55 tests in debug and in release, 118 tests of the tools, 14 test programs clean under AddressSanitizer, 3,000 new random scripts clean. The bytecode of the benches and of a whole game is the same as before. The Windows build was compiled but not run.
+
+What all the engine's patches cost against main, measured on Linux only (six link layouts): the geometric mean is between 1.000 and 1.019 (limit 1.03). `math_hypot` is at 1.048 (limit 1.04), `random_choice` at 1.047 (limit 1.05), and `array_insert_last_string` between 1.01 and 1.04 (limit 1.04). About half of `math_hypot`'s cost is the check of small arguments in the x86-64 Linux call code (`angelscript-small-arguments.patch`), which Windows does not have. The gate runs on Windows; what it says there is not known yet.
+
+2.40.0 as of 2026-12-28 was compared with Zodiac's engine in full. These faults of 2.39.0 crash or read freed memory, and are being fixed next:
+
+1. `dictionary_value g=make();` as a global variable or a member with a value crashes.
+2. An object with an `opImplCast` that is passed to `f(const other@&in)` writes past its memory.
+3. Reading an object out of a dictionary as another class crashes when the stored class has a script `opCast` or `opImplCast`.
+4. An `opAssign` that takes `type@&in` reads garbage in the default copy and in an array's copy.
+5. A script function declared with `int ...` crashes the compiler.
+6. When a member's `opAssign` throws, the copy of the object goes on with the next member.
+
+Seen and left alone: a private property that a class inherits can be read from outside (closing it would break scripts that do so), and forged bytecode can name variables outside a function's stack.
+
+Open, for the owner: when a class has its own `opAssign` and another class derives from it without one, `a=b` between two objects of the derived class copies only the part of the base class. The derived class's own members keep their old values, without a word. 2.39.0 and 2.40.0 do the same; an array's copies do copy all of it.
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
