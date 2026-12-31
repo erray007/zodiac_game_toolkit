@@ -9,6 +9,7 @@
 // - Virtual properties with an index, as output arguments and elsewhere (cmake/patches/angelscript-property-index.patch).
 // - Methods whose arguments keep something until after the call (cmake/patches/angelscript-method-object.patch).
 // - A handle compared with what a call gives (cmake/patches/angelscript-handle-comparison.patch).
+// - Constructors of a script's classes that the script ends in before they begin (cmake/patches/angelscript-factory-arguments.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml), which reports a double destruction, a leak or a freed object used again.
 #include "script_fixture.hpp"
@@ -318,6 +319,40 @@ void t_return(){mark a=returned();returned();}
 mark returned(){$1return mark(thing(1).n,5);}
 void t_early_return(){$1if(yes()){mark a(thing(1).n,5);return;}}
 void t_try(){try{$1mark a(thing(1).n,5);mark b(a.number,thing(1).n);}catch{tick();}$2}
+)");
+}
+
+TEST_CASE("a script that ends as the constructor of an object begins has destroyed the arguments")
+{
+// The function that makes an object of a class passes its arguments on to the constructor. mark(1,5) ends the script in a native function, so an
+// interrupt there comes to pass where the next function of the script begins, before its first instruction.
+run_all(R"(
+funcdef int call(int);
+interface face{}
+class sub:thing,face{sub(){super(4);}int held(int i){tick();return i+n;}}
+class kept{
+int n;
+kept(thing@ a,mark m){n=a.n+m.number;tick();}
+kept(mark m,thing a,string s){n=a.n+m.number+s.length();tick();}
+kept(face@ a,call@ c,array<int>@ l,mark m){n=c(l[0])+m.number;tick();}
+kept(const thing&in a,const mark&in m,int i){n=a.n+m.number+i;tick();}
+kept(thing@+ a,const thing@ b,string s,mark m){n=a.n+b.n+s.length()+m.number;tick();}
+}
+class grown:kept{grown(thing@ a,mark m){super(a,mark(1,m.number));}}
+class single{int n;single(){}single(mark m){n=m.number;tick();}}
+int twice(int i){tick();return i*2;}
+void t_handle(){$1kept k(t1,mark(1,5));kept@ h=kept(thing(2),mark(1,5));same(k.n+h.n,15);}
+void same(int a,int b){same(""+a,""+b);}
+void t_value(){$1kept k(mark(1,5),t1,text(1));kept(m1,make_thing(2),"x"+mark(1,5).number);}
+void t_others(){$1sub s;array<int> l={3};kept k(s,twice,l,mark(1,5));kept(sub(),call(s.held),array<int>={1,2},mark(1,5));}
+void t_references(){$1kept k(t1,mark(1,5),1);kept(make_thing(1),make_mark(1),mark(1,5).number);}
+void t_several(){$1string s=text(1);kept k(t1,thing(3),s,mark(1,5));}
+void t_derived(){$1grown g(t1,mark(1,5));grown@ h=grown(thing(1),mark(1,5));}
+void t_converted(){single s=mark(1,5);s=single(mark(1,5));}
+void t_array(){array<kept@> l={kept(thing(1),mark(1,5)),null,kept(thing(2),mark(1,5))};}
+void t_try(){$1try{kept k(t1,mark(1,5));}catch{tick();}$2}
+class taken{thing t;taken(){}taken(taken@ o){tick();}}
+void t_copied(){$1array<taken> l;taken a;l.insert_at(mark(1,5).number-6,a);l.insert_last(a);}
 )");
 }
 

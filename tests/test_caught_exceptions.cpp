@@ -610,6 +610,33 @@ CHECK(seen.broken==0);
 }
 }
 
+TEST_CASE("the constructor of an object that has no room on the stack leaves no argument behind")
+{
+// The function that makes the object passes the arguments on to the constructor: either of the two can be the one without room, or the caller. That
+// depends on the size of the caller's variables.
+std::string functions="class node{mark m;node(thing@ a,mark b){int64 x=1,y=2,z=3;m=b;}}\n";
+constexpr int sizes=24;
+std::string numbers;
+for(int n=0;n<sizes;++n){
+const std::string name=std::to_string(n);
+functions+="void deep"+name+"(thing@ a,mark b,int n){node made(a,b);int s=n;"+numbers+"deep"+name+"(a,b,n+1);}\n"
+"void f"+name+"(){try{deep"+name+"(thing(2),mark(3),0);}catch{check(1);}}\n";
+numbers+="int n"+name+"=n;s+=n"+name+";";
+}
+Forms forms;
+REQUIRE(forms.fixture.engine->SetEngineProperty(asEP_MAX_STACK_SIZE,16*1024)>=0);
+forms.build(functions);
+for(asIScriptModule* module:forms.modules)
+for(int n=0;n<sizes;++n){
+CAPTURE(std::string(module->GetName()));
+CAPTURE(n);
+World seen;
+forms.run(module,seen,("f"+std::to_string(n)).c_str());
+CHECK(joined(seen.trace)=="at 1:; finished; at 0:; ");
+CHECK(seen.broken==0);
+}
+}
+
 TEST_CASE("a call that cannot begin is reported with its own line")
 {
 // Not with that of the statement behind it.

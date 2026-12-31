@@ -1,0 +1,25 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-method-factory.patch.
+
+An object of a script class is made by a function that the compiler writes: it passes its arguments on to the constructor, so CleanStackFrame
+leaves them alone when the script ends within it. When the script ended before the first instruction of that function, interrupted as by the
+watchdog or because the stack was full, nothing had been passed on, and what the arguments held was never released. The second case also happens
+in a script that catches the exception of a recursion without end, and goes on.
+
+CleanStackFrame releases the arguments of such a function when its position is still the first one. 2.40.0 does not.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -6062,7 +6062,10 @@ bool asCContext::CleanStackFrame(bool catchException)
+ 	}
+
+ 	// Functions that do not own the object and parameters shouldn't do any clean up
+-	if( m_currentFunction == 0 || m_currentFunction->dontCleanUpOnException )
++	// Zodiac (altered source): but one that was stopped before its first instruction, by the line callback or for lack of stack, hasn't passed
++	// the parameters on yet, and nobody else will clean them up
++	if( m_currentFunction == 0 || (m_currentFunction->dontCleanUpOnException &&
++		!(m_currentFunction->scriptData && m_regs.programPointer == m_currentFunction->scriptData->byteCode.AddressOf())) )
+ 		return exceptionCaught;
+
+ 	// Clean object and parameters
