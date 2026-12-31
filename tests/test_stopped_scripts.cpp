@@ -474,6 +474,14 @@ void t_place_of_another_argument(){array<string> a={""};number_and_text(index(te
 void number_and_text(int a,const string&in b,string&out c){c=b;tick();}
 void t_place_of_an_index(){props p;p.s=text(0);array<string> a={""};joined(p.at[index(text(1))],text(2),a[index(text(3))]);same(a[0],text(0)+0+text(2));}
 void joined(const string&in a,const string&in b,string&out c){c=a+b;tick();}
+// The same between two arguments of a method whose object uses the place of what the second one keeps.
+class sums{int n;void two(int a,int b){tick();n=1000*a+b;}}
+sums g_sums;
+sums@ sums_of(int a){tick();return g_sums;}
+int number_of(const mark&in a){tick();return a.number;}
+int& kept_mark(const mark&in a){tick();g_number=a.number;return g_number;}
+void t_place_of_another_text(){int length=text(1).length();sums_of(index(text(1))).two(index(text(3)),kept(text(2)));same(g_sums.n,length);sums_of(index(text(1))).two(index(text(3)+text(4)),kept(text(2)));same(g_sums.n,length);}
+void t_place_of_another_mark(){sums_of(number_of(mark(1))).two(number_of(mark(3)),kept_mark(mark(2)));same(g_sums.n,3002);}
 // A property that gives a reference to an object keeps its own object and its index until after the call.
 void t_index_of_a_reference(){array<string> a={""};refer(g_props.same_by[text(1)],a[index(text(2))]);same(a[0],g_props.s);}
 void t_object_of_a_reference(){array<string> a={""};refer(made(1).same,a[made(2).n-2]);same(a[0],text(1));}

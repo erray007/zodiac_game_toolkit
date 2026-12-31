@@ -249,6 +249,60 @@ expect("shared class base{int n=1;base(){}base(const base&in o){n=o.n+10;}}class
 "void main(){array<base> a;derived x;x.n=2;a.insert_last(x);array<derived> b;b.insert_last(x);array<of_handle> c;of_handle y;y.n=3;c.insert_last(y);note(a[0].n+\" \"+b[0].n+\" \"+c[0].n);}","12 112 23");
 }
 
+TEST_CASE("only a constructor from the class's own type copies its objects, also from bytecode")
+{
+// A constructor from the base class or from another class would read an object of the wrong class.
+expect(R"(
+class base{int n=1;}
+class other{int n=2;string s=text(2);}
+class from_base:base{int m=3;from_base(){}from_base(const base&in o){m=100+o.n;}}
+class from_base_handle:base{int m=3;from_base_handle(){}from_base_handle(base@ o){m=100+o.n;}}
+class from_other{int m=3;from_other(){}from_other(const other&in o){m=200+o.n;}}
+class from_other_handle{int m=3;from_other_handle(){}from_other_handle(other@ o){m=200+o.n;}}
+void main(){
+from_base a;a.n=6;a.m=5;array<from_base> l;l.insert_last(a);note(""+l[0].n+l[0].m);
+from_base_handle b;b.n=6;b.m=5;array<from_base_handle> m;m.insert_last(b);note(""+m[0].n+m[0].m);
+from_other c;c.m=5;array<from_other> o;o.insert_last(c);note(""+o[0].m);
+from_other_handle d;d.m=5;array<from_other_handle> p;p.insert_last(d);note(""+p[0].m);
+}
+)","65 65 5 5");
+// One that takes its own class by value would need itself for its argument, without end.
+expect("class enemy{int m=3;enemy(){}enemy(enemy o){m=100+o.m;}}void main(){enemy a;a.m=5;array<enemy> l;l.insert_last(a);note(\"\"+l[0].m);}","5");
+}
+
+TEST_CASE("a script that is compiled later copies the base part with the copy constructor of a shared class loaded from bytecode")
+{
+// The generated copy constructor of a derived class calls that of its base class, which the bytecode has to name.
+for(const std::string parameter:{"const base&in","const base@"})
+for(int form=0;form<3;++form){
+CAPTURE(parameter);
+CAPTURE(form);
+const std::string base="shared class base{int n=1;base(){}base("+parameter+" o){n=o.n+10;}}\n";
+zodiac_test::ByteCode saved;
+if(form>0){
+ScriptFixture earlier;
+asIScriptModule* const compiled=zodiac_test::compile_in_every_form(earlier.engine,earlier.messages,base).front();
+REQUIRE(compiled->SaveByteCode(&saved,form==2)>=0);
+}
+ScriptFixture fixture;
+asIScriptModule* const first=fixture.engine->GetModule("first",asGM_ALWAYS_CREATE);
+if(form==0){
+REQUIRE(first->AddScriptSection("first",base.c_str())>=0);
+REQUIRE(first->Build()>=0);
+}else REQUIRE(first->LoadByteCode(&saved)>=0);
+asIScriptModule* const second=fixture.engine->GetModule("second",asGM_ALWAYS_CREATE);
+REQUIRE(second->AddScriptSection("second","external shared class base;class derived:base{int m=2;}int take(derived d){return 100*d.n+d.m;}int main(){derived a;a.n=5;a.m=7;return take(a);}")>=0);
+const int built=second->Build();
+CAPTURE(fixture.messages);
+REQUIRE(built>=0);
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(second->GetFunctionByDecl("int main()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+CHECK(context->GetReturnDWord()==1507);
+context->Release();
+}
+}
+
 TEST_CASE("an array's list takes an object of a derived class, whatever its base class has for copies")
 {
 // Without a copy constructor that the list could use, the engine lost the type of the value: "Can't implicitly convert from '<unrecognized token>'".

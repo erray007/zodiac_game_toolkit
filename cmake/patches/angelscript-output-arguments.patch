@@ -130,7 +130,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 +int asCCompiler::AllocateVariableLike(int offset)
 +{
 +	const asCDataType type = variableAllocations[GetVariableSlot(offset)];
-+	return AllocateVariable(type, true, IsVariableOnHeap(offset), type.IsReference());
++	return AllocateVariable(type, true, IsVariableOnHeap(offset));
 +}
 +
  int asCCompiler::AllocateVariableNotIn(const asCDataType &type, bool isTemporary, bool forceOnHeap, asCExprContext *ctx)
