@@ -1,0 +1,105 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-copy-exception.patch.
+
+A cast operator can return a reference, body& opCast() or body@& opCast(). The code of a cast took the result to be a handle in a variable, which
+only a returned handle is, and used memory that was not the script's: a crash. The same went for a cast of a parameter such as enemy@&in, whose
+variable has the address of the handle. CompileRefCast puts a handle to the object in a variable in both cases.
+- An object without handles, string& opImplCast(), is used where it is; when there is no object to cast, that is a null pointer access.
+- RefCastObject, which a dictionary's cast uses, takes such an operator too. It passed over it, and the cast gave null.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -7208,6 +7208,16 @@ int asCCompiler::PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, a
+ 	return 0;
+ }
+
++// Zodiac (altered source): is this a parameter such as enemy@&in? Its variable has the address of the handle, and not the handle
++bool asCCompiler::HoldsReferenceToHandle(const asCExprValue &value) const
++{
++	if( !value.isVariable || variables == 0 )
++		return false;
++
++	const sVariable *v = variables->GetVariableByOffset(value.stackOffset);
++	return v && v->type.IsReference() && (v->type.IsObjectHandle() || v->type.IsFuncdef());
++}
++
+ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, bool isExplicit, asCScriptNode *node, bool generateCode)
+ {
+ 	bool conversionDone = false;
+@@ -7278,14 +7288,18 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
+ 			//                         functions with 1 parameter, even though they should still be
+ 			//                         registered with RegisterObjectBehaviour()
+
+-			if ((ctx->type.dataType.GetTypeInfo()->flags & asOBJ_REF) && !(ctx->type.dataType.GetTypeInfo()->flags & asOBJ_NOHANDLE))
++			// Zodiac (altered source): a reference to an object without handles has no null to give, so the method is called in any case
++			asCDataType returned = engine->scriptFunctions[ops[0]]->returnType;
++			if ((ctx->type.dataType.GetTypeInfo()->flags & asOBJ_REF) && !(ctx->type.dataType.GetTypeInfo()->flags & asOBJ_NOHANDLE) &&
++				(!returned.IsReference() || returned.IsObjectHandle() || returned.SupportHandles()))
+ 			{
+ 				// Add code to avoid calling the cast behaviour if the handle is already null,
+ 				// because that will raise a null pointer exception due to the cast behaviour
+ 				// being a class method, and the this pointer cannot be null.
+
+-				if (!ctx->type.isVariable)
++				if (!ctx->type.isVariable || HoldsReferenceToHandle(ctx->type)) // Zodiac (altered source)
+ 				{
++					ctx->type.isVariable = false;
+ 					Dereference(ctx, true);
+ 					ConvertToVariable(ctx);
+ 				}
+@@ -7320,6 +7334,8 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
+ 				}
+
+ 				MakeFunctionCall(ctx, ops[0], CastToObjectType(ctx->type.dataType.GetTypeInfo()), args, node);
++				if (func->returnType.IsReference())
++					ConvertToVariable(ctx); // Zodiac (altered source): the result is a handle in a variable, as that of a method that returns one
+ 				ctx->bc.Instr(asBC_PopPtr);
+
+ 				int endLabel = nextLabel++;
+@@ -7351,6 +7367,10 @@ bool asCCompiler::CompileRefCast(asCExprContext *ctx, const asCDataType &to, boo
+ 		{
+ 			asCScriptFunction *func = engine->scriptFunctions[ops[0]];
+ 			ctx->type.Set(func->returnType);
++
++			// Zodiac (altered source): the same type as the code gives
++			if( func->returnType.IsReference() && func->returnType.SupportHandles() )
++				ctx->type.dataType.MakeHandle(true);
+ 		}
+ 	}
+ 	else if( ops.GetLength() == 0 && !(ctx->type.dataType.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT) && to.IsObjectHandle() )
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -382,6 +382,7 @@ protected:
+ 	void MergeExprBytecodeAndType(asCExprContext *before, asCExprContext *after);
+ 	void FilterConst(asCArray<int> &funcs, bool removeConst = true);
+ 	void ConvertToVariable(asCExprContext *ctx);
++	bool HoldsReferenceToHandle(const asCExprValue &value) const; // Zodiac (altered source)
+ 	void ConvertToVariableNotIn(asCExprContext *ctx, asCExprContext *exclude);
+ 	void ConvertToTempVariable(asCExprContext *ctx);
+ 	void ConvertToTempVariableNotIn(asCExprContext *ctx, asCExprContext *exclude);
+diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scriptengine.cpp
+--- a/angelscript/source/as_scriptengine.cpp
++++ b/angelscript/source/as_scriptengine.cpp
+@@ -5495,7 +5495,10 @@ int asCScriptEngine::CallScriptCast(void *obj, asCScriptFunction *func, void **n
+ 		if( r == asEXECUTION_FINISHED )
+ 		{
+ 			// The context releases its own reference to the returned object
+-			*newPtr = ctx->GetReturnObject();
++			if( func->returnType.IsObjectHandle() )
++				*newPtr = ctx->GetReturnObject();
++			else
++				*newPtr = *reinterpret_cast<void**>(ctx->GetAddressOfReturnValue()); // It returned a reference to the object
+ 			AddRefScriptObject(*newPtr, func->returnType.GetTypeInfo());
+ 		}
+ 	}
+@@ -5567,7 +5570,7 @@ int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo
+ 			// isn't const: a method that isn't const before one that is, then opCast before opImplCast
+ 			if( func->funcType != asFUNC_SYSTEM )
+ 			{
+-				if( func->returnType.GetTypeInfo() == toType && func->returnType.IsObjectHandle() && !func->returnType.IsReference() &&
++				if( func->returnType.GetTypeInfo() == toType && (func->returnType.IsObjectHandle() || func->returnType.IsReference()) &&
+ 					func->parameterTypes.GetLength() == 0 &&
+ 					(scriptCastFunc == 0 || (scriptCastFunc->IsReadOnly() && !func->IsReadOnly()) ||
+ 					 (scriptCastFunc->IsReadOnly() == func->IsReadOnly() && func->name == "opCast")) )

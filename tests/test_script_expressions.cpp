@@ -19,6 +19,7 @@
 // - An assignment between objects of a class that inherits its opAssign (cmake/patches/angelscript-inherited-assignment.patch).
 // - A shared class with a deleted opAssign in several modules (cmake/patches/angelscript-shared-deleted.patch).
 // - Copies that only fail at run time, of arrays with objects that cannot be copied (cmake/patches/angelscript-copy-exception.patch).
+// - A cast by an operator that returns a reference, or of a reference to a handle (cmake/patches/angelscript-cast-reference.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -1096,6 +1097,53 @@ dictionary_value v;@v=e;array<dictionary_value> w(2);@w[1]=e;note(""+cast<body>(
 }
 void main(){run();run();note(""+g_alive);}
 )","3333 652 9393 9393 1313 8383 7373 6363 no nullnull no nullnull 3333 5353 0303 a b a b 20 2 33 3333 652 9393 9393 1313 8383 7373 6363 no nullnull no nullnull 3333 5353 0303 a b a b 20 2 33 0");
+}
+
+TEST_CASE("a cast operator can return a reference, and a parameter that is a reference to a handle can be cast")
+{
+// The code took what the operator returned to be a handle in a variable: a crash.
+expect(R"(
+int g_alive=0;
+interface named{int id();}
+class body:named{int k;string s=text(3);body(){++g_alive;}body(int n){k=n;++g_alive;}~body(){--g_alive;}int id(){return k;}}
+class enemy{body kept(3);enemy(){++g_alive;}~enemy(){--g_alive;}body& opCast(){return kept;}const body& opCast()const{return kept;}}
+class wall{body@ kept=body(4);body@& opCast(){return kept;}}
+class ghost{body kept(5);body& opImplCast(){return kept;}}
+class boss:enemy{}
+class broken{body kept;body& opCast(){throw("no");return kept;}}
+class naming{named@ kept=body(6);named@& opCast(){return kept;}}
+class titled{string title=text(2);string& opImplCast(){return title;}}
+class holder{enemy@ held=enemy();enemy@ got{get{return enemy();}}enemy opIndex(int i){return enemy();}}
+enemy@ made(){return enemy();}
+int seen(const body@ o){return o is null?0:o.k*10+number_in(o.s);}
+int by_handle(body@ o){return o.k;}
+int by_value(body o){o.k=1;return number_in(o.s);}
+int by_reference(const body&in o){return o.k;}
+int length(const string&in s){return number_in(s);}
+int taken(enemy@&in o){return seen(cast<body>(o));}
+int taken_const(const enemy@&in o){return seen(cast<const body>(o));}
+int out_of(enemy@&out o){@o=enemy();return seen(cast<body>(o));}
+int down(enemy@&in o){boss@ b=cast<boss>(o);return b is null?0:seen(cast<body>(b));}
+void run(){
+enemy e;body@ p=cast<body>(e);p.k=8;note(""+seen(p)+" "+e.kept.k+" "+seen(cast<body>(e))+" "+cast<body>(e).k+(cast<body>(e) is p));
+enemy@ none;note(""+(cast<body>(none) is null)+seen(cast<body>(none)));
+const enemy@ c=e;note(""+seen(cast<const body>(c)));
+@p=cast<body>(made());note(""+seen(p)+seen(cast<body>(enemy())));@p=null;
+wall w;@p=cast<body>(w);p.k=9;note(""+seen(cast<body>(w)));@w.kept=null;note(""+seen(cast<body>(w))+seen(p));
+ghost g;@p=g;body b=g;b=g;const body@ q=g;note(""+seen(p)+seen(b)+seen(q)+by_handle(g)+by_value(g)+by_reference(g)+seen(g));
+boss z;note(""+seen(cast<body>(z))+down(z)+down(e));
+broken x;try{@p=cast<body>(x);note("bad");}catch{note(exception_info());}note(""+seen(p));
+note(""+cast<named>(naming()).id());
+titled t;string s=t;s=t;note(""+number_in(s)+length(t));titled@ u;try{s=u;note("bad");}catch{note(exception_info());}
+holder h;note(""+seen(cast<body>(h.held))+seen(cast<body>(h.got))+seen(cast<body>(h[0])));@p=cast<body>(h.held);@h.held=null;note(""+seen(p));
+array<enemy@> l={made(),null};@p=cast<body>(l[0]);l.resize(0);note(""+seen(p));
+enemy@ r;note(""+taken(e)+taken(made())+taken(null)+taken_const(e)+out_of(r)+seen(cast<body>(r)));
+dictionary d;@d["a"]=made();@d["b"]=wall();@d["c"]=broken();note(""+seen(cast<body>(d["a"]))+seen(cast<body>(d["b"])));
+try{@p=cast<body>(d["c"]);note("bad");}catch{note("c");}
+}
+void main(){run();run();note(""+g_alive);}
+)","83 8 83 8true true0 83 3333 93 093 53535353553 33330 no 53 6 22 Null pointer access 333333 33 33 83330833333 3343 c 83 8 83 8true true0 83 3333 93 093 53535353553 33330 no 53 6 22 Null pointer access 333333 33 33 83330833333 3343 c 0");
+refuse("class body{}class enemy{body kept;const body& opCast()const{return kept;}}void main(){enemy e;body@ p=cast<body>(e);}","No conversion from 'const body@' to 'body@' available.");
 }
 
 TEST_CASE("an opAssign can take a reference to a handle")
