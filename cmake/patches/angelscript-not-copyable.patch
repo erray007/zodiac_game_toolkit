@@ -13,6 +13,8 @@ loaded from bytecode all of them were copied member by member, because nothing t
   why it cannot be copied and what to write (asCObjectType::GetNotCopyableText). CreateScriptObjectCopy makes no object that it cannot fill.
 - An object of such a class with a copy constructor, its own or the generated one, is made by it in every initialization: also in T a=make(),
   T a=handle and T a=condition?b:c, where the compiler otherwise calls the default constructor and then the assignment.
+- The reader of bytecode took an opAssign that a class inherits for the class's own: an array's assignment then copied the part of the base class
+  only, and a class that cannot be assigned seemed to be assignable.
 Scripts that copy only classes that can be copied compile to the same bytecode.
 AngelScript's development version (2.40.0 in work, 2026/12/28) does the same for scripts compiled from source, and its rule is followed; no code is
 taken from it. There the initializations named last do not compile. Here a member of a registered plain type without an opAssign (asOBJ_POD) does
@@ -300,7 +302,11 @@ diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.c
  			// TODO: weak: Should not do this if the class has been declared with 'noweak'
  			engine->scriptFunctions[ot->beh.getWeakRefFlag]->AddRefInternal();
  		}
-@@ -1999,7 +2003,8 @@ void asCReader::ReadTypeDeclaration(asCTypeInfo *type, int phase, bool *isExtern
+@@ -1996,10 +2000,12 @@ void asCReader::ReadTypeDeclaration(asCTypeInfo *type, int phase, bool *isExtern
+ 					{
+ 						// If the method is the assignment operator we need to replace the default implementation
+ 						if( func->name == "opAssign" && func->parameterTypes.GetLength() == 1 &&
++							func->objectType == ot && // Zodiac (altered source): one inherited from the base class copies the base class only
  							func->parameterTypes[0].GetTypeInfo() == func->objectType &&
  							(func->inOutFlags[0] & asTM_INREF) )
  						{

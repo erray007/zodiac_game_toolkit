@@ -505,6 +505,21 @@ either h,i;h.u.n=5;i=h;either j=h;array<either> s={h};array<either> t=s;dictiona
 )","111 552 44 555");
 }
 
+TEST_CASE("the engine copies the whole object of a class whose base class has an opAssign")
+{
+expect(R"(
+class based{int n;based& opAssign(const based&in o){n=o.n;return this;}}
+class wider:based{int m;string s;}
+class widest:wider{int k;}
+class holder{widest w;}
+void main(){
+array<wider> l(1),m(2);m[1].n=1;m[1].m=2;m[1].s="s";l=m;note(""+l[1].n+l[1].m+l[1].s);
+array<widest> p(1),q(2);q[1].n=1;q[1].m=2;q[1].s="s";q[1].k=3;p=q;note(""+p[1].n+p[1].m+p[1].s+p[1].k);
+holder h,i;h.w.n=4;h.w.m=5;h.w.k=6;i=h;note(""+i.w.n+i.w.m+i.w.k);
+}
+)","12s 12s3 456");
+}
+
 TEST_CASE("every number in a script is the same in its bytecode")
 {
 // Around every power of two, as the bytecode writes a number in one to nine bytes: as integers of 64 and 32 bits, and as the bits of a double
