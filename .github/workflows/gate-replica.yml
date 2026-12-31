@@ -45,7 +45,10 @@ jobs:
       run:
         shell: bash
     steps:
+      # The whole history: main=<commit> can be a short id, which cannot be fetched by itself.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -96,9 +99,11 @@ jobs:
           git worktree add again-src $ref
           if ($LASTEXITCODE -ne 0) { throw "git worktree failed" }
           New-Item -ItemType Junction -Path again-src/.tools -Target (Resolve-Path .tools) | Out-Null
-          $deps = "$PWD/.deps/windows-release"
+          # Built with its own cmake/Dependencies.cmake and patches, as ci.yml builds main's bench.
+          python -I tools/share_downloads.py .deps/windows-release build/again/_deps
+          if ($LASTEXITCODE -ne 0) { throw "sharing the downloads failed" }
           Push-Location again-src
-          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/again "-DFETCHCONTENT_BASE_DIR=$PWD/../build/again/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src" "-DZODIAC_BENCH_PAD=$env:MAIN_BENCH_PAD" "-DZODIAC_BENCH_CORE_PAD=$env:MAIN_CORE_PAD"
+          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/again "-DFETCHCONTENT_BASE_DIR=$PWD/../build/again/_deps" "-DZODIAC_BENCH_PAD=$env:MAIN_BENCH_PAD" "-DZODIAC_BENCH_CORE_PAD=$env:MAIN_CORE_PAD"
           if ($LASTEXITCODE -ne 0) { throw "configure failed" }
           Pop-Location
           .tools/cmake/bin/cmake --build build/again --target bench_types

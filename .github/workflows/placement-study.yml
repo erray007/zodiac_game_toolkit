@@ -64,7 +64,10 @@ jobs:
       run:
         shell: bash
     steps:
+      # The whole history: a label=@<commit> variant can be a short id, which cannot be fetched by itself.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -88,21 +91,22 @@ jobs:
       - name: Build the variants
         run: |
           read -r -a variants <<< "$VARIANTS"
-          deps="$PWD/.deps/windows-release"
-          # Fetches the dependency sources first, which a label=@<commit> worktree build reuses.
+          # Fetches the dependencies first: a label=@<commit> worktree build takes the archives (tools/share_downloads.py).
           .tools/cmake/bin/cmake --preset windows-release > /dev/null
           for variant in "${variants[@]}"; do
             label=${variant%%=*}
             spec=${variant#*=}
             mkdir -p "builds/$label"
             if [ "${spec:0:1}" = "@" ]; then
-              # label=@<full commit SHA>: that commit's bench, built in a worktree from the dependency sources this job fetched.
+              # label=@<commit>: that commit's bench, built in a worktree with its own cmake/Dependencies.cmake and patches, as ci.yml builds
+              # main's bench.
               ref=${spec:1}
               echo "== $label: commit $ref"
               git fetch -q origin "$ref" || true
               git worktree add "src-$label" "$ref"
               powershell -NoProfile -Command "New-Item -ItemType Junction -Path 'src-$label/.tools' -Target (Resolve-Path .tools) | Out-Null"
-              (cd "src-$label" && ../.tools/cmake/bin/cmake --preset windows-release -B "../build/$label" "-DFETCHCONTENT_BASE_DIR=$PWD/../build/$label/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src" > /dev/null)
+              python -I tools/share_downloads.py .deps/windows-release "build/$label/_deps"
+              (cd "src-$label" && ../.tools/cmake/bin/cmake --preset windows-release -B "../build/$label" "-DFETCHCONTENT_BASE_DIR=$PWD/../build/$label/_deps" > /dev/null)
               .tools/cmake/bin/cmake --build "build/$label" --target bench_types
               cp "build/$label/tests/bench/bench_types.exe" "build/$label/tests/bench/bench_types.exe.map" "builds/$label/"
             else

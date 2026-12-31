@@ -89,9 +89,11 @@ jobs:
           git worktree add base-src "$env:BASE"
           if ($LASTEXITCODE -ne 0) { throw "git worktree failed" }
           New-Item -ItemType Junction -Path base-src/.tools -Target (Resolve-Path .tools) | Out-Null
-          $deps = "$PWD/.deps/windows-release"
+          # Built with its own cmake/Dependencies.cmake and patches, as ci.yml builds main's bench.
+          python -I tools/share_downloads.py .deps/windows-release build/base/_deps
+          if ($LASTEXITCODE -ne 0) { throw "sharing the downloads failed" }
           Push-Location base-src
-          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/base "-DFETCHCONTENT_BASE_DIR=$PWD/../build/base/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/base "-DFETCHCONTENT_BASE_DIR=$PWD/../build/base/_deps"
           if ($LASTEXITCODE -ne 0) { throw "configure failed" }
           Pop-Location
           .tools/cmake/bin/cmake --build build/base --target bench_types
@@ -166,9 +168,9 @@ jobs:
           if [ "$BASE" = same ]; then echo "A/A: A is B's own binary, nothing to build."; exit 0; fi
           git worktree add base-src "$BASE"
           ln -s "$PWD/.tools" base-src/.tools
-          deps="$PWD/.deps/linux-release"
+          python -I tools/share_downloads.py .deps/linux-release build/base/_deps
           root="$PWD"
-          (cd base-src && "$root/.tools/cmake/bin/cmake" --preset linux-release -B "$root/build/base" "-DFETCHCONTENT_BASE_DIR=$root/build/base/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src")
+          (cd base-src && "$root/.tools/cmake/bin/cmake" --preset linux-release -B "$root/build/base" "-DFETCHCONTENT_BASE_DIR=$root/build/base/_deps")
           .tools/cmake/bin/cmake --build build/base --target bench_types
       - name: Show the CPU
         run: lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core|Socket)|MHz|cache'

@@ -232,11 +232,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: bench-main
-          # Main's build takes this tree's toolchain (bootstrap.py, tools/toolchain.json) and dependency sources (patched by this tree's
-          # cmake/Dependencies.cmake, ZodiacApplyPatch.cmake and patches): a change to any of them rebuilds main's bench.
-          key: bench-main-windows-${{ steps.main.outputs.sha }}-${{ hashFiles('bootstrap.py', 'tools/toolchain.json', 'cmake/Dependencies.cmake', 'cmake/ZodiacApplyPatch.cmake', 'cmake/patches/**') }}
-      # Main's sources in a worktree, built like this tree (the dependency sources this job already fetched), only when no earlier job
-      # cached it for this main commit.
+          # Main's build takes this tree's toolchain (bootstrap.py, tools/toolchain.json): a change to it rebuilds main's bench. Everything else is
+          # main's own. A bench under a key without "own" was built with a branch's dependencies.
+          key: bench-main-own-windows-${{ steps.main.outputs.sha }}-${{ hashFiles('bootstrap.py', 'tools/toolchain.json') }}
+      # Main's sources in a worktree, built with main's own cmake/Dependencies.cmake and patches, or what a patch of this branch costs would not
+      # show (tools/share_downloads.py gives it the archives this job already fetched); only when no earlier job cached it for this main commit.
       - name: Build main's bench
         if: steps.main.outputs.same == 'false' && steps.main-cache.outputs.cache-hit != 'true'
         id: main-build
@@ -250,9 +250,10 @@ jobs:
           git worktree add main-src $env:MAIN_SHA
           if ($LASTEXITCODE -ne 0) { throw "git worktree failed" }
           New-Item -ItemType Junction -Path main-src/.tools -Target (Resolve-Path .tools) | Out-Null
-          $deps = "$PWD/.deps/windows-release"
+          python -I tools/share_downloads.py .deps/windows-release build/main/_deps
+          if ($LASTEXITCODE -ne 0) { throw "sharing the downloads failed" }
           Push-Location main-src
-          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/main "-DFETCHCONTENT_BASE_DIR=$PWD/../build/main/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
+          ../.tools/cmake/bin/cmake --preset windows-release -B ../build/main "-DFETCHCONTENT_BASE_DIR=$PWD/../build/main/_deps"
           if ($LASTEXITCODE -ne 0) { throw "configure failed" }
           Pop-Location
           .tools/cmake/bin/cmake --build build/main --target bench_types
@@ -264,7 +265,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: bench-main
-          key: bench-main-windows-${{ steps.main.outputs.sha }}-${{ hashFiles('bootstrap.py', 'tools/toolchain.json', 'cmake/Dependencies.cmake', 'cmake/ZodiacApplyPatch.cmake', 'cmake/patches/**') }}
+          key: bench-main-own-windows-${{ steps.main.outputs.sha }}-${{ hashFiles('bootstrap.py', 'tools/toolchain.json') }}
       - name: Benchmark against the sample add-ons and against main
         shell: bash
         env:
