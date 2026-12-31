@@ -61,7 +61,10 @@ asIScriptFunction* handle_assign=nullptr;
 int compare_result=0;
 int equals_result=0;
 bool strings=false;
-// An element type of the engine's own without an opAssign. (A script class says so by asOBJ_SCRIPT_NOT_ASSIGNABLE, which is not known yet
+// The type of the objects that an assignment assigns in the end: the element type, for an array of arrays that of the innermost ones. Null when
+// they hold handles or numbers.
+asITypeInfo* assigned=nullptr;
+// That is a type of the engine's own without an opAssign. (A script class says so by asOBJ_SCRIPT_NOT_ASSIGNABLE, which is not known yet
 // when the script that is being compiled first uses the array.)
 bool unassignable=false;
 };
@@ -179,12 +182,18 @@ cache.handle_assign=sub_type->GetMethodByDecl((name+"& opHndlAssign(const "+name
 }
 catch(...){
 }
-}else if(!handles&&!(sub_type->GetFlags()&(asOBJ_SCRIPT_OBJECT|asOBJ_POD))){
+}else if(!handles){
+asITypeInfo* assigned=sub_type;
+while(assigned&&(assigned->GetFlags()&asOBJ_TEMPLATE)&&std::strcmp(assigned->GetName(),type->GetName())==0)assigned=assigned->GetSubTypeId()&asTYPEID_OBJHANDLE?nullptr:assigned->GetSubType();
+cache.assigned=assigned;
+if(assigned&&!(assigned->GetFlags()&(asOBJ_SCRIPT_OBJECT|asOBJ_POD))){
+const int assigned_type_id=assigned->GetTypeId();
 cache.unassignable=true;
-for(asUINT index=0;index<sub_type->GetMethodCount();++index){
-asIScriptFunction* function=sub_type->GetMethodByIndex(index);
+for(asUINT index=0;index<assigned->GetMethodCount();++index){
+asIScriptFunction* function=assigned->GetMethodByIndex(index);
 int parameter_type_id=0;
-if(function->GetParamCount()==1&&std::strcmp(function->GetName(),"opAssign")==0&&function->GetParam(0,&parameter_type_id)>=0&&(parameter_type_id&~(asTYPEID_OBJHANDLE|asTYPEID_HANDLETOCONST))==sub_type_id)cache.unassignable=false;
+if(function->GetParamCount()==1&&std::strcmp(function->GetName(),"opAssign")==0&&function->GetParam(0,&parameter_type_id)>=0&&(parameter_type_id&~(asTYPEID_OBJHANDLE|asTYPEID_HANDLETOCONST))==assigned_type_id)cache.unassignable=false;
+}
 }
 }
 }
@@ -987,6 +996,21 @@ void ScriptArray::clear() noexcept
 erase_slots(0,count_);
 }
 
+bool ScriptArray::raise_unassignable() const noexcept
+{
+asITypeInfo* const element_type=sub_type();
+for(std::uint32_t index=0;index<count_;++index){
+void* const element=load_pointer(slot(index));
+if(element_type==cache_->assigned){
+// Assigned to itself, the object stays as it is, and the engine raises why it cannot be.
+engine()->AssignScriptObject(element,element,element_type);
+return true;
+}
+if(static_cast<const ScriptArray*>(element)->raise_unassignable())return true;
+}
+return false;
+}
+
 ScriptArray& ScriptArray::assign(const ScriptArray& other) noexcept
 {
 // Like the add-on: only arrays of the same type are copied.
@@ -1004,12 +1028,7 @@ return *this;
 }
 asIScriptEngine* owner=engine();
 asITypeInfo* element_type=sub_type();
-// Elements that cannot be assigned: the engine raises why, before the array changes. (Assigned to itself, the object stays as it is.)
-if(other.count_&&kind_!=Kind::handle&&((element_type->GetFlags()&asOBJ_SCRIPT_NOT_ASSIGNABLE)||(cache_&&cache_->unassignable))){
-void* const element=load_pointer(other.slot(0));
-owner->AssignScriptObject(element,element,element_type);
-return *this;
-}
+if(cache_&&cache_->assigned&&(cache_->unassignable||(cache_->assigned->GetFlags()&asOBJ_SCRIPT_NOT_ASSIGNABLE))&&other.raise_unassignable())return *this;
 resize(static_cast<int>(other.count_));
 // Bounds are read again on every element: releases and assignments may run script code that changes either array.
 for(std::uint32_t index=0;index<count_&&index<other.count_;++index){

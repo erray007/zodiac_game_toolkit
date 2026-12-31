@@ -1,0 +1,216 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-shared-deleted.patch.
+
+A container of objects that cannot be copied can itself be copied while it is empty, so only the copy at run time tells. When it failed:
+- CreateScriptObjectCopy returned a new object all the same, an empty one in place of the copy or one that its opAssign had left half done, and an
+  array got it as an element. It returns none now.
+- The exception names the class and says what to write (angelscript-not-copyable.patch), but a copy that the engine makes in a nested call, such
+  as that of an object with a container as a member, made "An exception occurred in a nested call" of it. PassOnException keeps the text of these
+  exceptions, through any number of nested calls. All others are passed on as before.
+A copy that succeeds costs the same.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -267,6 +267,7 @@ asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
+ 	m_doSuspend                 = false;
+ 	m_exceptionWillBeCaught     = false;
+ 	m_exceptionInstr            = 0; // Zodiac (altered source)
++	m_exceptionNamesType        = false; // Zodiac (altered source)
+ 	m_regs.ctx                  = this;
+ 	m_regs.objectRegister       = 0;
+ 	m_regs.objectType           = 0;
+@@ -5312,6 +5313,7 @@ void asCContext::SetInternalException(const char *descr, bool allowCatch)
+ 	m_regs.doProcessSuspend = true;
+
+ 	m_exceptionInstr        = m_regs.programPointer; // Zodiac (altered source)
++	m_exceptionNamesType    = false; // Zodiac (altered source)
+ 	m_exceptionString       = descr;
+ 	m_exceptionFunction     = m_currentFunction->id;
+
+@@ -5335,6 +5337,29 @@ void asCContext::SetInternalException(const char *descr, bool allowCatch)
+ 		CallExceptionCallback();
+ }
+
++// Zodiac (altered source): raises the exception of a copy that cannot be made. Its text names the class and says what to write.
++void asCContext::SetCopyException(const char *descr)
++{
++	if( SetException(descr) >= 0 )
++		m_exceptionNamesType = true;
++}
++
++// Zodiac (altered source): the text of the exception that ended a nested call when it is that of a copy that cannot be made, else an empty one.
++// PopState clears it.
++asCString asCContext::GetCopyExceptionText() const
++{
++	return m_status == asEXECUTION_EXCEPTION && m_exceptionNamesType ? m_exceptionString : asCString();
++}
++
++// Zodiac (altered source): raises an exception for the one that ended a nested call, after PopState.
++void asCContext::PassOnException(const asCString &copyText)
++{
++	if( copyText.GetLength() > 0 )
++		SetCopyException(copyText.AddressOf());
++	else
++		SetException(TXT_EXCEPTION_IN_NESTED_CALL);
++}
++
+ // Zodiac (altered source): raises the exception for a call that could not begin, when the program pointer already stands behind its
+ // instruction. While the exception is raised it stands within the instruction, as it does for every other: so the line reported is that of
+ // the call, the try block is the one around the call, and GetReachedPos tells the two apart. Out of line, so that
+diff --git a/angelscript/source/as_context.h b/angelscript/source/as_context.h
+--- a/angelscript/source/as_context.h
++++ b/angelscript/source/as_context.h
+@@ -200,6 +200,9 @@ public:
+
+ 	void SetInternalException(const char *descr, bool allowCatch = true);
+ 	__attribute__((noinline)) void SetCallException(const char *descr); // Zodiac (altered source)
++	void SetCopyException(const char *descr); // Zodiac (altered source)
++	asCString GetCopyExceptionText() const; // Zodiac (altered source)
++	void PassOnException(const asCString &copyText); // Zodiac (altered source)
+ 	bool FindExceptionTryCatch();
+ 	void ClearException();
+
+@@ -243,6 +246,7 @@ public:
+ 	int       m_exceptionLine;
+ 	int       m_exceptionColumn;
+ 	bool      m_exceptionWillBeCaught;
++	bool      m_exceptionNamesType; // Zodiac (altered source): see SetCopyException
+ 	asDWORD  *m_exceptionInstr; // Zodiac (altered source): where the program pointer stood when the exception was raised, see GetReachedPos
+
+ 	// The last prepared function, and some cached values related to it
+diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scriptengine.cpp
+--- a/angelscript/source/as_scriptengine.cpp
++++ b/angelscript/source/as_scriptengine.cpp
+@@ -5502,9 +5502,10 @@ int asCScriptEngine::CallScriptCast(void *obj, asCScriptFunction *func, void **n
+
+ 	if( isNested )
+ 	{
++		const asCString copyText = static_cast<asCContext*>(ctx)->GetCopyExceptionText(); // Zodiac (altered source)
+ 		ctx->PopState();
+ 		if( r == asEXECUTION_EXCEPTION )
+-			ctx->SetException(TXT_EXCEPTION_IN_NESTED_CALL);
++			static_cast<asCContext*>(ctx)->PassOnException(copyText);
+ 		else if( r == asEXECUTION_ABORTED )
+ 			ctx->Abort();
+ 	}
+@@ -5819,14 +5820,14 @@ int asCScriptEngine::CallScriptObjectMethod(void *obj, int funcId)
+ 	{
+ 		if (isNested)
+ 		{
++			const asCString copyText = static_cast<asCContext*>(ctx)->GetCopyExceptionText(); // Zodiac (altered source)
+ 			ctx->PopState();
+
+ 			// If the execution was aborted or an exception occurred,
+ 			// then we should forward that to the outer execution.
+ 			if (r == asEXECUTION_EXCEPTION)
+ 			{
+-				// TODO: How to improve this exception
+-				ctx->SetException(TXT_EXCEPTION_IN_NESTED_CALL);
++				static_cast<asCContext*>(ctx)->PassOnException(copyText); // Zodiac (altered source)
+ 			}
+ 			else if (r == asEXECUTION_ABORTED)
+ 				ctx->Abort();
+@@ -5930,7 +5931,7 @@ void *asCScriptEngine::CreateScriptObjectCopy(void *origObj, const asITypeInfo *
+ 		{
+ 			asIScriptContext *ctx = asGetActiveContext();
+ 			if( ctx )
+-				ctx->SetException(ot->GetNotCopyableText(asCObjectType::asCOPY_CREATE).AddressOf());
++				static_cast<asCContext*>(ctx)->SetCopyException(ot->GetNotCopyableText(asCObjectType::asCOPY_CREATE).AddressOf());
+ 			return 0;
+ 		}
+
+@@ -5938,7 +5939,19 @@ void *asCScriptEngine::CreateScriptObjectCopy(void *origObj, const asITypeInfo *
+ 		newObj = CreateScriptObject(type);
+ 		if( newObj == 0 ) return 0;
+
+-		AssignScriptObject(newObj, origObj, type);
++		// Zodiac (altered source): a copy that could not be filled is no copy. A container tells so by the exception only
++		int r = AssignScriptObject(newObj, origObj, type);
++		if( r >= 0 && !(ot->flags & asOBJ_SCRIPT_OBJECT) )
++		{
++			asCContext *ctx = static_cast<asCContext*>(asGetActiveContext());
++			if( ctx && ctx->IsStopping() )
++				r = asERROR;
++		}
++		if( r < 0 )
++		{
++			ReleaseScriptObject(newObj, type);
++			return 0;
++		}
+ 	}
+
+ 	return newObj;
+@@ -6014,7 +6027,7 @@ int asCScriptEngine::AssignScriptObject(void *dstObj, void *srcObj, const asITyp
+ 	{
+ 		asIScriptContext* ctx = asGetActiveContext();
+ 		if (ctx)
+-			ctx->SetException(objType->GetNotCopyableText(asCObjectType::asCOPY_ASSIGN).AddressOf()); // Zodiac (altered source): it names the type
++			static_cast<asCContext*>(ctx)->SetCopyException(objType->GetNotCopyableText(asCObjectType::asCOPY_ASSIGN).AddressOf()); // Zodiac (altered source): it names the type
+ 		return asNOT_SUPPORTED;
+ 	}
+
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -92,14 +92,14 @@ asIScriptObject *ScriptObjectFactory(const asCObjectType *objType, asCScriptEngi
+ 	{
+ 		if( isNested )
+ 		{
++			const asCString copyText = static_cast<asCContext*>(ctx)->GetCopyExceptionText(); // Zodiac (altered source)
+ 			ctx->PopState();
+
+ 			// If the execution was aborted or an exception occurred,
+ 			// then we should forward that to the outer execution.
+ 			if( r == asEXECUTION_EXCEPTION )
+ 			{
+-				// TODO: How to improve this exception
+-				ctx->SetException(TXT_EXCEPTION_IN_NESTED_CALL);
++				static_cast<asCContext*>(ctx)->PassOnException(copyText); // Zodiac (altered source)
+ 			}
+ 			else if( r == asEXECUTION_ABORTED )
+ 				ctx->Abort();
+@@ -193,14 +193,14 @@ asIScriptObject *ScriptObjectCopyFactory(const asCObjectType *objType, void *ori
+ 	{
+ 		if (isNested)
+ 		{
++			const asCString copyText = static_cast<asCContext*>(ctx)->GetCopyExceptionText(); // Zodiac (altered source)
+ 			ctx->PopState();
+
+ 			// If the execution was aborted or an exception occurred,
+ 			// then we should forward that to the outer execution.
+ 			if (r == asEXECUTION_EXCEPTION)
+ 			{
+-				// TODO: How to improve this exception
+-				ctx->SetException(TXT_EXCEPTION_IN_NESTED_CALL);
++				static_cast<asCContext*>(ctx)->PassOnException(copyText); // Zodiac (altered source)
+ 			}
+ 			else if (r == asEXECUTION_ABORTED)
+ 				ctx->Abort();
+@@ -967,7 +967,7 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 		{
+ 			asIScriptContext *ctx = asGetActiveContext();
+ 			if( ctx )
+-				ctx->SetException(in_objType->GetNotCopyableText(asCObjectType::asCOPY_ASSIGN).AddressOf());
++				static_cast<asCContext*>(ctx)->SetCopyException(in_objType->GetNotCopyableText(asCObjectType::asCOPY_ASSIGN).AddressOf());
+ 			return asNOT_SUPPORTED;
+ 		}
+ 		if( func->funcType == asFUNC_SYSTEM )
+@@ -1087,6 +1087,7 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 			{
+ 				if( isNested )
+ 				{
++					const asCString copyText = static_cast<asCContext*>(ctx)->GetCopyExceptionText(); // Zodiac (altered source)
+ 					ctx->PopState();
+ 					if( handle )
+ 						handle->Release();
+@@ -1095,8 +1096,7 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 					// then we should forward that to the outer execution.
+ 					if( r == asEXECUTION_EXCEPTION )
+ 					{
+-						// TODO: How to improve this exception
+-						ctx->SetException(TXT_EXCEPTION_IN_NESTED_CALL);
++						static_cast<asCContext*>(ctx)->PassOnException(copyText); // Zodiac (altered source)
+ 					}
+ 					else if( r == asEXECUTION_ABORTED )
+ 						ctx->Abort();

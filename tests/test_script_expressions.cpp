@@ -18,6 +18,7 @@
 // - What such a copy leaves when the opAssign of a member or an element throws (cmake/patches/angelscript-stopped-copy.patch).
 // - An assignment between objects of a class that inherits its opAssign (cmake/patches/angelscript-inherited-assignment.patch).
 // - A shared class with a deleted opAssign in several modules (cmake/patches/angelscript-shared-deleted.patch).
+// - Copies that only fail at run time, of arrays with objects that cannot be copied (cmake/patches/angelscript-copy-exception.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -660,6 +661,64 @@ refuse(classes+"void main(){s x,y;x=y;}","An object of class 's' cannot be assig
 refuse("namespace a{class n{n(int,int){}n(const n&in)delete;n& opAssign(const n&in)delete;}}void take(a::n x){}void main(){a::n x(1,2);take(x);}","An object of class 'a::n' cannot be copied: the opAssign of the class is deleted. Give 'a::n' the constructor 'n(const n &in)'");
 refuse("namespace a{class n{n& opAssign(int i){return this;}}}void main(){a::n x,y;x=y;}","An object of class 'a::n' cannot be assigned by value: no opAssign of the class takes a 'const n &in'. Give 'a::n' the method 'n &opAssign(const n &in)'");
 expect(classes+"void main(){array<a::b::p> l(2);try{l.insert_last(l[0]);}catch{note(exception_info());}}","An object of class 'a::b::p' cannot be copied: its member 'f' of type 'file' cannot be assigned. Give 'a::b::p' the constructor 'p(const p &in)' or the method 'p &opAssign(const p &in)'");
+}
+
+TEST_CASE("arrays within an array, and arrays in a class, that hold objects that cannot be copied are not copied either")
+{
+// Whether they can be is only known when the script runs: an empty array can. The exception names the class of the objects, however deep they are.
+const std::string script=std::string(uncopyable)+R"(
+class holder{int before=1;array<$> parts;int after=1;}
+class outer:holder{holder inner;}
+class thrower{int n;thrower(){}thrower(const thrower&in)delete;thrower& opAssign(const thrower&in o){n=o.n;if(n==3)throw("three");return this;}}
+class holds_thrower{thrower t;}
+array<array<$>> g_rows(1);
+array<array<$>> g_full(3);
+array<array<array<$>>> g_cubes(1);
+array<array<array<$>>> g_filled(2);
+array<holder> g_holders(1);
+holder g_holder;
+array<outer> g_outers(1);
+outer g_outer;
+dictionary g_kept;
+array<thrower> g_throwers(1);
+array<holds_thrower> g_holds(1);
+array<array<thrower>> g_deep(1);
+funcdef void action();
+string state(){return ""+g_rows.length()+g_rows[0].length()+g_cubes.length()+g_cubes[0].length()+g_holders.length()+g_holders[0].parts.length()+g_outers.length()+g_kept.length()+g_throwers.length()+g_holds.length()+g_deep.length();}
+void run(action@ a)
+{
+const string expected="An object of class '$' cannot be assigned by value: ";
+int live=g_live;
+string before=state();
+try{a();note("done");}catch{string text=exception_info();note(text.starts_with(expected)?"named":text);}
+if(g_live!=live)note("live "+(g_live-live));
+if(state()!=before)note("changed "+before+" "+state());
+}
+void main()
+{
+g_full[1].resize(2);g_filled[1].resize(2);g_filled[1][1].resize(1);g_holder.parts.resize(1);g_outer.inner.parts.resize(1);g_kept.set("kept",1);
+CALLS
+}
+)";
+const auto run=[&](const std::vector<std::string>& actions,const std::string& notes){
+for(const std::string name:{"unique","holds_unique","from_holder"}){
+std::string calls;
+for(const std::string& action:actions)calls+="run(function(){"+action+"});";
+std::string text=with_name(script,name);
+text.replace(text.find("CALLS"),5,with_name(calls,name));
+CAPTURE(name);
+expect(text,notes);
+}
+};
+run({"g_rows=g_full;","g_rows.insert_last(g_full[1]);","g_rows.insert_at(0,g_full[1]);","g_rows.insert_at(1,g_full);","array<array<$>>@ l=g_full.slice(1);","array<array<$>> l(2,g_full[1]);","array<array<$>> l;l=g_full;"},"named named named named named named named");
+run({"g_cubes=g_filled;","g_cubes.insert_last(g_filled[1]);","g_cubes.insert_at(0,g_filled);","g_kept.set(\"a\",g_filled[1]);","g_kept[\"kept\"]=g_full[1];","g_kept.set(\"kept\",g_full);"},"named named named named named named");
+run({"g_holders.insert_last(g_holder);","g_holders.insert_at(0,g_holder);","array<holder> l(2,g_holder);","g_kept.set(\"a\",g_holder);","g_outers.insert_last(g_outer);","array<outer> l(2,g_outer);","g_kept.set(\"a\",g_outer);","g_holders[0]=g_holder;"},"named named named named named named named named");
+// What can be copied is.
+run({"array<array<$>> l;l=g_rows;l.insert_last(g_full[0]);l.insert_at(0,g_rows);note(\"\"+l.length());","array<array<array<$>>> l;l=g_cubes;array<array<array<$>>> m(2);m[1].resize(1);l=m;note(\"\"+l.length()+l[1].length());","array<holder> l;l=g_holders;l.insert_last(holder());note(\"\"+l.length());",
+"array<array<$@>> l(1),m;l[0].insert_last($());m=l;note(\"\"+m.length()+m[0].length()+(m[0][0] is l[0][0]));l[0].clear();m[0].clear();","array<array<int>> l(2),m;l[1].insert_last(4);m=l;m.insert_last(l[1]);note(\"\"+m.length()+m[2][0]);"},"3 done 21 done 2 done 11true done 34 done");
+// An opAssign that throws makes no element either.
+run({"thrower t;t.n=3;g_throwers.insert_last(t);","thrower t;t.n=3;array<thrower> l(2,t);","array<thrower> l(1);l[0].n=3;g_deep.insert_last(l);","array<thrower> l(1);l[0].n=3;g_deep.insert_at(0,l);","holds_thrower t;t.t.n=3;g_holds.insert_last(t);","thrower t;t.n=3;g_kept.set(\"a\",t);","array<thrower> l(1);l[0].n=3;g_kept.set(\"a\",l);","thrower t;t.n=2;g_throwers.insert_last(t);g_throwers.remove_last();"},
+"An exception occurred in a nested call An exception occurred in a nested call An exception occurred in a nested call An exception occurred in a nested call An exception occurred in a nested call An exception occurred in a nested call An exception occurred in a nested call done");
 }
 
 TEST_CASE("a class with an opAssign or a copy constructor of its own is copied by it, whatever its base class and members are")

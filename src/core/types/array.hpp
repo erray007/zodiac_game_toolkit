@@ -39,9 +39,10 @@
 //   instance is only garbage collected when its elements can form cycles) and copy semantics (opAssign copies elements:
 //   values by their opAssign, handles by reference). Elements that cannot be copied or assigned (asOBJ_SCRIPT_NOT_ASSIGNABLE,
 //   cmake/patches/angelscript-not-copyable.patch) raise the engine's text where a copy would be made, and the array stays as
-//   it was. Script API: factories array<T>(), array<T>(int length) explicit,
-//   array<T>(int length, const T &in value), initializer lists {a, b, c}; T &opIndex(int) (and const), foreach with value and
-//   int index, opAssign, opEquals, length, empty, resize, reserve, clear, insert_at(index, value), insert_at(index, array),
+//   it was, also when they are in arrays within the array. (An opAssign that throws, or elements that hold such an array as a
+//   member, can end an assignment of the array in the middle; the inserting methods add nothing then.)
+//   Script API: factories array<T>(), array<T>(int length) explicit, array<T>(int length, const T &in value),
+//   initializer lists {a, b, c}; T &opIndex(int) (and const), foreach with value and int index, opAssign, opEquals, length, empty, resize, reserve, clear, insert_at(index, value), insert_at(index, array),
 //   insert_last, remove_at, remove_last, remove_range(start, count=-1), find(value, start=0), find_by_ref(handle, start=0),
 //   contains, sort(), sort(less), sort_descending(), reverse(), slice(start, count=-1), and the funcdef
 //   bool array<T>::less(const T &in a, const T &in b). None of the add-on's camelCase names is registered. The string
@@ -200,6 +201,8 @@ bool store_copy(std::byte* slot,const void* value) noexcept;
 void destroy_slot(std::byte* slot) noexcept;
 void erase_slots(std::uint32_t first,std::uint32_t count) noexcept;
 bool assign_object(void* target,const void* value) noexcept;
+// For objects that cannot be assigned (ArrayCache::assigned): raises why and returns true when this array, or one within it, holds one.
+bool raise_unassignable() const noexcept;
 bool check_compare(bool equality) const noexcept;
 bool sort_with_calls(asIScriptFunction* less,bool descending) noexcept;
 // Native fast paths (array_fast_paths.cpp); valid only when native().
