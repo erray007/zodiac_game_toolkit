@@ -771,6 +771,16 @@ Open, for the owner: a class that has an `opAssign` only for another type, or wh
 
 2026-12-30, decided by the owner: a compile error, as 2.40.0 will have it, with a message that says what to write. A copy that the engine makes itself and that cannot be seen while compiling, such as one of an array or a dictionary, raises a script exception that says the class cannot be copied. It behaves the same from source and from bytecode. A class without any `opAssign` of its own is copied as before.
 
+2026-12-31, CI run 52856784396 on 8b0c596: all tests passed (55 on Linux, 63 on Windows), but the Windows job failed in the benchmark. `string_concat_append` was about 23 % slower than usual in two of its three processes (ratio 1.094, limit 1.05) and as usual in the third. The other 46 operations were as usual. It had not happened in any of the 37 earlier Windows runs on record. Neither the limit nor the test was changed. What was measured afterwards, on the same code:
+
+- `placement-study` 52863604106: eight machines, 192 copies in 384 processes, three of the machines with the same processor (EPYC 7763). Not one was slow (highest ratio 0.974).
+- `gate-replica` 52864495640: the whole gate on eight machines, four with that processor. All eight passed, with ratios from 0.884 to 0.925.
+- The failed job, repeated: passed.
+
+So the code is not slower in general. What slowed the two processes is not known; it was most likely that one machine at that moment. If it comes back, study it with these two workflows.
+
+Found on the way, a gap in CI that is still to be closed: the build of main that the benchmark compares with uses the AngelScript sources of the branch, patches included (`FETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK` in "Build main's bench"; `gate-replica`, `bench-ab` and `placement-study` do the same for another commit). A patch that slows the engine down does not show there. So far this was measured only on the development machine. Main's bench has to be built with main's own patches.
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
