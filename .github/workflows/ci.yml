@@ -448,7 +448,7 @@ jobs:
       #   angelscript-property-assignment.patch), and whose copies crashed
       #   (angelscript-mixin-assignment.patch, angelscript-not-copyable.patch, angelscript-handle-constructor.patch,
       #   angelscript-held-value.patch, angelscript-handle-argument.patch, angelscript-script-cast.patch and
-      #   angelscript-handle-assignment.patch).
+      #   angelscript-handle-assignment.patch), and one that crashed the compiler (angelscript-variadic-script.patch).
       # - test_stopped_scripts, whose scripts are stopped at each of their steps (cmake/patches/angelscript-early-exit.patch,
       #   angelscript-output-arguments.patch, angelscript-constructed-value.patch, angelscript-property-object.patch,
       #   angelscript-property-index.patch, angelscript-method-object.patch and angelscript-handle-comparison.patch).

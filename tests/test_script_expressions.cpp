@@ -13,6 +13,7 @@
 // - An object given to a parameter that is a reference to a handle by its opImplCast (cmake/patches/angelscript-handle-argument.patch).
 // - A handle that a dictionary gives by the cast operators of the stored object's class (cmake/patches/angelscript-script-cast.patch).
 // - Copies made by an opAssign that takes a reference to a handle (cmake/patches/angelscript-handle-assignment.patch).
+// - A script function that takes any number of arguments, which is refused (cmake/patches/angelscript-variadic-script.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -976,6 +977,22 @@ whole.replace(whole.find('!'),1,constructor);
 whole.replace(whole.find('$'),1,parameter);
 whole.replace(whole.find('%'),1,change);
 expect(whole,copied+copied+"a b c a b c true");
+}
+}
+
+TEST_CASE("a script function that takes any number of arguments does not compile")
+{
+// The compiler read past the end of the parameters: a crash. The message is on the line of the "...".
+const std::string message="Variadic arguments are not supported in script functions";
+for(const char* const way:{"int f(int a,\nint ...){return a;}void main(){f(1,2,3);}","int g;\nvoid f(const string&in ...){}void main(){}","class c{\nc(int a,int ...){}}void main(){c x(1);}",
+"class c{\nint f(int ...){return 1;}}void main(){}","interface i{\nint f(int a,int ...);}void main(){}","funcdef void f(\nint ...);void main(){f@ g;}","mixin class m{\nvoid f(int a=1,int ...){}}class c:m{}void main(){}",
+"int g;\nimport void f(int a,int ...) from \"other\";void main(){}","shared void f(\nint ...){}void main(){f();}","namespace n{\nvoid f(int ...){}}void main(){n::f(1);}"}){
+CAPTURE(way);
+ScriptFixture fixture;
+asIScriptModule* const module=fixture.engine->GetModule("source",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("source",way)>=0);
+CHECK(module->Build()<0);
+CHECK(fixture.messages.contains("source (2): "+message+"\n"));
 }
 }
 

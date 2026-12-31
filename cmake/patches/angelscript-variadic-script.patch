@@ -1,0 +1,65 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-handle-assignment.patch.
+
+Only a function that an application registers can take any number of arguments (int f(int a, int ...)). The parser accepts such a list in a script
+too, and the builder went past its end: a crash of the compiler.
+
+A script that declares such a function, method, interface method, funcdef or import does not compile now: "Variadic arguments are not supported in
+script functions". The check and its text are from AngelScript 2.40.0 (the same licence), whose message always names line 1; here the parser
+notes the place of the "...", so it names the line of the declaration.
+
+diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.cpp
+--- a/angelscript/source/as_builder.cpp
++++ b/angelscript/source/as_builder.cpp
+@@ -5139,6 +5139,12 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
+ 	asCScriptNode *c = n->next->firstChild;
+ 	while( c )
+ 	{
++// Zodiac (altered source): from AngelScript 2.40.0; the end of a parameter list with '...' was read as one more parameter.
++		if( c->nodeType == snVariadic )
++		{
++			WriteError(TXT_VARIADIC_NOT_SUPPORTED_IN_SCRIPT, file, c);
++			break;
++		}
+ 		count++;
+ 		c = c->next->next;
+ 		if( c && c->nodeType == snIdentifier )
+@@ -5155,6 +5161,8 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
+ 	n = n->next->firstChild;
+ 	while( n )
+ 	{
++		if( n->nodeType == snVariadic )
++			break;
+ 		asETypeModifiers inOutFlag;
+ 		asCDataType type = CreateDataTypeFromNode(n, file, implicitNamespace, false, objType);
+ 		type = ModifyDataTypeFromNode(type, n->next, file, &inOutFlag, 0);
+diff --git a/angelscript/source/as_parser.cpp b/angelscript/source/as_parser.cpp
+--- a/angelscript/source/as_parser.cpp
++++ b/angelscript/source/as_parser.cpp
+@@ -838,7 +838,14 @@ asCScriptNode *asCParser::ParseParameterList()
+ 			// Variadic
+ 			if (t1.type == ttVariadic)
+ 			{
+-				node->AddChildLast(CreateNode(snVariadic));
++				// Zodiac (altered source): with its place in the script, for an error message
++				asCScriptNode *variadic = CreateNode(snVariadic);
++				if( variadic )
++				{
++					variadic->SetToken(&t1);
++					variadic->UpdateSourcePos(t1.pos, t1.length);
++				}
++				node->AddChildLast(variadic);
+
+ 				sToken t2;
+ 				GetToken(&t2);
+diff --git a/angelscript/source/as_texts.h b/angelscript/source/as_texts.h
+--- a/angelscript/source/as_texts.h
++++ b/angelscript/source/as_texts.h
+@@ -320,6 +320,7 @@
+ #define TXT_UNUSED_SCRIPT_NODE                 "Unused script node"
+
+ #define TXT_VALUE_TOO_LARGE_FOR_TYPE      "Value is too large for data type"
++#define TXT_VARIADIC_NOT_SUPPORTED_IN_SCRIPT "Variadic arguments are not supported in script functions" // Zodiac (altered source): from AngelScript 2.40.0
+ #define TXT_VOID_CANT_BE_OPERAND          "Void cannot be an operand in expressions"
+
+ #define TXT_WARNINGS_TREATED_AS_ERROR     "Warnings are treated as errors by the application"
