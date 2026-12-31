@@ -451,7 +451,7 @@ if(!type_)return false;
 if((type_id_&asTYPEID_HANDLETOCONST)&&!(type_id&asTYPEID_HANDLETOCONST))return false;
 void* result=nullptr;
 if(payload_.object){
-cache.engine->RefCastObject(payload_.object,type_,cache.engine->GetTypeInfoById(type_id),&result);
+cache.engine->RefCastObject(payload_.object,type_,cache.engine->GetTypeInfoById(type_id),&result,false,(type_id_&asTYPEID_HANDLETOCONST)!=0,(type_id&asTYPEID_HANDLETOCONST)!=0);
 if(!result)return false;
 }
 store_pointer(out,result);

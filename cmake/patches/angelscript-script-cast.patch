@@ -9,13 +9,28 @@ or opImplCast of a script's class too, and called it as a function that the appl
 - The method is the one that a cast in a script calls: one that is not const before one that is, then opCast before opImplCast. The method must
   return a handle and take no arguments.
 - An object that already is of the wanted type is given itself, without a call of its opCast, as a cast in a script does.
+- Two new parameters say whether the object is const and whether the handle that is wanted is one to const. A const object's method must be const,
+  and a method that returns a const object gives nothing for a handle that is not. A cast in a script that would do either does not compile. Without
+  the parameters the object is not const and the handle may be, as before.
 Casts of registered types are as before. 2.40.0 runs the method too, but ignores its exception, calls opCast on an object that already has the
 type, and crashes when the handle stored is one to an interface.
 
+diff --git a/angelscript/include/angelscript.h b/angelscript/include/angelscript.h
+--- a/angelscript/include/angelscript.h
++++ b/angelscript/include/angelscript.h
+@@ -796,7 +796,7 @@ public:
+ 	virtual int                    AssignScriptObject(void *dstObj, void *srcObj, const asITypeInfo *type) = 0;
+ 	virtual void                   ReleaseScriptObject(void *obj, const asITypeInfo *type) = 0;
+ 	virtual void                   AddRefScriptObject(void *obj, const asITypeInfo *type) = 0;
+-	virtual int                    RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo *toType, void **newPtr, bool useOnlyImplicitCast = false) = 0;
++	virtual int                    RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo *toType, void **newPtr, bool useOnlyImplicitCast = false, bool isObjConst = false, bool isNewPtrToConst = true) = 0; // Zodiac (altered source): the last two
+ 	virtual asILockableSharedBool *GetWeakRefFlagOfScriptObject(void *obj, const asITypeInfo *type) const = 0;
+
+ 	// Context pooling
 diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scriptengine.cpp
 --- a/angelscript/source/as_scriptengine.cpp
 +++ b/angelscript/source/as_scriptengine.cpp
-@@ -5381,6 +5381,62 @@ int asCScriptEngine::GetSizeOfPrimitiveType(int typeId) const
+@@ -5381,8 +5381,64 @@ int asCScriptEngine::GetSizeOfPrimitiveType(int typeId) const
  	return dt.GetSizeInMemoryBytes();
  }
 
@@ -76,8 +91,11 @@ diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scri
 +}
 +
  // interface
- int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo *toType, void **newPtr, bool useOnlyImplicitCast)
+-int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo *toType, void **newPtr, bool useOnlyImplicitCast)
++int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo *toType, void **newPtr, bool useOnlyImplicitCast, bool isObjConst, bool isNewPtrToConst)
  {
+ 	if( newPtr == 0 ) return asINVALID_ARG;
+ 	*newPtr = 0;
 @@ -5418,15 +5474,28 @@ int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo
 
  	// Look for ref cast behaviours
@@ -94,12 +112,12 @@ diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scri
  			(!useOnlyImplicitCast && func->name == "opCast") )
  		{
 -			if( func->returnType.GetTypeInfo() == toType )
-+			// Zodiac (altered source): a script method, chosen as the compiler chooses it for a cast of an object that
-+			// isn't const: a method that isn't const before one that is, then opCast before opImplCast
++			// Zodiac (altered source): a script method, chosen as the compiler chooses it: for an object that isn't const
++			// a method that isn't const before one that is, for a const one only the latter, then opCast before opImplCast
 +			if( func->funcType != asFUNC_SYSTEM )
 +			{
 +				if( func->returnType.GetTypeInfo() == toType && func->returnType.IsObjectHandle() && !func->returnType.IsReference() &&
-+					func->parameterTypes.GetLength() == 0 &&
++					func->parameterTypes.GetLength() == 0 && (!isObjConst || func->IsReadOnly()) &&
 +					(scriptCastFunc == 0 || (scriptCastFunc->IsReadOnly() && !func->IsReadOnly()) ||
 +					 (scriptCastFunc->IsReadOnly() == func->IsReadOnly() && func->name == "opCast")) )
 +					scriptCastFunc = func;
@@ -108,11 +126,14 @@ diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scri
  			{
  				*newPtr = CallObjectMethodRetPtr(obj, func->id);
  				// The ref cast behaviour returns a handle with incremented
-@@ -5445,6 +5514,10 @@ int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo
+@@ -5445,6 +5514,13 @@ int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo
  		}
  	}
 
 +	// Zodiac (altered source): the script's method is called by a context, not as a registered function
++	// A const object that it gives doesn't become one that can be changed
++	if( scriptCastFunc && scriptCastFunc->returnType.IsObjectConst() && !isNewPtrToConst )
++		return asSUCCESS;
 +	if( scriptCastFunc )
 +		return CallScriptCast(obj, scriptCastFunc, newPtr);
 +
@@ -122,6 +143,15 @@ diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scri
 diff --git a/angelscript/source/as_scriptengine.h b/angelscript/source/as_scriptengine.h
 --- a/angelscript/source/as_scriptengine.h
 +++ b/angelscript/source/as_scriptengine.h
+@@ -174,7 +174,7 @@ public:
+ 	virtual int                    AssignScriptObject(void *dstObj, void *srcObj, const asITypeInfo *type);
+ 	virtual void                   ReleaseScriptObject(void *obj, const asITypeInfo *type);
+ 	virtual void                   AddRefScriptObject(void *obj, const asITypeInfo *type);
+-	virtual int                    RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo *toType, void **newPtr, bool useOnlyImplicitCast = false);
++	virtual int                    RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo *toType, void **newPtr, bool useOnlyImplicitCast = false, bool isObjConst = false, bool isNewPtrToConst = true);
+ 	virtual asILockableSharedBool *GetWeakRefFlagOfScriptObject(void *obj, const asITypeInfo *type) const;
+
+ 	// Context pooling
 @@ -244,6 +244,7 @@ public:
  	bool  CallObjectMethodRetBool(void *obj, int func) const;
  	int   CallObjectMethodRetInt(void *obj, int func) const;

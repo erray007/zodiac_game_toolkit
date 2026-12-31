@@ -1257,6 +1257,24 @@ try{@p=cast<body>(d["c"]);note("bad");}catch{note("c");}
 void main(){run();run();note(""+g_alive);}
 )","83 8 83 8true true0 83 3333 93 093 53535353553 33330 no 53 6 22 Null pointer access 333333 33 33 83330833333 3343 c 83 8 83 8true true0 83 3333 93 093 53535353553 33330 no 53 6 22 Null pointer access 333333 33 33 83330833333 3343 c 0");
 refuse("class body{}class enemy{body kept;const body& opCast()const{return kept;}}void main(){enemy e;body@ p=cast<body>(e);}","No conversion from 'const body@' to 'body@' available.");
+// A dictionary gave a const object as one that can be changed, and called a method that is not const for a const object.
+expect(R"(
+int g_calls=0;
+class body{int k;body(int n=3){k=n;}}
+class by_reference{body kept;const body& opCast()const{++g_calls;return kept;}}
+class by_handle{const body@ opCast(){++g_calls;return body(4);}}
+class both{body@ opCast(){return body(5);}const body@ opCast()const{return body(6);}}
+class changing{body@ opCast(){++g_calls;return body(7);}}
+class steady{body@ opCast()const{return body(8);}}
+void seen(dictionary& d){
+body@ o;const bool found=d.get("a",@o);body@ p=cast<body>(d["a"]);const body@ q;const bool steadily=d.get("a",@q);const body@ r=cast<const body>(d["a"]);
+note((found?""+o.k:"no")+(p is null?"no":""+p.k)+(steadily?""+q.k:"no")+(r is null?"no":""+r.k)+g_calls);g_calls=0;
+}
+void main(){
+dictionary d;@d["a"]=by_reference();seen(d);@d["a"]=by_handle();seen(d);@d["a"]=both();seen(d);@d["a"]=changing();seen(d);@d["a"]=steady();seen(d);
+const by_reference@ a=by_reference();d.set("a",@a);seen(d);const both@ b=both();d.set("a",@b);seen(d);const changing@ c=changing();d.set("a",@c);seen(d);const steady@ e=steady();d.set("a",@e);seen(d);
+}
+)","nono332 nono442 55550 77774 88880 nono332 nono660 nononono0 nono880");
 }
 
 TEST_CASE("a member that the constructor has not made is a null pointer access")

@@ -95,11 +95,11 @@ diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scri
  		}
  	}
 @@ -5567,7 +5570,7 @@ int asCScriptEngine::RefCastObject(void *obj, asITypeInfo *fromType, asITypeInfo
- 			// isn't const: a method that isn't const before one that is, then opCast before opImplCast
+ 			// a method that isn't const before one that is, for a const one only the latter, then opCast before opImplCast
  			if( func->funcType != asFUNC_SYSTEM )
  			{
 -				if( func->returnType.GetTypeInfo() == toType && func->returnType.IsObjectHandle() && !func->returnType.IsReference() &&
 +				if( func->returnType.GetTypeInfo() == toType && (func->returnType.IsObjectHandle() || func->returnType.IsReference()) &&
- 					func->parameterTypes.GetLength() == 0 &&
+ 					func->parameterTypes.GetLength() == 0 && (!isObjConst || func->IsReadOnly()) &&
  					(scriptCastFunc == 0 || (scriptCastFunc->IsReadOnly() && !func->IsReadOnly()) ||
  					 (scriptCastFunc->IsReadOnly() == func->IsReadOnly() && func->name == "opCast")) )
