@@ -858,6 +858,14 @@ Noticed and left alone: `void opCast(?&out)` of a registered type has the same p
 
 2026-12-31, the review of 89df27a..fc46c4a and 9d2a3e9..d003fb1: no crash, no memory error, no wrong copy; ready but for the benchmarks. Its small findings are being fixed: two cases in which a shared class with a deleted `opAssign` is treated differently from source and from bytecode, `a=b` that does not compile when two levels of a hierarchy have an `opAssign`, a cast out of a dictionary that drops `const`, gaps in the tests and the docs, and number access in other objects that is 3 to 8 % slower in a Linux build. Recorded without a fix: `int k=(y=x)` with an inherited `opAssign` that returns `int` is a compile error now; and by-value arguments with a destructor in `asCALL_THISCALL_OBJFIRST`/`_OBJLAST` are freed wrongly, which nothing in the kit reaches.
 
+Written after that, still to be measured on Windows, checked by CI and reviewed (seven commits from "Keep the interpreter's code in place when it reads a member" to "Go straight on after a native method that takes one integer"):
+
+- The dictionary: no bench runs the instruction that 564ef33 changed, and the other machine code is the same but for its address: the instruction became 32 bytes longer and moved all code behind it. The check for null is now marked as the rare case and lies in what was padding, so the code is back where it was. This does not remove the sensitivity to the place of the code; why those processors have it is not proved.
+- `string_byte_ascii`: after a native method that takes one integer, the usual case jumped over the check for an abort, once per call; on main it went straight on. It does so again. This moves other functions, so the study has to show that the dictionary stays fast with it. If not, this last commit goes out again.
+- The review's findings are fixed. Number access in other objects was not slower in a second measurement on Linux (two builds that differ only in that commit, seven link layouts each); on Windows it is not measured.
+
+Found on the way, older and still to be fixed: in a constructor, `k=j=n;` leaves the member `k` at 0 when `j` gets its first value there. It loses the value without a word.
+
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
 
 ## After the plan
