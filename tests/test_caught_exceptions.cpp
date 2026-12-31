@@ -318,9 +318,12 @@ explicit Forms(bool line_cues=true)
 add_types(fixture.engine);
 REQUIRE(fixture.engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES,!line_cues)>=0);
 }
-void build(const std::string& body)
+// The copy constructor of a thing takes a constant reference, or this.
+void build(const std::string& body,const std::string& copied="const thing&in")
 {
-modules=zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,std::string(prelude)+views()+body);
+std::string types(prelude);
+types.replace(types.find("const thing&in other"),14,copied);
+modules=zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,types+views()+body);
 }
 // Runs "void main()" of one of the three, or another function. The world then ends with the result and what is still alive.
 void run(asIScriptModule* module,World& into,const char* function="main")
@@ -1674,7 +1677,7 @@ std::vector<std::shared_ptr<Function>> functions;
 const std::string source=Generator(seed).generate(functions);
 // A third without line cues: then no instruction parts one statement from the next.
 Forms forms(seed%3!=0);
-forms.build(source);
+forms.build(source,seed%4==1?"thing@":seed%4==2?"const thing@&in":"const thing&in");
 ++totals.scripts;
 for(std::uint32_t run=0;run<8;++run){
 World expected;

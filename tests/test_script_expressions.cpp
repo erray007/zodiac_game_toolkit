@@ -8,6 +8,7 @@
 // - Copies of an object of a class that cannot be copied (cmake/patches/angelscript-not-copyable.patch).
 // - Named arguments in another order than the parameters (cmake/patches/angelscript-named-arguments.patch).
 // - An output argument that is a virtual property with a handle (cmake/patches/angelscript-property-assignment.patch).
+// - Copies made by a copy constructor that takes a handle (cmake/patches/angelscript-handle-constructor.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -685,6 +686,71 @@ expect(whole,"3true 4true 5true 6true 7true 7true 9true 2true 3true 4true true 3
 }
 // It is released once, too, when the assignment throws.
 expect("int g_alive=0;class weapon{weapon(){++g_alive;}~weapon(){--g_alive;}weapon& opAssign(const weapon&in o){throw(\"no\");return this;}}class player{weapon@ hand{get{return weapon();}}}void find(weapon&out w){}\nvoid main(){for(int i=0;i<3;++i)try{player p;find(p.hand);}catch{note(exception_info()+g_alive);}}","no0 no0 no0");
+}
+
+TEST_CASE("a copy constructor can take a handle, or a reference to one")
+{
+// The compiler and the engine's own copies gave it the object in place of the handle, which was released once too often.
+const std::string script=R"(
+int g_alive=0;
+class enemy{
+int hp=3;string s=text(3);
+enemy(){++g_alive;}
+enemy(int h){++g_alive;hp=h;s=text(h);}
+enemy($ o){++g_alive;hp=o.hp;s=o.s;if(hp==5)throw("five");%}
+~enemy(){--g_alive;}
+enemy@ self(){return this;}
+}
+class boss:enemy{int m=2;boss(){super(6);}}
+class holder{enemy e=enemy(4);array<enemy> l={enemy(1)};}
+void hit(enemy e){note(""+e.hp+(e.s==text(e.hp)));e.hp=99;}
+void hit_in(enemy&in e){note(""+e.hp+(e.s==text(e.hp)));e.hp=99;}
+void hit_boss(boss b){note(""+b.hp+b.m);b.hp=99;}
+int two(enemy a,enemy b,int c=1){return 100*a.hp+10*b.hp+c;}
+enemy given(){enemy q(7);return q;}
+enemy given(enemy@ x){return x;}
+enemy g_enemy;
+enemy kept(){return g_enemy;}
+void copies(){
+enemy x;hit(x);hit_in(x);hit(enemy(8));hit(x.self());hit(yes()?x:enemy(2));
+array<enemy> l={x,enemy(8)};l.insert_last(x);l.insert_last(l[1]);array<enemy> k=l;l.resize(9);
+note(""+l[0].hp+l[1].hp+l[2].hp+l[3].hp+k[3].hp+l[8].hp);
+enemy a=x,b(x),c=given(),d=given(c),e=kept(),f=x.self();
+note(""+a.hp+b.hp+c.hp+d.hp+e.hp+f.hp);
+holder h;holder i=h;i.e.hp=9;i.l[0].hp=9;note(""+h.e.hp+h.l[0].hp);
+boss t;hit_boss(t);boss u=t;array<boss> m={t};m.insert_last(u);note(""+u.hp+m[0].hp+m[1].hp);
+note(""+two(enemy(1),enemy(2))+" "+two(b:x.self(),a:given(enemy(4)),c:5));
+dictionary y;y.set("x",x);enemy z;y.get("x",z);note(""+z.hp);
+enemy@ none;try{hit(none);}catch{note("null");}
+note(""+x.hp+g_enemy.hp);
+}
+void thrown(){
+enemy x(5);boss b;b.hp=5;
+try{hit(x);}catch{note("a");}
+try{two(enemy(1),x);}catch{note("b");}
+try{two(x,enemy(1));}catch{note("c");}
+try{array<enemy> l={enemy(1),x};}catch{note("d");}
+try{array<enemy> l;l.insert_last(x);}catch{note("e");}
+try{enemy y(x);}catch{note("f");}
+}
+void main(){copies();note(""+g_alive);thrown();note(""+g_alive);}
+)";
+for(const char* const parameter:{"enemy@","const enemy@","enemy@&in","const enemy@&in","const enemy@ const&in","const enemy&in"})
+for(const char* const change:{"","@o=null;","@o=enemy(9);"}){
+// A constant handle or object cannot be changed.
+if(*change&&(std::string(parameter).ends_with("const&in")||!std::string(parameter).contains('@')))continue;
+std::string whole=script;
+whole.replace(whole.find('$'),1,parameter);
+whole.replace(whole.find('%'),1,change);
+expect(whole,"3true 3true 8true 3true 3true 383883 337733 41 62 666 121 435 3 null 33 1 a b c d e f 1");
+}
+// The generated copy constructor of a derived class gives it to the one of the base class, which needs a constant one.
+for(const char* const parameter:{"const base@","const base@&in","const base&in"})
+expect("class base{int n=5;string s=text(5);base(){}base("+std::string(parameter)+" o){n=o.n+1;s=o.s;}}class derived:base{string t=text(6);}class holder{derived d;}\n"
+"void take(derived d){note(\"\"+d.n+(d.s==text(5))+(d.t==text(6)));}void main(){derived d;take(d);take(derived());array<derived> l={d};l.insert_last(d);holder h;holder i=h;note(\"\"+l[0].n+l[1].n+i.d.n+d.n);}","6truetrue 5truetrue 6665");
+// One with an output parameter copies nothing: the class is copied as without it, and no object of the caller is changed.
+for(const char* const parameter:{"enemy&out","enemy@&out"})
+expect("class enemy{int hp=3;enemy(){}enemy("+std::string(parameter)+" o){hp=9;}}void hit(enemy e){note(\"\"+e.hp);e.hp=1;}void main(){enemy x;x.hp=4;hit(x);array<enemy> l;l.insert_last(x);note(\"\"+l[0].hp+x.hp);}","4 44");
 }
 
 TEST_CASE("every number in a script is the same in its bytecode")

@@ -1,0 +1,138 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-property-assignment.patch.
+
+The builder takes a constructor enemy(enemy@ o) or enemy(enemy@&in o) for the copy constructor. Every copy that the compiler made with it, for an
+argument or a return value by value and the elements of an array's list, gave it the object without a handle of its own: the constructor released
+the object once too often, and a script that went on using it crashed. Given a reference to a handle, it took the object for the variable that
+holds one; so did the engine's own copies, and the generated copy constructor of a derived class.
+- CallCopyConstructor and CompileDefaultCopyConstructor put a handle to the object in a variable and give the constructor that one, or the address
+  of the variable. ScriptObjectCopyFactory does the same for a reference to a handle.
+- A constructor with an output parameter, enemy(enemy&out o), copies nothing and is not taken for the copy constructor any more, by the builder nor
+  by the reader of bytecode: such a copy changed the object that was to be copied.
+Copy constructors that take a reference to the object keep their bytecode. 2.40.0 has the faults too; it does not refuse such constructors either.
+
+diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.cpp
+--- a/angelscript/source/as_builder.cpp
++++ b/angelscript/source/as_builder.cpp
+@@ -5710,6 +5710,7 @@ int asCBuilder::RegisterScriptFunction(asCScriptNode *node, asCScriptCode *file,
+ 				// The copy constructor needs to be marked for easy finding
+ 				if( parameterTypes.GetLength() == 1 &&
+ 					parameterTypes[0].GetTypeInfo() == objType &&
++					inOutFlags[0] != asTM_OUTREF && // Zodiac (altered source): one with an output parameter does not copy
+ 					(parameterTypes[0].IsReference() || parameterTypes[0].IsObjectHandle()) )
+ 				{
+ 					// Verify that there are not multiple options matching the copy constructor
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -179,6 +179,8 @@ int asCCompiler::CompileDefaultCopyConstructor(asCBuilder* in_builder, asCScript
+ 			asCExprContext ctx(engine);
+
+ 			asCScriptFunction* copyfunc = engine->scriptFunctions[outFunc->objectType->derivedFrom->beh.copyconstruct];
++			// Zodiac (altered source): a reference to the handle is the address of the variable, which keeps it
++			const bool byReference = copyfunc->parameterTypes[0].IsReference();
+ 			if (copyfunc->parameterTypes[0].IsObjectHandle())
+ 			{
+ 				int varOffset = AllocateVariable(copyfunc->parameterTypes[0], true);
+@@ -187,11 +189,14 @@ int asCCompiler::CompileDefaultCopyConstructor(asCBuilder* in_builder, asCScript
+ 				ctx.bc.InstrWORD(asBC_PSF, (short)varOffset);
+ 				ctx.bc.InstrPTR(asBC_REFCPY, copyfunc->parameterTypes[0].GetTypeInfo());
+ 				ctx.bc.Instr(asBC_PopPtr);
+-				ctx.bc.InstrWORD(asBC_VAR, (short)varOffset);
++				ctx.bc.InstrWORD(byReference ? asBC_PSF : asBC_VAR, (short)varOffset);
+ 				CompileVariableAccess("this", "", &ctx, 0);
+ 				ctx.bc.Instr(asBC_RDSPtr);
+-				ctx.bc.InstrWORD(asBC_GETOBJ, AS_PTR_SIZE);
++				if (!byReference)
++					ctx.bc.InstrWORD(asBC_GETOBJ, AS_PTR_SIZE);
+ 				ctx.bc.Call(asBC_CALL, outFunc->objectType->derivedFrom->beh.copyconstruct, 2 * AS_PTR_SIZE, 0);
++				if (byReference)
++					ReleaseTemporaryVariable(varOffset, &ctx.bc);
+ 				ctx.bc.OptimizeLocally(tempVariableOffsets);
+ 			}
+ 			else
+@@ -1023,6 +1028,28 @@ int asCCompiler::CallCopyConstructor(asCDataType &type, int offset, bool isObjec
+
+ 		if( func > 0 )
+ 		{
++			// Zodiac (altered source): a script class's copy constructor can take a handle, or a reference to one. What the argument has put on the
++			// stack is the object: a variable gets a handle to it, and the function that one, or the address of the variable
++			const asCDataType &param = builder->GetFunctionDescription(func)->parameterTypes[0];
++			int handle = 0;
++			if( param.IsObjectHandle() )
++			{
++				asCDataType dt = param;
++				dt.MakeReference(false);
++				dt.MakeReadOnly(false);
++				handle = AllocateVariableNotIn(dt, true, false, arg);
++				ctx->bc.InstrSHORT(asBC_PSF, (short)handle);
++				ctx->bc.InstrPTR(asBC_REFCPY, type.GetTypeInfo());
++				ctx->bc.Instr(asBC_PopPtr);
++				if( param.IsReference() )
++					ctx->bc.InstrSHORT(asBC_PSF, (short)handle);
++				else
++				{
++					ctx->bc.InstrSHORT(asBC_VAR, (short)handle);
++					ctx->bc.InstrWORD(asBC_GETOBJ, 0);
++				}
++			}
++
+ 			if( isVarGlobOrMem == asVGM_VARIABLE )
+ 			{
+ 				// Call factory and store the handle in the given variable
+@@ -1054,6 +1081,10 @@ int asCCompiler::CallCopyConstructor(asCDataType &type, int offset, bool isObjec
+ 				ctx->bc.Instr(asBC_PopPtr);
+ 				ReleaseTemporaryVariable(ctx->type.stackOffset, &ctx->bc);
+ 			}
++			if( handle && param.IsReference() )
++				ReleaseTemporaryVariable(handle, &ctx->bc);
++			else if( handle )
++				DeallocateVariable(handle); // it is empty, as the function got its handle
+
+ 			return 0;
+ 		}
+diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.cpp
+--- a/angelscript/source/as_restore.cpp
++++ b/angelscript/source/as_restore.cpp
+@@ -1592,6 +1592,7 @@ static bool IsCopyConstructor(asCScriptFunction *func, asCObjectType *ot)
+ {
+ 	return func->parameterTypes.GetLength() == 1 &&
+ 		func->parameterTypes[0].GetTypeInfo() == ot &&
++		func->inOutFlags[0] != asTM_OUTREF &&
+ 		(func->parameterTypes[0].IsReference() || func->parameterTypes[0].IsObjectHandle());
+ }
+
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -163,8 +163,18 @@ asIScriptObject *ScriptObjectCopyFactory(const asCObjectType *objType, void *ori
+ 		return 0;
+ 	}
+
+-	// Let the context handle the case for argument by ref (&) or by handle (@)
+-	ctx->SetArgObject(0, origObj);
++	// Zodiac (altered source): a reference to a handle (@&in) is the address of a variable that holds one, which the function can change
++	void *handle = 0;
++	const asCDataType &param = engine->scriptFunctions[objType->beh.copyfactory]->parameterTypes[0];
++	if (param.IsObjectHandle() && param.IsReference())
++	{
++		handle = origObj;
++		reinterpret_cast<asIScriptObject*>(handle)->AddRef();
++		ctx->SetArgAddress(0, &handle);
++	}
++	else
++		// Let the context handle the case for argument by ref (&) or by handle (@)
++		ctx->SetArgObject(0, origObj);
+
+ 	for (;;)
+ 	{
+@@ -176,6 +186,9 @@ asIScriptObject *ScriptObjectCopyFactory(const asCObjectType *objType, void *ori
+ 			break;
+ 	}
+
++	if (handle)
++		reinterpret_cast<asIScriptObject*>(handle)->Release();
++
+ 	if (r != asEXECUTION_FINISHED)
+ 	{
+ 		if (isNested)
