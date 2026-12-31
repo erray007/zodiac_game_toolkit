@@ -804,6 +804,16 @@ What all the engine's patches cost against main, measured on Linux only (six lin
 
 CI run 52905962799 on 3b66236 is green: 55 of 55 on Linux in debug and in release, 63 and 64 on Windows. This was the first run against main's bench with main's own patches: the geometric mean is 0.9890 (limit 1.03), `math_hypot` 1.001, `random_choice` 1.000 and `array_insert_last_string` 1.016, so on Windows the patches cost nothing that shows. hello.exe has 4,700,160 bytes.
 
+2026-12-31, the review of 4471c29..1b29c93: ready. The decision is met in 87 kinds of classes and 69 ways of copying, from source, bytecode and stripped bytecode, without a crash, a leak or a difference (5,972 scripts; the engine before had 491 crashes there). Its findings are being fixed with the next batch:
+
+1. Important, older (since 684ccad, before this branch): `array<file> a(2)` throws "Null pointer access", `resize` leaves such an array empty, and each attempt leaks one object. The same with `pack`. `array<file@>` and a class with a `file` member work.
+2. Minor: in an array of arrays of such classes a refused copy can still change the outer array, and some copies give "An exception occurred in a nested call" without the class's name.
+3. Minor, older: a script ended at the very start of a constructor leaks the constructor's arguments.
+4. Minor, older: a shared class with a deleted method cannot be declared in two modules.
+5. Two changes to the new code survive the tests, and the messages leave out the namespace.
+
+To know: for a class whose only `opAssign` takes a handle, itself by value, a base class or an interface, `e y=h;` and `e y=derived;` now use the copy constructor, as `e y=x;` already did.
+
 2.40.0 as of 2026-12-28 was compared with Zodiac's engine in full. These faults of 2.39.0 crash or read freed memory, and are being fixed next:
 
 1. `dictionary_value g=make();` as a global variable or a member with a value crashes.
