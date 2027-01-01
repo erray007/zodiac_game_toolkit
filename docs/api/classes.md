@@ -13,7 +13,7 @@ What happens when your script makes an object of a class: in which order its mem
 
 Every member starts as you declare it, before the code of the constructor runs. First come the members you declare without a value: numbers are `0`, strings and arrays are empty, handles are `null`, and an object is made with its constructor that takes nothing. Then the members you declare with a value get it, from top to bottom.
 
-So the constructor can use every member from its first line on, and an assignment there is the same as anywhere else. It can stand in a loop or in one path of an `if`, and the constructor can return before it:
+So the constructor can use every member from its first line on, and an assignment there is the same as anywhere else. It can stand in a loop or in one path of an `if`, and the constructor can return before it. Only a constructor that calls `super(...)` itself has to do so before any `return`, see [Classes with a base class](#classes-with-a-base-class).
 
 ```angelscript
 class player
@@ -81,6 +81,31 @@ int strength = grey.strength; // 61
 ```
 
 The call is a statement of its own. As a part of another one, such as `int size = measure(super(30));`, it does not compile, and the message is `The call to super() must be a statement of its own, not a part of another one`.
+
+No `return` can come before the call, as the object would be left without the members of the base class. The script does not compile then, and the message is `The constructor cannot return before the call to super(), which makes the members of the base class`. Call `super(...)` first, then return:
+
+```angelscript
+class creature
+{
+int health;
+creature(int new_health) { health = new_health; }
+}
+class ghost : creature
+{
+string name = "ghost";
+ghost(int new_health, const string&in new_name)
+{
+super(new_health); // First the call...
+if(new_name == "") return; // ...then the return. The ghost keeps its name.
+name = new_name;
+}
+}
+void main()
+{
+ghost nameless(5, "");
+string name = nameless.name; // "ghost"
+}
+```
 
 Before the call you cannot use a member that is declared with a value, as it would get that value afterwards. The script does not compile then, and the message is `The member 'strength' is used before the call to super(), but only gets the value it is declared with after that call`. Move the line behind the call, or declare the member without a value. The compiler does not see what a method, or code that got a handle to `this`, does before the call: what it puts into such a member is replaced by the value from the declaration.
 

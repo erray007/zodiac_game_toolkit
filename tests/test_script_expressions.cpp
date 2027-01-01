@@ -28,6 +28,7 @@
 // - A handle that is set to the object it has, or also by the destructor of that object (cmake/patches/angelscript-handle-copy.patch).
 // - A class with a member that only its own class can copy (cmake/patches/angelscript-private-copy.patch).
 // - The place of an error in an argument that is an assignment in parentheses (cmake/patches/angelscript-argument-place.patch).
+// - A constructor that returns before its call to super(), which is refused (cmake/patches/angelscript-early-return.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -2232,6 +2233,54 @@ class box:base{int k=5;other o;box(){o.super(1);note(""+k);}box(int n){o.super()
 class plain{int k=5;other o;plain(){o.super(4);note(""+k);}}
 void main(){box a,b(2);plain p;}
 )","base other1 5 other base2 other3 5 other4 5");
+}
+}
+
+TEST_CASE("a constructor cannot return before its call to super()")
+{
+// The object had neither the members of the base class nor the values that its own are declared with, and the first use of one of them threw.
+const auto constructor=[](const std::string& code,const std::string& members="string k=\"k\";"){return "funcdef int call(int n);class base{string v;base(int n){v=n;note(\"base\"+n);}base(){v=\"none\";note(\"base\");}}class box:base{"+members+"box(int n,bool c){\n"+code+"}}";};
+const std::string message=": The constructor cannot return before the call to super(), which makes the members of the base class";
+SUBCASE("refused"){
+for(const std::string code:{"int a=n;\nif(c)return;\nsuper(n);","int a=n;\nif(c){return;}\nsuper(n);","while(c)\nreturn;\nsuper(n);","try{\nreturn;}catch{}\nsuper(n);","try{throw(\"\");}catch{\nreturn;}\nsuper(n);","switch(n){\ncase 1:return;}\nsuper(n);","for(;;){if(c)\nreturn;break;}super(n);","if(c){if(n==1)\nreturn;super(1);}else super(2);","if(c){super(1);return;}else{if(n==1)\nreturn;super(2);return;}","{{if(c)\nreturn;}}super(n);","if(c)\nreturn;super(n);return;"}){
+CAPTURE(code);
+CHECK(errors_of(constructor(code))=="3"+message);
+CHECK(errors_of(constructor(code,"int j;"))=="3"+message);
+}
+CHECK(errors_of(constructor("if(n==1)return;\nif(n==2)return;\nsuper(n);"))=="2"+message+"\n3"+message);
+CHECK(errors_of(constructor("return;\nsuper(n);"))=="3: Unreachable code\n2"+message);
+// One path that returns and one that calls super() is refused by the rule that both call it or neither.
+CHECK(errors_of(constructor("if(c){\nreturn;}else{super(n);}")).contains("Both conditions must call constructor"));
+CHECK(errors_of(constructor("if(c)super(n);"))=="2: Both conditions must call constructor");
+}
+SUBCASE("allowed"){
+// A return behind the call, in a function that the constructor has in it, and in a constructor without a call of its own.
+expect(R"(
+funcdef int call(int n);
+class base{string v;base(int n){v=n;note("base"+n);}base(){v="none";note("base");}}
+class after:base{string k="k";after(int n){super(n);if(n==1)return;k="l";for(int i=0;i<3;++i)if(i==n)return;k="m";return;}}
+class paths:base{string k="k";paths(int n){if(n==0){super(5);return;}else if(n==1){super(6);if(n==1)return;k="l";}else{super(7);k="m";return;}}}
+class inner:base{string k="k";inner(int n){if(n==0){super(5);if(k=="k")return;k="l";}else super(6);k="m";}}
+class with_function:base{string k="k";call@ f;with_function(int n){@f=function(a){if(a==1)return 2;return 3;};int i=f(n);super(i);k+=i;}}
+class caught:base{string k="k";caught(int n){try{super(n);if(n==1)return;throw("x");}catch{k="l";return;}k="m";}}
+class own_call:base{string k="k";own_call(int n){if(n==0)return;k="l";while(n==1)return;k="m";}}
+class plain{string k="k";plain(int n){if(n==0)return;k="l";}}
+class top:own_call{string t="t";top(int n){super(n);if(n==0)return;t="u";}}
+void main(){
+for(int n=0;n<3;++n){
+after a(n);note(a.v+a.k);
+paths b(n);note(b.v+b.k);
+inner c(n);note(c.v+c.k);
+with_function d(n);note(d.v+d.k);
+caught e(n);note(e.v+e.k);
+own_call f(n);note(f.v+f.k);
+plain g(n);note(g.k);
+top h(n);note(h.v+h.k+h.t);
+}
+}
+)","base0 0l base5 5k base5 5k base3 3k3 base0 0l base nonek k base nonekt "
+"base1 1k base6 6k base6 6m base2 2k2 base1 1k base nonel l base nonelu "
+"base2 2l base7 7m base6 6m base3 3k3 base2 2l base nonem l base nonemu");
 }
 }
 

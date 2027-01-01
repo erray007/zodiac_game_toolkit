@@ -1,0 +1,62 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-argument-place.patch.
+
+A constructor could return before its call to super(): "if(n==0)return;super(n);". The object then had neither the members of the base class nor the values
+that its own are declared with, and the first use of a string or an object among them was a null pointer. This is a compile error now, at the line of the
+return. A constructor without a call to super() can return anywhere, as the constructor of the base class has run before its code.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -148,6 +148,7 @@ void asCCompiler::Reset(asCBuilder *in_builder, asCScriptCode *in_script, asCScr
+ 	m_initializedProperties.SetLength(0);
+ 	m_propertyAccessCount.EraseAll();
+ 	m_numSuperCalls = 0; // Zodiac (altered source)
++	m_returnsBeforeSuper.SetLength(0); // Zodiac (altered source)
+ }
+
+ int asCCompiler::CompileDefaultCopyConstructor(asCBuilder* in_builder, asCScriptCode* in_script, asCScriptNode* in_node, asCScriptFunction* in_outFunc, sClassDeclaration* in_classDecl)
+@@ -989,6 +990,10 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
+ 				m_inheritedPropertyAccess.MoveNext(&node, node);
+ 			}
+
++			// A return before the call would leave an object without the members of the base class and without the values behind the call
++			for( asUINT n = 0; n < m_returnsBeforeSuper.GetLength(); n++ )
++				Error(TXT_RETURN_BEFORE_SUPER, m_returnsBeforeSuper[n]);
++
+ 			// Each call to super() in the body has the members' values behind it. They are compiled only now that it is known what the body
+ 			// initializes, with variables that the body doesn't use, and no more after an error, which would be the same behind every call
+ 			const asCArray<int> bodyVariables = freeVariables;
+@@ -6314,6 +6319,10 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
+ 	// Set flag to indicate that a return statement has been compiled
+ 	m_hasReturned = true;
+
++	// Zodiac (altered source): an error if the code has a call to super() further on
++	if( m_isConstructor && !m_isConstructorCalled )
++		m_returnsBeforeSuper.PushLast(rnode);
++
+ 	// Get return type and location
+ 	sVariable *v = variables->GetVariable("return");
+
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -472,6 +472,7 @@ protected:
+ 	asCMap<asCObjectProperty*, asUINT> m_propertyAccessCount; // Doesn't hold reference
+ 	asCMap<asCObjectProperty*, asCScriptNode*> m_inheritedPropertyAccess; // Doesn't hold reference
+ 	asUINT                       m_numSuperCalls; // Zodiac (altered source): of the calls to super() so far
++	asCArray<asCScriptNode*>     m_returnsBeforeSuper; // Zodiac (altered source)
+ 	sClassDeclaration           *m_classDecl;
+ 	sGlobalVariableDescription  *m_globalVar;
+
+diff --git a/angelscript/source/as_texts.h b/angelscript/source/as_texts.h
+--- a/angelscript/source/as_texts.h
++++ b/angelscript/source/as_texts.h
+@@ -289,6 +289,7 @@
+ #define TXT_REF_IS_TEMP                         "Reference is temporary"
+ #define TXT_REF_TYPE_CANT_BE_PASSED_BY_VAL      "Reference types cannot be passed by value in function parameters"
+ #define TXT_REF_TYPE_CANT_BE_RETURNED_BY_VAL    "Reference types cannot be returned by value from functions"
++#define TXT_RETURN_BEFORE_SUPER                 "The constructor cannot return before the call to super(), which makes the members of the base class" // Zodiac (altered source)
+ #define TXT_RETURN_CANT_BE_s                    "Return type can't be '%s'"
+
+ #define TXT_SHARED_CANNOT_ACCESS_NON_SHARED_VAR_s      "Shared code cannot access non-shared global variable '%s'"
