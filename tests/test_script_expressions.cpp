@@ -1785,6 +1785,15 @@ class odd{int v=1;int opAssign(int n){v=n;return n*2;}}
 class made{int v;made(int n){v=n;}made(const made&in o){v=o.v;}made& opAddAssign(int n){v+=n;return this;}}
 class fixed{int v=1;fixed(){}fixed(int n){v=n;}fixed& opAssign(const fixed&in)delete;fixed& opAddAssign(int n){v+=n;return this;}}
 class kid:own{int w=2;kid(){}kid(int n){v=n;w=n;}}
+class hidden{int v=1;hidden(){}hidden(int n){v=n;}private hidden& opAssign(const hidden&in o){v=o.v;return this;}}
+class shielded{int v=1;shielded(){}shielded(int n){v=n;}protected shielded& opAssign(const shielded&in o){v=o.v;return this;}}
+class shy{int v=1;private shy(){}shy(int n){v=n;}shy& opAssign(const shy&in o){v=o.v;return this;}}
+class guarded{int v=1;protected guarded(){}guarded(int n){v=n;}guarded& opAssign(const guarded&in o){v=o.v;return this;}}
+class late{int v;late(int n=7){v=n;}}
+class bag{int v=1;array<fixed> l;bag(){}bag(int n){v=n;l.resize(n);}}
+class copied{int v=1;array<fixed> l;copied(){}copied(int n){v=n;l.resize(n);}copied& opAssign(const copied&in o){v=o.v;return this;}}
+class holder{int v=1;fixed@ f;holder(){}holder(int n){v=n;@f=fixed(n);}}
+class tree{int v=1;array<tree> l;tree(){}tree(int n){v=n;l.resize(1);}}
 enum hue{red,green,blue,grey}
 funcdef int op(int);
 int twice(int n){return n*2;}
@@ -1792,6 +1801,7 @@ int id(int n){return n;}
 string sid(const string&in s){return s;}
 int two(int a,int b){return a*10+b;}
 int length(const array<int>&in a){return a.length();}
+fixed@ give(fixed&out a,int n){a.v=n;return fixed(n+1);}
 string say(bool b){return b?"T":"F";}
 void check(int place,const string&in way,const string&in value,const string&in expected){if(value!=expected)note("case "+place+" in a "+way+": "+value+" and not "+expected);}
 )";
@@ -2056,10 +2066,36 @@ check_members({
 {"array<fixed@> k;","array<fixed@> a={fixed(n)};k=a;k=a;","k[0].v","3","3"},
 {":own made k;int j=v;","super(n);k=made(v);","k.v*10+j","33","33",true},
 {":own made k;int j=v;","k=made(n);super(k.v);","k.v*10+j","33","33",true},
+// The assignment makes it, so that it is no use before super(), which would be an error as it is declared with a value.
+{":own fixed k=fixed(5);","k=fixed(n);super(4);","k.v*10+v","34","34",true},
+{":own fixed k=fixed(5);","if(c){k=fixed(n);super(4);}else{super(5);k=fixed(6);}","k.v*10+v","34","65",true},
+// The constructor of box may not call what the member needs, and an array has an opAssign that throws for elements that have none.
+{"hidden k;","k=hidden(n);","k.v","3","3",true},
+{"shielded k;","if(c)k=shielded(n);else k=shielded(4);","k.v","3","4",true},
+{"shy k;","k=shy(n);","k.v","3","3",true},
+{"guarded k;","k=guarded(n);","k.v","3","3",true},
+// What a condition or the left side of 'and' assigns is always evaluated.
+{"made k;int j;","j=(k=made(n)).v==3?1:2;","k.v*10+j","31","31",true},
+{"fixed k;int j;","j=(k=fixed(n)).v==3&&c?1:2;","k.v*10+j","31","32",true},
+// An &out parameter assigns as well.
+{"fixed k;","if(c)give(k,n);else give(k,4);","k.v","3","4",true},
+{"fixed k;fixed l;int j;","j=give(k,n).v+give(l,5).v;","k.v*100+l.v*10+j","360","360",true},
+{"bag k;","k=bag(n);","k.v+k.l.length()*10","33","33",true},
+{"array<bag> k;","k=array<bag>(n);","k.length()","3","3",true},
 });
-// The same with a class whose opAssign only its own methods can call, and one that inherits an opAssign and has an array that cannot be copied.
+// One that looks like those, but can start as it is declared, so that one path can leave it as it is.
+check_members({
+{":shielded shielded k;","if(c)k=shielded(n);","k.v","3","1"},
+{":guarded guarded k;","if(c)k=guarded(n);","k.v","3","1"},
+{"late k;","if(c)k=late(n);","k.v","3","7"},
+{"copied k;","if(c)k=copied(n);","k.v","3","1"},
+{"holder k;","if(c)k=holder(n);","k.v","3","1"},
+{"array<fixed@> k;","if(c)k=array<fixed@>(n);","k.length()","3","0"},
+{"tree k;","if(c)k=tree(n);","k.v+k.l.length()*10","13","1"},
+{"array<tree> k;","if(c)k=array<tree>(n);","k.length()","3","0"},
+});
+// The same with a class that inherits an opAssign and has an array that cannot be copied.
 expect(R"(
-class hidden{int v=1;hidden(){}hidden(int n){v=n;}private hidden& opAssign(const hidden&in o){v=o.v;return this;}}
 class own{int v;own(){}own(int n){v=n;}own& opAssign(const own&in o){v=o.v;return this;}}
 class fixed{fixed& opAssign(const fixed&in)delete;}
 class kid:own{int w;array<fixed> l;kid(){}kid(int n){super(n);w=n+1;}kid(const kid&in)delete;}
@@ -2075,6 +2111,17 @@ refuse(constructor("made k;","note(\"\"+k.v);k=made(n);"),"The member 'k' is acc
 refuse(constructor("made k;",""),"No default constructor for object of type 'made'.");
 refuse(constructor("fixed k;","if(c)k=fixed(n);else for(int i=0;i<n;++i)k=fixed(i);"),"Can't initialize the members in loops");
 refuse(constructor("fixed k;","k+=1;k=fixed(n);"),"The member 'k' is accessed before the initialization");
+// Also when it is only one path that uses it, whichever it is.
+refuse(constructor("fixed k;int j;","if(c)j=k.v;k=fixed(n);"),"The member 'k' is accessed before the initialization");
+refuse(constructor("fixed k;int j;","if(c)j=k.v;else j=2;k=fixed(n);"),"The member 'k' is accessed before the initialization");
+refuse(constructor("fixed k;int j;","if(c)j=2;else j=k.v;k=fixed(n);"),"The member 'k' is accessed before the initialization");
+// An assignment that is only evaluated in some cases does not make it.
+const std::string deleted="An object of class 'fixed' cannot be assigned by value: the opAssign of the class is deleted"+give_assignment("fixed");
+for(const std::string code:{"j=c?(k=$(n)).v:0;","j=c?0:(k=$(n)).v;","j=c&&(k=$(n)).v==3?1:2;","j=c||(k=$(n)).v==3?1:2;","c?(k=$(n)).v:0;"}){
+refuse(constructor("fixed k;int j;",with_name(code,"fixed")),deleted);
+refuse(constructor("made k;int j;",with_name(code,"made")),"No default constructor for object of type 'made'.");
+}
+refuse(constructor("fixed k;int j;","j=c&&give(k,n).v==4?1:2;"),deleted);
 }
 
 TEST_CASE("a member that is declared with a value gets it right after the constructor of the base class")
@@ -2129,6 +2176,62 @@ void look(){note(k.n);}
 // What the constructor assigns is made, copied into the member and destroyed. The members go in the reverse order of their declaration.
 expect(classes+"void main(){{box b;note(\"made\");}note(\"end\");}","+default +b base default +l b body +k default=k -k made -l b -k -b end");
 expect(classes+"void main(){{box b(1);note(\"made\");}note(\"end\");}","+default before +k default=k -k +b base1 k +l b after made -l b -k -b end");
+}
+}
+
+TEST_CASE("a call to super() is a statement of its own")
+{
+// The members got their values in the middle of the expression, with variables that the rest of it had in use: p+get(super(1)) was 83 in place of
+// 10, and with strings it read memory that was free. In the value that a member is declared with, the compiler did not end.
+const auto constructor=[](const std::string& members,const std::string& code){return "funcdef void done();class base{int v;base(int n){v=n;}}int get(int n=0){return n+7;}int two(int a,int b){return a*10+b;}\nclass box:base{"+members+"\nbox(int n,bool c){"+code+"}}void main(){}";};
+SUBCASE("a part of another one"){
+const std::string message=": The call to super() must be a statement of its own, not a part of another one";
+for(const std::string code:{"int l=n+get(super(1));","k=get(super(1));","get(super(1));","get(n:super(1));","two(super(1),2);","two(2,super(1));","super(1)+1;","-super(1);","if(get(super(1))==7)k=1;","c?super(1):super(2);","c&&get(super(1))==7;","(c?get(super(1)):2);","int(super(1));","array<int> l={get(super(1))};","done@ f=super(1);","(get((super(1))));","super(1).v;","super(1)[0];","int l=super(1);"}){
+CAPTURE(code);
+const std::string errors=errors_of(constructor("int k=5;",code));
+CAPTURE(errors);
+CHECK(errors.contains("3"+message));
+// Not that the call is missing as well, or that a member is used before it.
+CHECK(!errors.contains("Base class doesn't have default constructor"));
+CHECK(!errors.contains("before"));
+}
+CHECK(errors_of(constructor("int k=5;","get(super(1));k=1;"))=="3"+message);
+CHECK(errors_of(constructor("int k=get(super(1));","")).ends_with("2"+message));
+CHECK(errors_of(constructor("int k=get(super(1));","super(n);"))=="2"+message);
+}
+SUBCASE("a statement"){
+check_members({
+{":own int k=v*2;","(super(n));","k","6","6",true},
+{":own int k=v*2;","{{(((super(n))));}}","k","6","6",true},
+// The variables of the constructor, also of blocks that have ended, and what the arguments need are not touched by the values.
+{":own string k=text(v)+1;string j;","string a=text(7);{string b=text(8);int i=n;a+=b+i;super(i);a+=b+i;}string e=text(9)+2;j=a+e;","say(k==text(3)+1&&j==text(7)+text(8)+3+text(8)+3+text(9)+2)","T","T",true},
+{":own string k=text(v)+text(v+1);int j=two(v,v+1);string l;","int i=two(n,1)+n;string a=text(i-30)+text(2);super(number_in(text(i-31)));l=a+i;","say(k==text(3)+text(4)&&l==text(4)+text(2)+34)+j","T34","T34",true},
+{":own string k=text(v)+v;string l;","for(int i=0;i<2;++i)l+=text(i)+i;if(c){string a=text(5)+6;super(n);l+=a;}else{own a(n);super(a.v+1);l+=text(a.v)+a.v;}int i=7;l+=i;","say(k==text(v)+v&&l==text(0)+0+text(1)+1+(v==3?text(5)+6:text(3)+3)+7)+v","T3","T4",true},
+});
+}
+SUBCASE("a call with an error"){
+// Only the error, and not that a member is used before the call, which comes from the value of another one.
+CHECK(errors_of(constructor("int a=1;int b=a+1;","super(missing);"))=="3: No matching symbol 'missing'");
+CHECK(errors_of(constructor("int a=1;int b=a+1;","super(missing);a=2;"))=="3: No matching symbol 'missing'");
+CHECK(errors_of(constructor("int a=1;int b=a+1;","if(c)super(missing);else super(1);"))=="3: No matching symbol 'missing'");
+CHECK(errors_of(constructor("int a=1;int b=a+1;","super(1,2);")).starts_with("3: No matching signatures to 'box::super(const int, const int)'\n"));
+CHECK(!errors_of(constructor("int a=1;int b=a+1;","super(1,2);")).contains("before"));
+}
+SUBCASE("an error in the value of a member"){
+// Once, however often the constructor calls super().
+CHECK(errors_of(constructor("int a=missing;","super(1);"))=="2: No matching symbol 'missing'");
+CHECK(errors_of(constructor("int a=missing;","if(c)super(1);else if(n==1)super(2);else super(3);"))=="2: No matching symbol 'missing'");
+CHECK(errors_of(constructor("int a=missing;int b=absent;","if(c)super(1);else super(2);"))=="2: No matching symbol 'missing'\n2: No matching symbol 'absent'");
+}
+SUBCASE("a method of that name"){
+// It was taken for the constructor of the base class, which then ran on an object of another class.
+expect(R"(
+class other{void super(){note("other");}void super(int n){note("other"+n);}}
+class base{base(){note("base");}base(int n){note("base"+n);}}
+class box:base{int k=5;other o;box(){o.super(1);note(""+k);}box(int n){o.super();super(n);o.super(3);note(""+k);}}
+class plain{int k=5;other o;plain(){o.super(4);note(""+k);}}
+void main(){box a,b(2);plain p;}
+)","base other1 5 other base2 other3 5 other4 5");
 }
 }
 

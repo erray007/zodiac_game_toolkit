@@ -9,8 +9,11 @@ with "int health=100;" gave 20, and the value of the assignment itself was 0.
 Every member now starts as it is declared, as in versions before 2.38 and with mode 0, and an assignment in the constructor is the same as elsewhere:
 - The members without a value come first, as the constructor of the base class can call a method that uses them.
 - Then the constructor of the base class runs, and right after it the members get the values that they are declared with, as those can use the base class.
-  With calls of super() in the body, that is behind each of them. The code for it is compiled after the body, with the variables that are free at the call.
+  With calls of super() in the body, that is behind each of them. The code for it is compiled after the body, with variables that the body does not use.
 - Using such a member before the call to super() is a compile error, as the value would take the place of what was done to it.
+- The call to super() is a statement of its own. In 2.39.0 it could be a part of another one, and the members then got their values in the middle of that
+  expression. The name of the method in "other.super();" was taken for such a call as well.
+- A member that one path of an 'if' reads before its first assignment is an error also when both paths assign it.
 
 One kind of member cannot start as it is declared, and is still made by the first assignment: one whose type has no default constructor and that has no
 value, or whose type cannot be assigned, an array of such objects included. Mode 0 refused such a member or left it unmade. The value of the assignment that
@@ -72,7 +75,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  	byteCode.ClearAll();
  	m_initializedProperties.SetLength(0);
  	m_propertyAccessCount.EraseAll();
-+	m_superCalls.SetLength(0); // Zodiac (altered source)
++	m_numSuperCalls = 0; // Zodiac (altered source)
  }
 
  int asCCompiler::CompileDefaultCopyConstructor(asCBuilder* in_builder, asCScriptCode* in_script, asCScriptNode* in_node, asCScriptFunction* in_outFunc, sClassDeclaration* in_classDecl)
@@ -197,7 +200,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
 -			// Only call the base class' constructor here unless explicitly called in the body
 -			if (!m_isConstructorCalled && outFunc->objectType->derivedFrom)
-+		if (m_superCalls.GetLength() == 0)
++		if (!m_isConstructorCalled)
 +		{
 +			// Call the base class' constructor here, as the body doesn't
 +			if (outFunc->objectType->derivedFrom)
@@ -208,7 +211,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  // Zodiac (altered source): with a line of its own, as in CompileDefaultCopyConstructor.
  					LineInstr(&byteCode, blockBegin->tokenPos);
  					asCByteCode tmpBC(engine);
-@@ -887,65 +973,38 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
+@@ -887,66 +973,34 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
  					Error(TXT_BASE_DOESNT_HAVE_DEF_CONSTR, blockBegin);
  			}
 
@@ -230,15 +233,16 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 -				}
 -			}
  		}
--		else
-+
-+		// Each path of the body that calls the base class' constructor has the members' values behind the call. They are compiled only now that it is
-+		// known what the body initializes, with the variables that were free there
-+		for (asUINT c = 0; c < m_superCalls.GetLength(); c++)
+ 		else
  		{
 -			// Pre 2.38.0, members with init expr in declaration are initialized after super()
 -			if (outFunc->objectType->derivedFrom)
--			{
++			// If the base class' constructor was explicitly called it must be validated
++			// that the inherited properties weren't accessed before the constructor
++			asSMapNode<asCObjectProperty*, asCScriptNode*>* node;
++			m_inheritedPropertyAccess.MoveFirst(&node);
++			while( node )
+ 			{
 -				// Call the base class' default constructor unless called manually in the code
 -				if (!m_isConstructorCalled)
 -				{
@@ -246,10 +250,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 -					{
 -						// Initialize members without explicit expression first
 -						CompileMemberInitialization(&byteCode, true);
-+			const asCArray<int> origFreeVariables = freeVariables;
-+			const asUINT numAllocated = variableAllocations.GetLength();
-+			freeVariables = m_superCalls[c];
-
+-
 -						// Call base class' constructor
 -// Zodiac (altered source): with a line of its own, as in CompileDefaultCopyConstructor.
 -						LineInstr(&byteCode, blockBegin->tokenPos);
@@ -272,36 +273,32 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 -					// The members that are explicitly initialized will be initialized after the call to base class' constructor
 -					CompileMemberInitialization(&byteCode, true);
 -				}
--			}
--			else
-+			asCByteCode initBC(engine);
-+			CompileMemberInitialization(&initBC, false);
-+			bc.ReplaceMark(c, &initBC);
-+
-+			freeVariables = origFreeVariables;
-+			for (asUINT v = numAllocated; v < variableAllocations.GetLength(); v++)
-+				freeVariables.PushLast(v);
-+		}
-+
-+		// If the base class' constructor was explicitly called it must be validated
-+		// that the inherited properties weren't accessed before the constructor
-+		if (m_superCalls.GetLength())
-+		{
-+			asSMapNode<asCObjectProperty*, asCScriptNode*>* node;
-+			m_inheritedPropertyAccess.MoveFirst(&node);
-+			while( node )
- 			{
--				// Add the initialization of the members
--				CompileMemberInitialization(&byteCode, true);
--				CompileMemberInitialization(&byteCode, false);
 +				asCString msg;
 +				msg.Format(node->key->isInherited ? TXT_MEMBER_s_ACCESSED_BEFORE_INIT : TXT_MEMBER_s_USED_BEFORE_SUPER, node->key->name.AddressOf()); // Zodiac (altered source)
 +				Error(msg, node->value);
 +				m_inheritedPropertyAccess.MoveNext(&node, node);
  			}
+-			else
++
++			// Each call to super() in the body has the members' values behind it. They are compiled only now that it is known what the body
++			// initializes, with variables that the body doesn't use, and no more after an error, which would be the same behind every call
++			const asCArray<int> bodyVariables = freeVariables;
++			freeVariables.SetLength(0);
++			for (asUINT n = 0; n < m_numSuperCalls && (n == 0 || !hasCompileErrors); n++)
+ 			{
+-				// Add the initialization of the members
+-				CompileMemberInitialization(&byteCode, true);
+-				CompileMemberInitialization(&byteCode, false);
++				asCByteCode initBC(engine);
++				CompileMemberInitialization(&initBC, false);
++				bc.ReplaceMark(n, &initBC);
+ 			}
++			for (asUINT n = 0; n < bodyVariables.GetLength(); n++)
++				freeVariables.PushLast(bodyVariables[n]);
  		}
  	}
-@@ -3621,7 +3680,8 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
+
+@@ -3621,7 +3675,8 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
  	return isConstantExpression;
  }
 
@@ -311,7 +308,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  {
  	bool isConstantExpression = false;
 
-@@ -3957,6 +4017,11 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
+@@ -3957,6 +4012,11 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
  				}
  				assigned = (!useHndlAssign && CompileInheritedAssignment(rnode, &lexpr, rexpr, &ctx)) || // Zodiac (altered source)
  					CompileOverloadedDualOperator(rnode, &lexpr, rexpr, false, &ctx, useHndlAssign);
@@ -323,7 +320,84 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  				if (assigned)
  				{
  					// Pop the resulting value
-@@ -10154,7 +10219,12 @@ bool asCCompiler::CompileInheritedAssignment(asCScriptNode *node, asCExprContext
+@@ -5130,7 +5190,6 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
+ 	asCArray<asCObjectProperty*> initializedProperties1 = m_initializedProperties;
+ 	asCArray<asCObjectProperty*> initializedProperties2 = origInitializedProperties;
+ 	asCMap<asCObjectProperty*, asUINT> propertyAccessCount1 = m_propertyAccessCount;
+-	asCMap<asCObjectProperty*, asUINT> propertyAccessCount2 = origPropertyAccessCount;
+
+ 	// Do we have an else statement?
+ 	if( inode->firstChild->next != inode->lastChild )
+@@ -5219,43 +5278,13 @@ void asCCompiler::CompileIfStatement(asCScriptNode *inode, bool *hasReturn, asCB
+ 				Error(str, inode);
+ 			}
+ 		}
+-
+-		// Use the max property access count so a member accessed in only one of the conditions will be considered as well
+-		asSMapNode<asCObjectProperty*, asUINT>* node = 0;
+-		if (propertyAccessCount1.MoveFirst(&node))
+-		{
+-			asSMapNode<asCObjectProperty*, asUINT>* node2;
+-			if (m_propertyAccessCount.MoveTo(&node2, node->key))
+-				node2->value = node2->value > node->value ? node2->value : node->value;
+-			else
+-				m_propertyAccessCount.Insert(node->key, node->value);
+-
+-			while (propertyAccessCount1.MoveNext(&node, node))
+-			{
+-				if (m_propertyAccessCount.MoveTo(&node2, node->key))
+-					node2->value = node2->value > node->value ? node2->value : node->value;
+-				else
+-					m_propertyAccessCount.Insert(node->key, node->value);
+-			}
+-		}
+-
+-		if (propertyAccessCount2.MoveFirst(&node))
+-		{
+-			asSMapNode<asCObjectProperty*, asUINT>* node2;
+-			if (m_propertyAccessCount.MoveTo(&node2, node->key))
+-				node2->value = node2->value > node->value ? node2->value : node->value;
+-			else
+-				m_propertyAccessCount.Insert(node->key, node->value);
+-
+-			while (propertyAccessCount2.MoveNext(&node, node))
+-			{
+-				if (m_propertyAccessCount.MoveTo(&node2, node->key))
+-					node2->value = node2->value > node->value ? node2->value : node->value;
+-				else
+-					m_propertyAccessCount.Insert(node->key, node->value);
+-			}
+-		}
+ 	}
++
++	// Zodiac (altered source): a member that only the first of the conditions accessed counts as well, also when both initialize the same members
++	asSMapNode<asCObjectProperty*, asUINT> *node, *existing;
++	for (bool isValid = propertyAccessCount1.MoveFirst(&node); isValid; isValid = propertyAccessCount1.MoveNext(&node, node))
++		if (!m_propertyAccessCount.MoveTo(&existing, node->key))
++			m_propertyAccessCount.Insert(node->key, node->value);
+ }
+
+ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
+@@ -6136,6 +6165,7 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
+ 	if( enode->firstChild )
+ 	{
+ 		// Compile the expression
++		const asUINT numSuperCalls = m_numSuperCalls; // Zodiac (altered source)
+ 		asCExprContext expr(engine);
+ 		CompileAssignment(enode->firstChild, &expr);
+
+@@ -6163,6 +6193,10 @@ void asCCompiler::CompileExpressionStatement(asCScriptNode *enode, asCByteCode *
+
+ 		ProcessDeferredParams(&expr);
+
++		// Zodiac (altered source): the members with a value get it here, as the value may use the base class. CompileFunction compiles that later
++		if( m_numSuperCalls != numSuperCalls )
++			expr.bc.Mark(numSuperCalls);
++
+ 		expr.bc.OptimizeLocally(tempVariableOffsets);
+ 		bc->AddCode(&expr.bc);
+ 	}
+@@ -10154,7 +10188,12 @@ bool asCCompiler::CompileInheritedAssignment(asCScriptNode *node, asCExprContext
  			dt.MakeReference(false);
  			dt.MakeHandle(true);
  			dt.MakeReadOnly(false);
@@ -336,22 +410,16 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  			Dereference(expr[n], true);
  			expr[n]->bc.InstrSHORT(asBC_PSF, (short)offset);
  			expr[n]->bc.InstrPTR(asBC_REFCPY, dt.GetTypeInfo());
-@@ -10271,6 +10341,36 @@ bool asCCompiler::CompileInheritedAssignment(asCScriptNode *node, asCExprContext
+@@ -10271,6 +10310,30 @@ bool asCCompiler::CompileInheritedAssignment(asCScriptNode *node, asCExprContext
  	return true;
  }
 
-+// Zodiac (altered source): whether something uses the value of the assignment, or it is a statement of its own
-+bool asCCompiler::IsAssignmentUsed(asCScriptNode *opNode) const
++// Zodiac (altered source): whether the expression is a statement of its own, so that nothing uses its value. It can be in parentheses
++bool asCCompiler::IsStatement(asCScriptNode *node) const
 +{
-+	// The initialization that a member is declared with is compiled as an assignment too, but isn't one
-+	if( opNode->nodeType != snExprOperator )
-+		return false;
-+
-+	// The node of a term in parentheses is the only one in those that lead to the statement
-+	asCScriptNode *node = opNode->parent;
 +	while( node->parent && node->parent->nodeType != snExpressionStatement && node->parent->firstChild == node->parent->lastChild )
 +		node = node->parent;
-+	return node->parent == 0 || node->parent->nodeType != snExpressionStatement;
++	return node->parent && node->parent->nodeType == snExpressionStatement;
 +}
 +
 +// Zodiac (altered source): whether the expression that the assignment is a part of can be evaluated without it, i.e. it is one of the
@@ -373,7 +441,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExprContext *rctx, asCScriptNode *lexpr, asCScriptNode *rexpr, eTokenType op, asCScriptNode *opNode)
  {
  	// Don't allow any operators on expressions that take address of class method
-@@ -10331,7 +10431,8 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+@@ -10331,7 +10394,8 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 
  	// If a constructor is being compiled, then check if this is the first time a member properties is
  	// assigned, in which case it should be considered an initialization instead of an ordinary assignment
@@ -383,27 +451,27 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  	{
  		// Is the left expression a member property of this object?
  		// TODO: Should probably have a boolean on asCExprContext to indicate that it is a property, and have it set in CompilerVariableAccess, and then cleared if any pre/post operation is done it
-@@ -10360,10 +10461,18 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+@@ -10360,10 +10424,18 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
  				// If not already initialized then add it to the m_initializedProperties, and
  				// then compile the assignment as initialization instead of a normal assignment
  				// TODO: Need to keep track of the code path, as the initialization may have been in a different if-else scope
 -				if (prop && m_initializedProperties.IndexOf(prop) < 0)
 +				// Zodiac (altered source): a compound assignment doesn't make the member, nor does one that isn't always evaluated
 +				const bool isInitialized = prop == 0 || m_initializedProperties.IndexOf(prop) >= 0 || op != ttAssignment || StartsAsDeclared(prop);
-+				const bool isUsed = !isInitialized && IsAssignmentUsed(opNode);
++				const bool isUsed = !isInitialized && !IsStatement(opNode->parent);
 +				if (!isInitialized && !(isUsed && IsAssignmentConditional(opNode)))
  				{
  					m_initializedProperties.PushLast(prop);
 
 +					// Zodiac (altered source): this is not a use of the member that comes before its value
 +					asSMapNode<asCObjectProperty*, asCScriptNode*> *noted;
-+					if (m_inheritedPropertyAccess.MoveTo(&noted, prop) && noted->value->tokenPos >= lexpr->tokenPos && noted->value->tokenPos < lexpr->tokenPos + lexpr->tokenLength)
++					if (m_inheritedPropertyAccess.MoveTo(&noted, prop))
 +						m_inheritedPropertyAccess.Erase(noted);
 +
  					// Give an error if the initialization is happening inside a loop or switch statement
  					if (continueLabels.GetLength() > 0)
  					{
-@@ -10391,10 +10500,19 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+@@ -10391,10 +10463,19 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
  						Error(TXT_ALL_CODE_PATHS_MUST_INIT_MEMBER, opNode);
 
  					asQWORD constantValue;
@@ -427,7 +495,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 
  					return 0;
  				}
-@@ -12073,6 +12191,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
+@@ -12073,6 +12154,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
  					if (!m_inheritedPropertyAccess.MoveTo(&node2, prop))
  						m_inheritedPropertyAccess.Insert(prop, errNode);
  				}
@@ -435,16 +503,75 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  			}
 
  			// Is the property access allowed?
-@@ -13969,20 +14088,20 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+@@ -13653,7 +13735,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 	asCExprValue tempObj;
+ 	asCArray<int> funcs;
+ 	int localVar = -1;
+-	bool initializeMembers = false;
++	bool isSuperCall = false; // Zodiac (altered source)
+ 	asCExprContext funcExpr(engine);
+
+ 	// Skip over the optional scope to get the name of the function
+@@ -13756,7 +13838,7 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 		// If we're compiling a constructor and the name of the function is super then
+ 		// the constructor of the base class is being called.
+ 		// super cannot be prefixed with a scope operator
+-		if (scope == "" && m_isConstructor && name == SUPER_TOKEN)
++		if (scope == "" && m_isConstructor && name == SUPER_TOKEN && !objectType) // Zodiac (altered source): not a method of another object
+ 		{
+ 			// If the class is not derived from anyone else, calling super should give an error
+ 			if (outFunc && outFunc->objectType->derivedFrom)
+@@ -13779,8 +13861,15 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 			// can detect if the arguments access any inherited members too early
+ 			// m_isConstructorCalled = true;
+
+-			// We need to initialize the class members, but only after all the deferred arguments have been completed
+-			initializeMembers = true;
++			// Zodiac (altered source): the members get their values behind the call, where nothing else of an expression can be waiting
++			isSuperCall = true;
++			if (!IsStatement(node))
++			{
++				Error(TXT_SUPER_MUST_BE_STATEMENT, node);
++				m_isConstructorCalled = true;
++				ctx->type.SetDummy();
++				return -1;
++			}
+ 		}
+ 		else
+ 		{
+@@ -13943,11 +14032,11 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 					isOK = false;
+ 				}
+
+-				if (m_isConstructor && name == SUPER_TOKEN)
++				if (isSuperCall) // Zodiac (altered source)
+ 				{
+ 					if (m_isConstructorCalled)
+ 						Error(TXT_CANNOT_CALL_CONSTRUCTOR_TWICE, node);
+-					m_isConstructorCalled = true;
++					m_numSuperCalls++;
+ 				}
+ 			}
+ 			else
+@@ -13961,6 +14050,10 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 		isOK = false;
+ 	}
+
++	// Zodiac (altered source): also when the call has an error, or there would be others that say that it is missing
++	if (isSuperCall)
++		m_isConstructorCalled = true;
++
+ 	// Cleanup
+ 	for( asUINT n = 0; n < args.GetLength(); n++ )
+ 		if( args[n] )
+@@ -13969,22 +14062,6 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
  		if( namedArgs[n].ctx )
  			asDELETE(namedArgs[n].ctx, asCExprContext);
 
 -	if( engine->ep.memberInitMode == 0 && initializeMembers )
-+	// Zodiac (altered source): the members with a value get it here, as the value may use the base class. CompileFunction compiles that later
-+	if( initializeMembers )
- 	{
- 		asASSERT( m_isConstructor );
-
+-	{
+-		asASSERT( m_isConstructor );
+-
 -		// Need to initialize members here, as they may use the properties of the base class
 -		// If there are multiple paths that call super(), then there will also be multiple
 -		// locations with initializations of the members. It is not possible to consolidate
@@ -455,19 +582,12 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 -		// beginning of the constructor as they are guaranteed not to use at the any
 -		// members of the base class.
 -		CompileMemberInitialization(&ctx->bc, false);
-+		asCArray<int> unused;
-+		for( asUINT n = 0; n < freeVariables.GetLength(); n++ )
-+		{
-+			const int offset = GetVariableOffset(freeVariables[n]);
-+			if( !reservedVariables.Exists(offset) && !heldVariables.Exists(offset) )
-+				unused.PushLast(freeVariables[n]);
-+		}
-+		ctx->bc.Mark(m_superCalls.GetLength());
-+		m_superCalls.PushLast(unused);
- 	}
-
+-	}
+-
  	return isOK ? 0 : -1;
-@@ -15263,6 +15382,11 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
+ }
+
+@@ -15263,6 +15340,11 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
  						Error(msg, node);
  					}
 
@@ -503,7 +623,7 @@ diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
  	void PrepareForAssignment(asCDataType *lvalue, asCExprContext *rvalue, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr = 0);
  	int  PassCopiedObjectByHandle(int funcId, asCByteCode *bc); // Zodiac (altered source)
  	bool CompileInheritedAssignment(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx); // Zodiac (altered source)
-+	bool IsAssignmentUsed(asCScriptNode *opNode) const; // Zodiac (altered source)
++	bool IsStatement(asCScriptNode *node) const; // Zodiac (altered source)
 +	bool IsAssignmentConditional(asCScriptNode *opNode) const; // Zodiac (altered source)
  	int  PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node);
  	bool IsVariableInitialized(asCExprValue *type, asCScriptNode *node);
@@ -512,7 +632,7 @@ diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
  	asCArray<asSNameSpace*>      m_namespaceVisibility;
  	asCMap<asCObjectProperty*, asUINT> m_propertyAccessCount; // Doesn't hold reference
  	asCMap<asCObjectProperty*, asCScriptNode*> m_inheritedPropertyAccess; // Doesn't hold reference
-+	asCArray< asCArray<int> >    m_superCalls; // Zodiac (altered source): the variables that are free at each call to super()
++	asUINT                       m_numSuperCalls; // Zodiac (altered source): of the calls to super() so far
  	sClassDeclaration           *m_classDecl;
  	sGlobalVariableDescription  *m_globalVar;
 
@@ -548,3 +668,11 @@ diff --git a/angelscript/source/as_texts.h b/angelscript/source/as_texts.h
  #define TXT_METHOD_CANNOT_OVERRIDE_s                "Method '%s' declared as final and cannot be overridden"
  #define TXT_METHOD_CANT_HAVE_NAME_OF_CLASS          "The method cannot be named with the class name"
  #define TXT_METHOD_s_DOES_NOT_OVERRIDE              "Method '%s' marked as override but does not replace any base class or interface method"
+@@ -299,6 +300,7 @@
+ #define TXT_SECTION_IS_EMPTY                           "The script section is empty"
+ #define TXT_SIGNED_UNSIGNED_MISMATCH                   "Signed/Unsigned mismatch"
+ #define TXT_STRINGS_NOT_RECOGNIZED                     "Strings are not recognized by the application"
++#define TXT_SUPER_MUST_BE_STATEMENT                    "The call to super() must be a statement of its own, not a part of another one" // Zodiac (altered source)
+ #define TXT_SWITCH_CASE_MUST_BE_CONSTANT               "Case expressions must be literal constants"
+ #define TXT_SWITCH_MUST_BE_INTEGRAL                    "Switch expressions must be integral numbers"
+
