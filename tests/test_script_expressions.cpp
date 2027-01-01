@@ -27,6 +27,7 @@
 // - The order in which a constructor makes the members, and what assigning one there does (cmake/patches/angelscript-member-order.patch).
 // - A handle that is set to the object it has, or also by the destructor of that object (cmake/patches/angelscript-handle-copy.patch).
 // - A class with a member that only its own class can copy (cmake/patches/angelscript-private-copy.patch).
+// - The place of an error in an argument that is an assignment in parentheses (cmake/patches/angelscript-argument-place.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -2538,4 +2539,12 @@ const std::string shown="class shown{shown(){}shown(int k){}private shown& opAss
 CHECK(errors_of(shown+"box(){a=3;}}")=="3: Illegal call to private method 'shown& shown::opAssign(const shown&in)'");
 CHECK(errors_of(shown+"void change(){a=shown(3);}}")=="3: Illegal call to private method 'shown& shown::opAssign(const shown&in)'");
 CHECK(errors_of("class kept{protected kept& opAssign(const kept&in o){return this;}}\nclass box{kept a;\nvoid change(){a=kept();}}")=="3: Illegal call to protected method 'kept& kept::opAssign(const kept&in)'");
+}
+
+TEST_CASE("an error in an argument that is an assignment in parentheses is at its place")
+{
+// It was at line 0, and a debug build of the engine stopped.
+const std::string types="class thing{thing(int k){}}class user{user(const thing&in t){}}void use(const thing&in t){}\nvoid main(){thing@ h;\n";
+const std::string message="3: Can't implicitly convert from 'thing@const' to 'const thing&'.";
+for(const std::string code:{"user((@h=thing(1)));","user u((@h=thing(1)));","use((@h=thing(1)));","use(t:(@h=thing(1)));","use(((@h=thing(1))));","use(@h=thing(1));"})CHECK(errors_of(types+code+"}")==message);
 }

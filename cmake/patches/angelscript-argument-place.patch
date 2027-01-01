@@ -1,0 +1,22 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-private-copy.patch.
+
+An error about the value of an assignment in parentheses, as in "use((@h=thing(1)));" when use() takes a reference to a const object, was at line 0, and a
+debug build of the engine stopped. The value of an assignment did not say which part of the script it comes from, as all others do.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -10796,7 +10796,11 @@ int asCCompiler::CompileAssignment(asCScriptNode *expr, asCExprContext *ctx)
+ 		int lr = CompileCondition(lexpr, &lctx);
+
+ 		if( lr >= 0 && rr >= 0 )
+-			return DoAssignment(ctx, &lctx, &rctx, lexpr, lexpr->next->next, lexpr->next->tokenType, lexpr->next);
++		{
++			lr = DoAssignment(ctx, &lctx, &rctx, lexpr, lexpr->next->next, lexpr->next->tokenType, lexpr->next);
++			ctx->exprNode = expr; // Zodiac (altered source): where an error is when the value can't be used, as in CompileCondition
++			return lr;
++		}
+
+ 		// Since the operands failed, the assignment was not computed
+ 		ctx->type.SetDummy();
