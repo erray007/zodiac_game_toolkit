@@ -911,4 +911,6 @@ After the whole game loop plan, decided by the owner on 2026-12-28: a small task
 1. The next plan as the design has it: workers, threads, asynchronous operations, `verbose` and the crash handler.
 2. Then sound: first played through a plugin, later built into the engine. The first plugin is one the owner already has, to be moved onto Zodiac's plugin interface; it stays a plugin. What is built into the engine uses miniaudio, as the design has it, or SDL's audio; the owner leaves that open for now.
 
+2027-01-01, a new wish of the owner: Zodiac shall also run on servers with arm64 processors (Linux). The design has Linux x86-64 only and asks that arm64 stays buildable; it was never built nor run there. What is there: AngelScript's native calls for arm64, an arm64 path in the rounding functions and in the patched direct native calls. What is missing: `bootstrap.py` and `tools/toolchain.json` know no arm64 host, there is no CI job, the benchmark's limits are for x86-64, and the faster ChaCha20 and Poly1305 are for x86-64. When it is done is not decided. Building a server for Linux from the kit on Windows is a plan of its own in the design, and arm64 would be a second target there.
+
 Not decided: where the screen reader module comes in.
