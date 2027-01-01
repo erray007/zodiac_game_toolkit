@@ -15,6 +15,7 @@ The script library:
 - [string](string.md): the text type, its methods, `join` and `format`.
 - [array](array.md): `array<T>`, lists of values: indexing, growing, searching, sorting and slicing.
 - [dictionary](dictionary.md): string keys to values of any type, kept in order, with saving as text.
+- [Classes](classes.md): the order in which the members of an object are made, with and without a base class, and how to avoid making one twice.
 - [Maths](math.md): `abs`, `min`, `max`, `clamp`, rounding, powers, logarithms, trigonometry and constants.
 - [Random numbers](random.md): `random`, `random_float`, `random_bool`, `random_choice` and seeded `random_generator`.
 - [Time](time.md): `ticks`, the `timer` stopwatch, and calendar dates with `date_time`.
