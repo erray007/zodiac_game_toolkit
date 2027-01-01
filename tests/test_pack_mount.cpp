@@ -1275,25 +1275,34 @@ REQUIRE(m.vfs.write_file("levels/"+names[1],span_of("first")));
 last[1]={{start,++clock},"first"};
 }
 // Both threads start together, and they must be seen to overlap: writes made while a delete was running, and deletes that came
-// between two writes, so the test cannot pass with the two run one after the other.
+// between two writes, so the test cannot pass with the two run one after the other. On a busy machine all deletes could run before
+// the writer got the processor, so after one that found nothing the next waits until a write has ended. After one that removed the
+// folder the next starts at once: a write that lands while a delete looks for a folder that is gone is what once went wrong.
+// The writer ends at the first write that fails, and then nothing waits for it.
 std::latch start_line(2);
-std::atomic<bool> in_delete{false};
+std::atomic<std::uint64_t> deletes_begun{0};
 std::atomic<std::uint64_t> deletes_done{0};
+std::atomic<std::uint64_t> writes_done{0};
+std::atomic<bool> writing{true};
 std::uint64_t writes_during_deletes=0;
 std::uint64_t deletes_between_writes=0;
 {
 std::thread deleter([&]{
 start_line.arrive_and_wait();
-for(int i=0;i<150;++i){
+for(int i=0;i<300&&writing.load();++i){
 const std::uint64_t start=++clock;
-in_delete.store(true);
+deletes_begun.fetch_add(1);
 const auto removed=m.vfs.delete_directory("levels",true);
-in_delete.store(false);
 deletes_done.fetch_add(1);
 const std::uint64_t end=++clock;
-if(removed)deletes.push_back({start,end});
+if(removed){
+deletes.push_back({start,end});
+continue;
+}
 // Nothing shown in the folder between a delete and the next write: not_found, and nothing changed.
-else if(removed.error().code!=FileError::not_found)++unexpected;
+if(removed.error().code!=FileError::not_found)++unexpected;
+const std::uint64_t seen_writes=writes_done.load();
+while(writes_done.load()==seen_writes&&writing.load())std::this_thread::yield();
 }
 stop.store(true);
 });
@@ -1304,18 +1313,24 @@ for(std::uint64_t i=0;!stop.load();++i){
 const std::size_t which=i%names.size();
 const std::string bytes="write "+std::to_string(i);
 const std::uint64_t start=++clock;
-const bool deleting_before=in_delete.load();
+const std::uint64_t done_before=deletes_done.load();
 const auto written=m.vfs.write_file("levels/"+names[which],span_of(bytes));
-const bool deleting_after=in_delete.load();
+const std::uint64_t begun=deletes_begun.load();
 const std::uint64_t end=++clock;
-if(written)last[which]={{start,end},bytes};
-else ++unexpected;
+if(!written){
+++unexpected;
+break;
+}
+last[which]={{start,end},bytes};
 ++writes;
-if(deleting_before||deleting_after)++writes_during_deletes;
+writes_done.fetch_add(1);
+// A delete that had begun when the write ended, but had not ended when it started, ran during it.
+if(begun>done_before)++writes_during_deletes;
 const std::uint64_t done=deletes_done.load();
 if(i>0&&done!=seen_deletes)++deletes_between_writes;
 seen_deletes=done;
 }
+writing.store(false);
 });
 deleter.join();
 writer.join();
