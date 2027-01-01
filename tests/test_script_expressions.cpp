@@ -2691,6 +2691,23 @@ const std::string shown="class shown{shown(){}shown(int k){}private shown& opAss
 CHECK(errors_of(shown+"box(){a=3;}}")=="3: Illegal call to private method 'shown& shown::opAssign(const shown&in)'");
 CHECK(errors_of(shown+"void change(){a=shown(3);}}")=="3: Illegal call to private method 'shown& shown::opAssign(const shown&in)'");
 CHECK(errors_of("class kept{protected kept& opAssign(const kept&in o){return this;}}\nclass box{kept a;\nvoid change(){a=kept();}}")=="3: Illegal call to protected method 'kept& kept::opAssign(const kept&in)'");
+// A class can lose its constructor for copies after the class that has it as a member was looked at, so each order of the classes is tried.
+struct Case{std::string inner,member;};
+const Case cases[]={
+{"class inner{inner(){}private inner(const inner&in o){}}","inner m;"},
+{"class inner{inner(int k){}inner(const inner&in)delete;}","inner m=inner(1);"},
+{"class inner{inner(int k){}}","inner m=inner(1);"},
+};
+for(const Case& item:cases)for(const std::string access:{"private","protected"}){
+std::vector<std::string> classes={"class box{part a;}","class outer{box b;}","class part{int n;"+item.member+access+" part& opAssign(const part&in o){n=o.n;note(\"assigned\");return this;}}",item.inner};
+std::ranges::sort(classes);
+do{
+std::string source;
+for(const std::string& text:classes)source+=text+"\n";
+CAPTURE(source);
+expect(source+"void main(){box x;x.a.n=3;box y=x;note(\"\"+y.a.n);outer z;z.b.a.n=4;outer w=z;note(\"\"+w.b.a.n);}","assigned 3 assigned 4");
+}while(std::ranges::next_permutation(classes).found);
+}
 }
 
 TEST_CASE("an error in an argument that is an assignment in parentheses is at its place")
