@@ -9,7 +9,7 @@ with "int health=100;" gave 20, and the value of the assignment itself was 0.
 Every member now starts as it is declared, as in versions before 2.38 and with mode 0, and an assignment in the constructor is the same as elsewhere:
 - The members without a value come first, as the constructor of the base class can call a method that uses them.
 - Then the constructor of the base class runs, and right after it the members get the values that they are declared with, as those can use the base class.
-  With calls of super() in the body, that is behind each of them. The code for it is compiled after the body, with variables that the body does not use.
+  With calls of super() in the body, that is behind each of them. The code for it is compiled after the body.
 - Using such a member before the call to super() is a compile error, as the value would take the place of what was done to it.
 - The call to super() is a statement of its own. In 2.39.0 it could be a part of another one, and the members then got their values in the middle of that
   expression. The name of the method in "other.super();" was taken for such a call as well.
@@ -211,7 +211,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  // Zodiac (altered source): with a line of its own, as in CompileDefaultCopyConstructor.
  					LineInstr(&byteCode, blockBegin->tokenPos);
  					asCByteCode tmpBC(engine);
-@@ -887,66 +973,34 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
+@@ -887,66 +973,31 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
  					Error(TXT_BASE_DOESNT_HAVE_DEF_CONSTR, blockBegin);
  			}
 
@@ -281,9 +281,8 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 -			else
 +
 +			// Each call to super() in the body has the members' values behind it. They are compiled only now that it is known what the body
-+			// initializes, with variables that the body doesn't use, and no more after an error, which would be the same behind every call
-+			const asCArray<int> bodyVariables = freeVariables;
-+			freeVariables.SetLength(0);
++			// initializes, and no more after an error, which would be the same behind every call. They can use the temporary variables of the
++			// body, as none has a value there: such a call is a statement of its own, and not in a loop or a switch
 +			for (asUINT n = 0; n < m_numSuperCalls && (n == 0 || !hasCompileErrors); n++)
  			{
 -				// Add the initialization of the members
@@ -293,8 +292,6 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 +				CompileMemberInitialization(&initBC, false);
 +				bc.ReplaceMark(n, &initBC);
  			}
-+			for (asUINT n = 0; n < bodyVariables.GetLength(); n++)
-+				freeVariables.PushLast(bodyVariables[n]);
  		}
  	}
 

@@ -25,8 +25,8 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 +				Error(TXT_RETURN_BEFORE_SUPER, m_returnsBeforeSuper[n]);
 +
  			// Each call to super() in the body has the members' values behind it. They are compiled only now that it is known what the body
- 			// initializes, with variables that the body doesn't use, and no more after an error, which would be the same behind every call
- 			const asCArray<int> bodyVariables = freeVariables;
+ 			// initializes, and no more after an error, which would be the same behind every call. They can use the temporary variables of the
+ 			// body, as none has a value there: such a call is a statement of its own, and not in a loop or a switch
 @@ -6314,6 +6319,10 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
  	// Set flag to indicate that a return statement has been compiled
  	m_hasReturned = true;
