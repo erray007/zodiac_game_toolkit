@@ -80,7 +80,11 @@ int strength = grey.strength; // 61
 }
 ```
 
-Before the call you cannot use a member that is declared with a value, as it would get that value afterwards. The script does not compile then, and the message is `The member 'strength' is used before the call to super(), but only gets the value it is declared with after that call`. Move the line behind the call, or declare the member without a value.
+The call is a statement of its own. As a part of another one, such as `int size = measure(super(30));`, it does not compile, and the message is `The call to super() must be a statement of its own, not a part of another one`.
+
+Before the call you cannot use a member that is declared with a value, as it would get that value afterwards. The script does not compile then, and the message is `The member 'strength' is used before the call to super(), but only gets the value it is declared with after that call`. Move the line behind the call, or declare the member without a value. The compiler does not see what a method, or code that got a handle to `this`, does before the call: what it puts into such a member is replaced by the value from the declaration.
+
+When `super(...)` or one of its arguments throws and your constructor catches that, the object is made all the same. It has the members of the base class only as far as that constructor came, none when it was an argument, and no values from behind the call: numbers are `0`, and using a string, an array or another object that is missing throws `Null pointer access`. So do not put the call into a `try`. Let the exception leave the constructor, and catch it where the object is made.
 
 When the constructor of the base class calls a method that your class overrides, the members with a value do not have it yet: numbers are `0`, and a string, an array or another object throws `Null pointer access`. Members without a value can be used.
 
@@ -141,10 +145,10 @@ Two objects cannot each start with a new object of the other's class, as that wo
 
 Two kinds of members cannot start before the constructor:
 
-- An object whose class has no constructor that takes nothing, when you declare it without a value.
-- An object that cannot be copied, as its class has a deleted `opAssign`, and an array of such objects. It does start as it is declared when the constructor does not assign it.
+- An object that you declare without a value, when your class cannot call a constructor of its class without arguments: there is none, or it is `private`, or it is `protected` and your class does not inherit from that class.
+- An object that your class cannot assign another one to. Its `opAssign` is deleted, `private`, or `protected` in a class that yours does not inherit from, or its class has one only for another type, such as `opAssign(int)`. A class without an `opAssign` of its own is also such a class when its base class or one of its members is, and so is an array of such objects. The member does start as it is declared when the constructor does not assign it.
 
-The first assignment in the constructor makes such a member, and it is made once. Therefore the assignment has to be reached on every way through the constructor: not in a loop or a `switch`, in both paths of an `if` or in none, and before any `return`. Otherwise the script does not compile. Before the assignment the member is not there, and a method that uses it throws `Null pointer access`.
+The first assignment in the constructor makes such a member, and it is made once. Assign an object of the class, as in `motor = engine(200);`, and not just what its constructor takes, as in `motor = 200;`. Therefore the assignment has to be reached on every way through the constructor: not in a loop or a `switch`, in both paths of an `if` or in none, and before any `return`. Otherwise the script does not compile. Before the assignment the member is not there, and a method that uses it throws `Null pointer access`.
 
 ```angelscript
 class engine
