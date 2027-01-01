@@ -882,6 +882,8 @@ Measured on Windows: `gate-replica` 53008701464 on 44405fb against main, eight m
 
 CI run 53008684734 on 44405fb is green: 55 of 55 on Linux, 63 and 64 on Windows (EPYC 9V45), geometric mean 0.7731, hello.exe 4,714,496 bytes.
 
+Review of 4ebb0fc, which fixes the three nits: no findings, ready. CI run 53058886097 on f60bbe3 is green: 55 of 55 on Linux, 63 and 64 on Windows, geometric mean 0.8010, hello.exe 4,714,496 bytes. What is left before the example game is the order in which a constructor makes its members, which waits for the owner.
+
 Review of a36904f..44405fb: ready, nothing critical or important in the range. Native calls were right on both x86-64 conventions in every signature tried (the Windows one as clang's `ms_abi` on Linux), about 5700 random constructors made and destroyed everything once, and no script that was right before is wrong or refused now. To be fixed next:
 - Important, older: a declared value that reads a member which the constructor's body assigns runs before that member exists. `class K{string n="x";string f=n+"!";K(string z){n=z;}}` throws "Null pointer access", and `int a=1;int b=a+1;K(){a=5;}` gives `b` 1 and not 2. The same with a member of the base class and an explicit `super(3)`.
 - Minor, from the range: for the same reason a compound assignment to such a member throws now, or is refused in an `if` with a `super()` in each path; it gave a wrong value before.
