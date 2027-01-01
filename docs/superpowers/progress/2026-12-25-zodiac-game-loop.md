@@ -910,6 +910,13 @@ Measured on Windows: `gate-replica` 53153677856 on 26725f7 against main has six 
 
 `placement-study` 53160826925 on two EPYC 7763, `array_find_string`, medians over main: 0.94 at 494db4a and 1.09 and 1.10 at 9604259. With the search alone moved by 64, 128 or 192 bytes it is 0.94 to 0.96 again, and moved by 4096 bytes it stays at 1.09, so the place of the search within its 4 KB page is the cause, not the changed handlers. It is not the whole of it: 494db4a, moved as a whole so that by the map's numbers its search gets the slow place within the page, has only 0.95 and 0.96, so the place of other code plays a part too. Why the processor minds is not known. With the short loops it is 0.72 to 0.73 in all three places tried, so the fix holds on that processor there. Still to be checked by CI and reviewed. (The 14 failed jobs of that run are machines with another processor, which stop on purpose.)
 
+`gate-replica` 53164240342 on 17d689d against main: all eight machines within every limit, geometric mean 0.749 to 0.799, `array_find_string` 0.69 to 0.74, also on the two EPYC 7763 among them.
+
+Review of 4e0502b..9604259: ready, nothing critical or important; all findings of the review before are fixed. 1,850 random constructors, 34,000 runs with an abort, a suspend or an exception at each line, and 43 forms of `super()` and `return` showed nothing wrong. Being fixed:
+- Minor: a class that holds a member with a private `opAssign` still does not compile when it stands before the member's class in the file and that class loses its generated copy constructor.
+- Minor, older: assigning a whole object uses freed memory when a destructor drops one of the two objects during the copy.
+- Nits: the test of a module's end does not notice in release when the global handle is not cleared first; one line of patch 53 has no effect. Four of 250 random constructors were refused and the reviewer did not look at why.
+
 Recorded without a fix, older and rare: `f((@g=v(5)))` uses freed memory when the destructor of the replaced object sets `g` again; an object that a destructor puts into a global handle while its module unloads can leak; `if(c){super(1);return;} super(2);` is refused, as in 2.39.0.
 
 Found by the implementer, part of the same question: the compiler forgets that the first path of an `if` with an `else` read a member, when neither path initializes it, so a later assignment is still taken for its initialization. `int k=5;` read there gives 0, an object ends in "Null pointer access". Not fixed, separate: with `if(c){return;}else{}` before the first assignment, a member is never made when `c` is true.
