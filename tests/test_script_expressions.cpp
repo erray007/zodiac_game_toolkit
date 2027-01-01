@@ -2686,6 +2686,23 @@ expect(part+"class outer{array<part@> a(1);part@ b;}outer@ g;void away(){@g=null
 "void main(){@g=outer();@g.a[0]=part(1);@g.b=part(2);outer i;@i.a[0]=part(3);@i.b=part(4);g=i;note(\"\"+i.a[0].n+i.b.n);}","-1 -2 34 -4 -3");
 expect(part+"class given{given& opAssign(const given&in o){away();return this;}}class outer{given a;part@ b;}outer@ g;void away(){@g=null;}\n"
 "void main(){@g=outer();@g.b=part(2);outer i;@i.b=part(4);g=i;note(\"\"+i.b.n);}","-2 4 -4");
+// The opAssign that a member has from its base class.
+expect(part+"class base{base& opAssign(const base&in o){away();return this;}}final class derived:base{string t=\"text long enough for the heap\";}\n"
+"final class outer{derived a;part@ b;}outer@ g;void away(){@g=null;}\n"
+"void main(){@g=outer();@g.b=part(2);outer i;@i.b=part(4);g=i;note(\"\"+i.b.n);}","-2 4 -4");
+// Every other way in which a member can hold part 1: a handle to an object that isn't of a script class, an array of objects with a handle, an array
+// of arrays, and a type of the engine that isn't a template.
+struct Holder{std::string member,fill;};
+for(const Holder& holder:{
+Holder{"array<part@>@ a;","@g.a=array<part@>={part(1)};"},
+Holder{"array<with> a(1);","@g.a[0].p=part(1);"},
+Holder{"array<array<part@>> a(1);","g.a[0].insert_last(part(1));"},
+Holder{"dictionary a;","@g.a[\"x\"]=part(1);"},
+}){
+CAPTURE(holder.member);
+expect(part+"final class with{part@ p;}final class outer{"+holder.member+"part@ b;}outer@ g;void away(){@g=null;}\n"
+"void main(){@g=outer();"+holder.fill+"@g.b=part(2);outer i;@i.b=part(4);g=i;note(\"\"+i.b.n);}","-1 -2 4 -4");
+}
 }
 SUBCASE("the value of the assignment"){
 // There is no object that it could refer to.
