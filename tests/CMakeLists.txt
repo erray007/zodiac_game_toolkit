@@ -44,6 +44,8 @@ endif()
 # The string search's loops lie where array_fast_paths.cpp asks for them, read from bench_types' machine code: link-time optimization places them.
 if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release" AND ZODIAC_RELEASE_CODE_ALIGN STREQUAL "blocks")
 add_test(NAME test_find_string_layout COMMAND "${CMAKE_COMMAND}" "-DEXE=$<TARGET_FILE:bench_types>" "-DMAP=$<TARGET_FILE:bench_types>.map" "-DOBJDUMP=${CMAKE_OBJDUMP}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_find_string.cmake")
+# It takes a tenth of a second, and would take 40 if the disassembler printed the whole program.
+set_tests_properties(test_find_string_layout PROPERTIES TIMEOUT 60)
 endif()
 add_library(test_plugin_header_c STATIC test_plugin_header_c.c)
 set_target_properties(test_plugin_header_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
