@@ -26,6 +26,7 @@
 // - A member declared with an expression in which a name is also a constructor's local variable (cmake/patches/angelscript-member-scope.patch).
 // - The order in which a constructor makes the members, and what assigning one there does (cmake/patches/angelscript-member-order.patch).
 // - A handle that is set to the object it has, or also by the destructor of that object (cmake/patches/angelscript-handle-copy.patch).
+// - A class with a member that only its own class can copy (cmake/patches/angelscript-private-copy.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -571,6 +572,26 @@ asIScriptModule* const module=fixture.engine->GetModule("source",asGM_ALWAYS_CRE
 REQUIRE(module->AddScriptSection("source",(std::string(prelude)+body).c_str())>=0);
 CHECK(module->Build()<0);
 if(!fixture.messages.contains(": "+message+"\n"))CHECK(fixture.messages==message);
+}
+// The errors of a script that must not compile, one a line, each with its line in the body. Without the lines that say what is being compiled.
+std::string errors_of(const std::string& body)
+{
+CAPTURE(body);
+ScriptFixture fixture;
+asIScriptModule* const module=fixture.engine->GetModule("source",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("",(std::string(prelude)+body).c_str())>=0);
+CHECK(module->Build()<0);
+const auto lines_before=static_cast<int>(std::ranges::count(prelude,'\n'));
+std::string errors;
+for(std::size_t start=0;start<fixture.messages.size();){
+const std::size_t end=fixture.messages.find('\n',start);
+const std::string line=fixture.messages.substr(start,end-start);
+start=end+1;
+const std::size_t text=line.find("): ");
+if(!line.starts_with(" (")||text==std::string::npos||line.contains("): Compiling "))continue;
+errors+=(errors.empty()?"":"\n")+std::to_string(std::stoi(line.substr(2))-lines_before)+line.substr(text+1);
+}
+return errors;
 }
 std::string give_assignment(const std::string& name)
 {
@@ -2482,4 +2503,39 @@ module->Discard();
 fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
 CHECK(the_lives.times_destroyed==std::vector<int>{1});
 }
+}
+
+TEST_CASE("a class can have a member that only the member's own class can copy")
+{
+// Such a class did not compile, copied or not, with an error at line 0: the constructor that the engine makes for copies cannot copy the member.
+// The class has none now, and is copied as one that has none for another reason.
+expect(R"(
+class made{int n;made(){}made(int k){n=k;}private made(const made&in o){n=o.n;}}
+class shown{int n;shown(){}shown(int k){n=k;}private shown& opAssign(const shown&in o){n=o.n;note("assigned");return this;}}
+class started{int n=1;private started(){}started(int k){n=k;}started& opAssign(const started&in o){n=o.n;return this;}}
+class kept{int n;kept(){}kept(int k){n=k;}protected kept(const kept&in o){n=o.n;note("kept");}}
+class box_made{made a;string s="m";}
+class box_shown{shown a;string s="s";}
+class box_started{started a=started(2);string s="t";}
+class box_kept{kept a;string s="k";}
+class box{box_made a;box_shown b;box_started c;box_kept d;}
+class lid:kept{kept k;}
+class mine{made a;mine(){}mine(const mine&in o){a.n=o.a.n;}}
+void main(){
+box_made a;a.a.n=1;box_made b=a;note(b.a.n+b.s);
+box_shown c;c.a.n=2;box_shown d=c;note(d.a.n+d.s);
+box_started e;e.a.n=3;box_started f=e;note(f.a.n+f.s);
+box_kept g;g.a.n=4;box_kept h=g;note(h.a.n+h.s);
+box x;x.a.a.n=3;x.b.a.n=4;x.c.a.n=5;x.d.a.n=6;box y=x;note(""+y.a.a.n+y.b.a.n+y.c.a.n+y.d.a.n);
+lid l;l.n=7;l.k.n=8;lid m=l;note(""+m.n+m.k.n);
+mine q;q.a.n=9;mine r=q;note(""+r.a.n);
+array<box> list={x};note(""+list[0].b.a.n);
+}
+)","1m assigned 2s 3t 4k assigned 3456 kept kept 78 9 assigned 4");
+CHECK(errors_of("class made{made(){}private made(const made&in o){}}\nclass box{made a;box(int k){}}\nvoid main(){box x(1);box y=x;}")=="3: No default constructor for object of type 'box'.");
+// An assignment that the code may not do is an error at its place.
+const std::string shown="class shown{shown(){}shown(int k){}private shown& opAssign(const shown&in o){return this;}}\nclass box{shown a;\n";
+CHECK(errors_of(shown+"box(){a=3;}}")=="3: Illegal call to private method 'shown& shown::opAssign(const shown&in)'");
+CHECK(errors_of(shown+"void change(){a=shown(3);}}")=="3: Illegal call to private method 'shown& shown::opAssign(const shown&in)'");
+CHECK(errors_of("class kept{protected kept& opAssign(const kept&in o){return this;}}\nclass box{kept a;\nvoid change(){a=kept();}}")=="3: Illegal call to protected method 'kept& kept::opAssign(const kept&in)'");
 }

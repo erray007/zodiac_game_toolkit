@@ -1,0 +1,42 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-handle-copy.patch.
+
+A class without a copy constructor gets one from the engine, which copies each member. When the function that copies a member is private, or protected and
+the class doesn't derive from that of the member, this constructor did not compile, and so neither did the class, whether the script copied it or not. The
+error was at line 0, and a debug build of the engine stopped, as the constructor has no place in the script.
+
+Such a class gets no copy constructor now, like one with a member that cannot be copied for another reason. Copies are made with the default constructor
+and the opAssign, and are an error where the class has no default constructor.
+
+diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.cpp
+--- a/angelscript/source/as_builder.cpp
++++ b/angelscript/source/as_builder.cpp
+@@ -3950,6 +3950,19 @@ void asCBuilder::CompileClasses(asUINT numTempl)
+ 			ot->flags |= asOBJ_SCRIPT_NOT_ASSIGNABLE;
+ 	}
+
++	// Zodiac (altered source): whether the generated copy constructor of a class may call the functions that copy a member of the type
++	auto canCopyMember = [this](const asCObjectType *user, const asCObjectType *type) -> bool
++	{
++		const int funcs[2] = {type->beh.copyconstruct ? type->beh.copyconstruct : type->beh.construct, type->beh.copyconstruct ? 0 : type->beh.copy};
++		for( asUINT f = 0; f < 2; f++ )
++		{
++			const asCScriptFunction *func = engine->scriptFunctions[funcs[f]];
++			if( func && (func->IsPrivate() || (func->IsProtected() && !user->DerivesFrom(type))) )
++				return false;
++		}
++		return true;
++	};
++
+ 	// Iterate through classes and verify if any automatically generated copy constructor can really be compiled,
+ 	// i.e. all members and the base class can be copied. If not, then remove the auto generated copy constructor
+ 	// so it will not be compiled. This is done here when it is known the order of class inheritance, and all classes
+@@ -4033,6 +4046,8 @@ void asCBuilder::CompileClasses(asUINT numTempl)
+ 				if (propObjType && !prop->type.IsObjectHandle() && propObjType->beh.copyconstruct == 0 &&
+ 					(propObjType->beh.construct == 0 || propObjType->beh.copy == 0))
+ 					canBeCopied = false;
++				else if (propObjType && !prop->type.IsObjectHandle() && !canCopyMember(ot, propObjType)) // Zodiac (altered source)
++					canBeCopied = false;
+ 				else if(propObjType && !prop->type.IsObjectHandle())
+ 				{
+ 					// The property can be copied. Check if it can be done from a const object
