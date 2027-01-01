@@ -27,11 +27,13 @@ diff --git a/angelscript/source/as_callfunc.cpp b/angelscript/source/as_callfunc
 
  	// The object pointer, if there is one, is passed as it is
  	const internalCallConv conv = internal->callConv;
-@@ -327,6 +328,8 @@ static void PreparePlainCall(asCScriptFunction *func, asSSystemFunctionInterface
+@@ -327,6 +328,10 @@ static void PreparePlainCall(asCScriptFunction *func, asSSystemFunctionInterface
  	internal->plainFloats = asBYTE(floats);
  	internal->plainObject = hasObject;
  	internal->plainArgs   = (signed char)count;
-+	if( hasObject && count == 2 && offset == AS_PTR_SIZE + 1 )
++
++	// An argument takes a DWORD or more, so the sum is this only if it takes one and there is no float. Two comparisons would be more code
++	if( hasObject && count == 2 && offset + floats == AS_PTR_SIZE + 1 )
 +		internal->plainMethod = conv == ICC_CDECL_OBJLAST ? 2 : 1;
  }
  #endif
