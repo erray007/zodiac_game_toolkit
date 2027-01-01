@@ -36,7 +36,7 @@ file(CONFIGURE OUTPUT "${file}" CONTENT "${content}" @ONLY NEWLINE_STYLE LF)
 endfunction()
 
 set(patches "${PATCH}")
-foreach(number RANGE 2 60)
+foreach(number RANGE 2 59)
 if(DEFINED PATCH_${number})
 list(APPEND patches "${PATCH_${number}}")
 endif()
