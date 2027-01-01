@@ -280,9 +280,18 @@ return reinterpret_cast<const String* const*>(data);
 }
 // String elements compare without a C runtime call per element (string_detail::same_text, see string.hpp).
 using string_detail::same_text;
+#if defined(ZODIAC_FIND_PLACEMENT_PAD)&&ZODIAC_FIND_PLACEMENT_PAD>0
+// Bench placement studies only (placement-study.yml sets ZODIAC_FIND_PLACEMENT_PAD through tests/bench's ZODIAC_BENCH_FIND_PAD; no preset
+// does): that many nop bytes in front of find_string's entry, so a no-op relink moves the search against its callers. A function of nops
+// before it, as the other pads are, would not do: nothing keeps one in this unnamed namespace, and one outside it is not placed here.
+static_assert(ZODIAC_FIND_PLACEMENT_PAD%64==0);
+#define ZODIAC_FIND_STRING_PLACE gnu::aligned(64),gnu::patchable_function_entry(ZODIAC_FIND_PLACEMENT_PAD,ZODIAC_FIND_PLACEMENT_PAD)
+#else
+#define ZODIAC_FIND_STRING_PLACE gnu::aligned(64)
+#endif
 // The string search loop on its own 64-byte boundary: inlined into native_find, its placement shifted with unrelated code under
 // full LTO, and a change elsewhere (Task 5b's keys()) made array_find_string 19 % slower on an EPYC 7763 with identical code here.
-[[gnu::noinline,gnu::aligned(64)]] int find_string(const String* const* elements,std::uint32_t start,std::uint32_t count,std::string_view needle) noexcept
+[[gnu::noinline,ZODIAC_FIND_STRING_PLACE]] int find_string(const String* const* elements,std::uint32_t start,std::uint32_t count,std::string_view needle) noexcept
 {
 for(std::uint32_t index=start;index<count;++index){
 if(same_text(elements[index]->bytes(),needle))return static_cast<int>(index);

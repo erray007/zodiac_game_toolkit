@@ -2,9 +2,9 @@
 # variant (by default the bench as the gate links it, "aslr", and the same bench linked without ASLR, "fixed", -DZODIAC_BENCH_FIXED_BASE=ON),
 # each copied several times, every copy run a few times in its own processes, interleaved. Shows whether an operation's ratio and each side's
 # ns follow the copy (the image base Windows draws per file), whether a fixed base removes that, and, with other variants (study-only cache
-# options of tests/bench, or label=@<commit> for another commit's bench built in a worktree), how builds compare on the same runner over
-# many files. The tables are in each job's log, the runs in the artifact placement-study-<n>. Trigger:
-#   gh workflow run placement-study.yml --ref <branch> [-f copies=8 -f runs=2 -f rounds=101 -f ops="..." -f variants="label=-DA=x,-DB=y label2=@<sha> ..."]
+# options of tests/bench, or label=@<commit>[,options] for another commit's bench built in a worktree), how builds compare on the same runner
+# over many files. The tables are in each job's log, the runs in the artifact placement-study-<n>. Trigger:
+#   gh workflow run placement-study.yml --ref <branch> [-f copies=8 -f runs=2 -f rounds=101 -f ops="..." -f variants="label=-DA=x,-DB=y label2=@<sha> label3=@<sha>,-DA=x ..."]
 name: placement-study
 
 on:
@@ -23,7 +23,7 @@ on:
         description: "operations, separated by spaces, or all (every gated operation)"
         default: "string_byte_ascii string_length_ascii string_code_ascii string_index_ascii string_find_ascii math_sqrt dict_lookup_10 dict_iterate_10 array_find_string array_insert_last_string"
       variants:
-        description: "builds, separated by spaces: label=cmake options separated by commas (on top of every study option reset)"
+        description: "builds, separated by spaces: label=cmake options separated by commas (on top of every study option reset), or label=@commit, options after it"
         default: "aslr= fixed=-DZODIAC_BENCH_FIXED_BASE=ON"
       game:
         description: "seconds of one script game loop per copy (0: none)"
@@ -111,21 +111,24 @@ jobs:
             spec=${variant#*=}
             mkdir -p "builds/$label"
             if [ "${spec:0:1}" = "@" ]; then
-              # label=@<commit>: that commit's bench, built in a worktree with its own cmake/Dependencies.cmake and patches, as ci.yml builds
-              # main's bench.
-              ref=${spec:1}
-              echo "== $label: commit $ref"
+              # label=@<commit>[,options]: that commit's bench, built in a worktree with its own cmake/Dependencies.cmake and patches, as
+              # ci.yml builds main's bench. Each label has its own build tree, so no option needs a reset; one the commit does not know does
+              # nothing.
+              IFS=, read -r -a extra <<< "${spec:1}"
+              ref=${extra[0]}
+              extra=("${extra[@]:1}")
+              echo "== $label: commit $ref ${extra[*]}"
               git fetch -q origin "$ref" || true
               git worktree add "src-$label" "$ref"
               powershell -NoProfile -Command "New-Item -ItemType Junction -Path 'src-$label/.tools' -Target (Resolve-Path .tools) | Out-Null"
               python -I tools/share_downloads.py .deps/windows-release "build/$label/_deps"
-              (cd "src-$label" && ../.tools/cmake/bin/cmake --preset windows-release -B "../build/$label" "-DFETCHCONTENT_BASE_DIR=$PWD/../build/$label/_deps" > /dev/null)
+              (cd "src-$label" && ../.tools/cmake/bin/cmake --preset windows-release -B "../build/$label" "-DFETCHCONTENT_BASE_DIR=$PWD/../build/$label/_deps" "${extra[@]}" > /dev/null)
               .tools/cmake/bin/cmake --build "build/$label" --target bench_types
               cp "build/$label/tests/bench/bench_types.exe" "build/$label/tests/bench/bench_types.exe.map" "builds/$label/"
             else
               # Every study option back to its default first (the release code alignment's is blocks), then this variant's (commas between
               # options; -DZODIAC_RELEASE_CODE_ALIGN= for none).
-              options=(-DZODIAC_BENCH_FIXED_BASE=OFF -DZODIAC_BENCH_ALLOCATOR= -DZODIAC_BENCH_STRING_CACHE_TOP= -DZODIAC_RELEASE_CODE_ALIGN=blocks -DZODIAC_BENCH_PAD=0 -DZODIAC_BENCH_CORE_PAD=0 -DZODIAC_RELEASE_ORDER=cmake/release_order.txt)
+              options=(-DZODIAC_BENCH_FIXED_BASE=OFF -DZODIAC_BENCH_ALLOCATOR= -DZODIAC_BENCH_STRING_CACHE_TOP= -DZODIAC_RELEASE_CODE_ALIGN=blocks -DZODIAC_BENCH_PAD=0 -DZODIAC_BENCH_CORE_PAD=0 -DZODIAC_BENCH_FIND_PAD=0 -DZODIAC_RELEASE_ORDER=cmake/release_order.txt)
               IFS=, read -r -a extra <<< "$spec"
               options+=("${extra[@]}")
               echo "== $label: ${options[*]}"
@@ -204,7 +207,7 @@ jobs:
             label=${variant%%=*}
             spec=${variant#*=}
             if [ "${spec:0:1}" = "@" ]; then echo "== $label: a commit variant, Windows only"; continue; fi
-            options=(-DZODIAC_BENCH_STRING_CACHE_TOP= -DZODIAC_RELEASE_CODE_ALIGN=blocks -DZODIAC_BENCH_PAD=0 -DZODIAC_BENCH_CORE_PAD=0)
+            options=(-DZODIAC_BENCH_STRING_CACHE_TOP= -DZODIAC_RELEASE_CODE_ALIGN=blocks -DZODIAC_BENCH_PAD=0 -DZODIAC_BENCH_CORE_PAD=0 -DZODIAC_BENCH_FIND_PAD=0)
             IFS=, read -r -a extra <<< "$spec"
             options+=("${extra[@]}")
             echo "== $label: ${options[*]}"

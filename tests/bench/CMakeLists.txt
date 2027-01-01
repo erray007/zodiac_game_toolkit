@@ -18,6 +18,14 @@ endif()
 if(DEFINED ZODIAC_BENCH_CORE_PAD AND NOT ZODIAC_BENCH_CORE_PAD STREQUAL "0")
 set_property(SOURCE ${PROJECT_SOURCE_DIR}/src/core/types/string_binding.cpp TARGET_DIRECTORY zodiac_core_release APPEND PROPERTY COMPILE_DEFINITIONS ZODIAC_CORE_PLACEMENT_PAD=${ZODIAC_BENCH_CORE_PAD})
 endif()
+# A third pad, in front of the string search of array<string>'s find (array_fast_paths.cpp), so that the search alone, with the few functions
+# behind it, moves against its callers and everything else: by exactly that many bytes, a multiple of 64. (The other two are functions of n
+# nops and a ret and move the code behind them by the next multiple of 64 above n: 191 by 192.) It changes the core of this tree only; no
+# preset sets it.
+set(ZODIAC_BENCH_FIND_PAD "0" CACHE STRING "String search placement study: bytes of nops before find_string, a multiple of 64 (0: none)")
+if(NOT ZODIAC_BENCH_FIND_PAD STREQUAL "0")
+set_property(SOURCE ${PROJECT_SOURCE_DIR}/src/core/types/array_fast_paths.cpp TARGET_DIRECTORY zodiac_core_release APPEND PROPERTY COMPILE_DEFINITIONS ZODIAC_FIND_PLACEMENT_PAD=${ZODIAC_BENCH_FIND_PAD})
+endif()
 # The String block cache study (placement-study.yml's variants, Task 5c fix round 2): -DZODIAC_BENCH_STRING_CACHE_TOP=<bytes> compiles the
 # release core's string.cpp with that largest cached block (256, or a power of two from 512 to 65536) instead of its default. It changes
 # the core of this tree only; no preset sets it.
