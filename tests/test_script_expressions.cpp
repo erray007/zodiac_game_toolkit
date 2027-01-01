@@ -2644,13 +2644,13 @@ holder h;@h.m=f;@f=null;@h.m=h.m;h=h;h.m();
 )","1 1");
 }
 SUBCASE("a module that ends"){
-// The destructor copies and sets the global handle that is being cleared.
+// The destructor copies and sets the global handle that is being cleared, which is null by then. An object that the handle still has counts twice.
 ScriptFixture fixture;
 the_lives={};
 REQUIRE(fixture.engine->RegisterGlobalFunction("int born()",asFUNCTION(born),asCALL_CDECL)>=0);
 REQUIRE(fixture.engine->RegisterGlobalFunction("void died(int)",asFUNCTION(died),asCALL_CDECL)>=0);
 asIScriptModule* const module=fixture.engine->GetModule("source",asGM_ALWAYS_CREATE);
-REQUIRE(module->AddScriptSection("source","class part{int id;part(){id=born();}~part(){died(id);@g_other=g;}}part@ g_other;part@ g=part();")>=0);
+REQUIRE(module->AddScriptSection("source","class part{int id;part(){id=born();}~part(){died(id);if(g !is null)died(id);@g_other=g;}}part@ g_other;part@ g=part();")>=0);
 REQUIRE(module->Build()>=0);
 module->Discard();
 fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
