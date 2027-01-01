@@ -1,0 +1,125 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-member-order.patch.
+
+Setting a handle released the object that the handle had before it counted the new one. With "@h=h;" that freed the
+object that the handle then got, and the next use of it read memory that was free. The destructor of the old object also still found that object in the
+handle, and what it put there, or an array that it made move, was overwritten or written to after it was gone.
+
+The new object is counted first, then the handle is set, and the old object is released last. When both are the same there is nothing to do, which is also
+much faster. That goes for both instructions that copy a handle, and for the handles of an object that is assigned. A global handle that is cleared as its
+module ends is null before its object is released.
+
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -3562,16 +3562,25 @@ static const void *const dispatch_table[256] = {
+ 			// Update ref counter for object types that require it
+ 			if( !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) )
+ 			{
+-				// Release previous object held by destination pointer
+-				if( *d != 0 && beh->release )
+-					m_engine->CallObjectMethod(*d, beh->release);
+-				// Increase ref counter of wanted object
+-				if( s != 0 && beh->addref )
+-					m_engine->CallObjectMethod(s, beh->addref);
+-			}
++				// Zodiac (altered source): the previous object is released last, as its destructor may change the destination. Nothing
++				// changes when it is the wanted one, which could be destroyed otherwise
++				void *previous = *d;
++				if( previous != s )
++				{
++					// Increase ref counter of wanted object
++					if( s != 0 && beh->addref )
++						m_engine->CallObjectMethod(s, beh->addref);
++
++					// Set the new object in the destination
++					*d = s;
+
+-			// Set the new object in the destination
+-			*d = s;
++					// Release previous object held by destination pointer
++					if( previous != 0 && beh->release )
++						m_engine->CallObjectMethod(previous, beh->release);
++				}
++			}
++			else
++				*d = s;
+ 		}
+ 		l_bc += 1+AS_PTR_SIZE;
+
+@@ -4885,16 +4894,25 @@ static const void *const dispatch_table[256] = {
+ 			// Update ref counter for object types that require it
+ 			if( !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) )
+ 			{
+-				// Release previous object held by destination pointer
+-				if( *d != 0 && beh->release )
+-					m_engine->CallObjectMethod(*d, beh->release);
+-				// Increase ref counter of wanted object
+-				if( s != 0 && beh->addref )
+-					m_engine->CallObjectMethod(s, beh->addref);
+-			}
++				// Zodiac (altered source): the previous object is released last, as its destructor may change the destination. Nothing
++				// changes when it is the wanted one, which could be destroyed otherwise
++				void *previous = *d;
++				if( previous != s )
++				{
++					// Increase ref counter of wanted object
++					if( s != 0 && beh->addref )
++						m_engine->CallObjectMethod(s, beh->addref);
++
++					// Set the new object in the destination
++					*d = s;
+
+-			// Set the new object in the destination
+-			*d = s;
++					// Release previous object held by destination pointer
++					if( previous != 0 && beh->release )
++						m_engine->CallObjectMethod(previous, beh->release);
++				}
++			}
++			else
++				*d = s;
+ 		}
+ 		l_bc += 1+AS_PTR_SIZE;
+
+diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
+--- a/angelscript/source/as_module.cpp
++++ b/angelscript/source/as_module.cpp
+@@ -490,8 +490,15 @@ void asCModule::UninitializeGlobalProp(asCGlobalProperty *prop)
+ 			if (ot->flags & asOBJ_REF)
+ 			{
+ 				asASSERT((ot->flags & asOBJ_NOCOUNT) || ot->beh.release);
++
++				// Zodiac (altered source): a handle is cleared first, as the object's destructor may copy or change it
++				void *object = *obj;
++				if (prop->type.IsObjectHandle())
++					*obj = 0;
+ 				if (ot->beh.release)
+-					m_engine->CallObjectMethod(*obj, ot->beh.release);
++					m_engine->CallObjectMethod(object, ot->beh.release);
++				if (prop->type.IsObjectHandle())
++					return;
+ 			}
+ 			else
+ 			{
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -1233,11 +1233,15 @@ void asCScriptObject::CopyHandle(asPWORD *src, asPWORD *dst, asCObjectType *in_o
+ 	// asOBJ_NOCOUNT doesn't have addref or release behaviours
+ 	asASSERT( (in_objType->flags & asOBJ_NOCOUNT) || (in_objType->beh.release && in_objType->beh.addref) );
+
+-	if( *dst && in_objType->beh.release )
+-		engine->CallObjectMethod(*(void**)dst, in_objType->beh.release);
++	// Zodiac (altered source): in the order of asBC_REFCPY
++	void *previous = *(void**)dst;
++	if( previous == *(void**)src )
++		return;
+ 	*dst = *src;
+ 	if( *dst && in_objType->beh.addref )
+ 		engine->CallObjectMethod(*(void**)dst, in_objType->beh.addref);
++	if( previous && in_objType->beh.release )
++		engine->CallObjectMethod(previous, in_objType->beh.release);
+ }
+
+ // TODO: weak: Should move to its own file

@@ -25,6 +25,7 @@
 // - An object given to a parameter of any type of a function that returns a reference (cmake/patches/angelscript-any-argument.patch).
 // - A member declared with an expression in which a name is also a constructor's local variable (cmake/patches/angelscript-member-scope.patch).
 // - The order in which a constructor makes the members, and what assigning one there does (cmake/patches/angelscript-member-order.patch).
+// - A handle that is set to the object it has, or also by the destructor of that object (cmake/patches/angelscript-handle-copy.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -2414,5 +2415,71 @@ box(int n){if(n==0)k="a";else{string z=text(n);for(int i=0;i<n;++i){k+=z;if(i==1
 }
 void main(){for(int n=0;n<4;++n)try{box b(n);note(""+b.j.length());}catch{note(exception_info());}}
 )","1 126 stop stop");
+}
+}
+
+TEST_CASE("a handle can be set to the object it has, and by the destructor of the object it loses")
+{
+// The object that the handle had was released before the new one was counted and set: memory that was free, here without a class that the garbage
+// collector knows, which would keep the object.
+SUBCASE("the same object"){
+expect(R"(
+final class part{int n;part(int k){n=k;}~part(){note("-"+n);}}
+part@ g=part(3);
+part@ same(){return g;}
+void set(part@ p){@p=p;note(""+p.n);}
+class holder{part@ m;}
+void main(){
+{part@ l=part(1);@l=l;note(""+l.n);}
+set(part(2));
+@g=g;@g=same();note(""+g.n);
+holder h;@h.m=part(6);@h.m=h.m;h=h;note(""+h.m.n);
+array<part@> a={part(7)};@a[0]=a[0];a=a;note(""+a[0].n);
+}
+)","1 -1 2 -2 3 6 7 -7 -6");
+}
+SUBCASE("a destructor"){
+// It sets the handle again, makes the array of the handle move, and no longer finds in the handle the object that is being destroyed.
+expect(R"(
+class part{
+int n;
+part(int k){n=k;}
+~part(){note("-"+n);if(n==1)@g=part(9);if(n==2)g_list.resize(40);if(n==3)@g_other=g;if(n==4)@g_holder.m=part(8);}
+}
+class holder{part@ m;}
+part@ g;part@ g_other;array<part@> g_list(1);holder g_holder;
+void give(part@&out p){@p=part(5);}
+void main(){
+@g=part(1);@g=part(5);note(""+g.n);
+@g=part(1);give(g);note(""+g.n);
+@g_list[0]=part(2);@g_list[0]=part(6);note(g_list[0].n+","+g_list.length());
+@g=part(3);@g=null;note(g_other is null?"null":"kept");
+@g_holder.m=part(4);holder i;@i.m=part(7);g_holder=i;note(""+g_holder.m.n);
+}
+)","-1 -5 9 -9 -1 -5 9 -2 6,40 -9 -3 null -4 8");
+}
+SUBCASE("function handles"){
+expect(R"(
+funcdef void show();
+class part{int n;part(int k){n=k;}void look(){note(""+n);}}
+class holder{show@ m;}
+void main(){
+show@ f=show(part(1).look);@f=f;f();
+holder h;@h.m=f;@f=null;@h.m=h.m;h=h;h.m();
+}
+)","1 1");
+}
+SUBCASE("a module that ends"){
+// The destructor copies and sets the global handle that is being cleared.
+ScriptFixture fixture;
+the_lives={};
+REQUIRE(fixture.engine->RegisterGlobalFunction("int born()",asFUNCTION(born),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void died(int)",asFUNCTION(died),asCALL_CDECL)>=0);
+asIScriptModule* const module=fixture.engine->GetModule("source",asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection("source","class part{int id;part(){id=born();}~part(){died(id);@g_other=g;}}part@ g_other;part@ g=part();")>=0);
+REQUIRE(module->Build()>=0);
+module->Discard();
+fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
+CHECK(the_lives.times_destroyed==std::vector<int>{1});
 }
 }
