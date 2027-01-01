@@ -9,7 +9,8 @@
 // that of a factory of any kind, when the engine makes an object: cmake/patches/angelscript-method-factory.patch.
 // And functions with a few arguments of every type and order, whose calls the engine makes in a shorter way: cmake/patches/angelscript-plain-calls.patch.
 // And an object that a function returns although it raises an exception: cmake/patches/angelscript-raised-return.patch.
-// And a method of another object that takes one number and returns a reference: cmake/patches/angelscript-second-object.patch.
+// And a method of another object that takes one number and returns a reference: cmake/patches/angelscript-second-object.patch. And such a method of
+// the object itself, by every convention: cmake/patches/angelscript-direct-method.patch.
 #include "script_fixture.hpp"
 #include <array>
 #include <cstddef>
@@ -1112,4 +1113,113 @@ return found;
 CHECK(calls("int call_at()")==std::pair{1,0});
 CHECK(calls("int call_first()")==std::pair{0,1});
 CHECK(calls("int call_last()")==std::pair{0,1});
+}
+
+namespace {
+// What a method with one number got: its object, and the number. It returns a reference to the number, or throws it if it is 13.
+const void* numbered_object=nullptr;
+std::int64_t numbered=0;
+std::int64_t& receive_number(const void* object,std::int64_t number)
+{
+numbered_object=object;
+numbered=number;
+if(number==13)throw number;
+return numbered;
+}
+struct Lid{
+std::int64_t lid=0;
+std::int64_t& member(int number)
+{
+return receive_number(this,number);
+}
+};
+struct Base{
+std::int64_t base=0;
+};
+struct SecondBase{
+std::int64_t second=0;
+std::int64_t& inherited(int number)
+{
+return receive_number(this,number);
+}
+};
+struct Box:Base,SecondBase{
+Lid lid;
+Lid* other=&lid;
+std::int64_t& plain(int number)
+{
+return receive_number(this,number);
+}
+std::int64_t& plain_unsigned(unsigned number)
+{
+return receive_number(this,number);
+}
+virtual std::int64_t& overridden(int)
+{
+return receive_number(nullptr,0);
+}
+virtual ~Box()=default;
+};
+struct FinalBox final:Box{
+std::int64_t& overridden(int number) override
+{
+return receive_number(this,number);
+}
+};
+}
+
+TEST_CASE("a method with one number that returns a reference receives its object and the number, whatever its convention")
+{
+// The instruction for such methods calls those that only take these two at once, in either order, and every other one by its convention:
+// cmake/patches/angelscript-direct-method.patch.
+static FinalBox box;
+ScriptFixture fixture;
+asIScriptEngine* const engine=fixture.engine;
+check(engine->RegisterObjectType("box",0,asOBJ_REF|asOBJ_NOCOUNT),"box");
+check(engine->RegisterGlobalProperty("box the_box",static_cast<Box*>(&box)),"the_box");
+struct Way{
+const char* name;
+const char* type;
+asSFuncPtr function;
+asDWORD convention;
+const void* object;
+int offset=0;
+bool indirect=false;
+};
+const Box* const object=&box;
+const Way ways[]={
+{"plain","int",asMETHOD(Box,plain),asCALL_THISCALL,object},
+{"plain_unsigned","uint",asMETHOD(Box,plain_unsigned),asCALL_THISCALL,object},
+{"first","int",asFUNCTION(+[](Box* self,int number)->std::int64_t&{return receive_number(self,number);}),asCALL_CDECL_OBJFIRST,object},
+{"last","int",asFUNCTION(+[](int number,Box* self)->std::int64_t&{return receive_number(self,number);}),asCALL_CDECL_OBJLAST,object},
+{"last_unsigned","uint",asFUNCTION(+[](unsigned number,Box* self)->std::int64_t&{return receive_number(self,number);}),asCALL_CDECL_OBJLAST,object},
+{"overridden","int",asMETHOD(Box,overridden),asCALL_THISCALL,object},
+{"inherited","int",asMETHODPR(Box,inherited,(int),std::int64_t&),asCALL_THISCALL,static_cast<const SecondBase*>(object)},
+{"member","int",asMETHOD(Lid,member),asCALL_THISCALL,&box.lid,static_cast<int>(asOFFSET(Box,lid))},
+{"other_member","int",asMETHOD(Lid,member),asCALL_THISCALL,&box.lid,static_cast<int>(asOFFSET(Box,other)),true},
+{"generic","int",asFUNCTION(+[](asIScriptGeneric* call){call->SetReturnAddress(&receive_number(call->GetObject(),static_cast<int>(call->GetArgDWord(0))));}),asCALL_GENERIC,object}};
+for(const Way& way:ways){
+const std::string declaration=std::string("int64& ")+way.name+"("+way.type+")";
+CAPTURE(declaration);
+check(engine->RegisterObjectMethod("box",declaration.c_str(),way.function,way.convention,nullptr,way.offset,way.indirect),declaration);
+const bool is_unsigned=std::string_view(way.type)=="uint";
+// Every bit of the number arrives, and nothing above it. What is on the stack below the two, a text and another number, stays as it is.
+const std::string call=std::string("the_box.")+way.name;
+const std::string numbers="string main(){string text=\"kept\";int seven=7;int64 sum="+call+"(1)+10*"+call+"(seven);return text+\" \"+sum+\" \"+"+call+"("+(is_unsigned?"0xffffffff":"-2")+")+\" \"+seven;}";
+REQUIRE(fixture.run(numbers.c_str(),"string main()")==asEXECUTION_FINISHED);
+CHECK(fixture.returned_string()==(is_unsigned?"kept 71 4294967295 7":"kept 71 -2 7"));
+CHECK(numbered_object==way.object);
+// The value is the reference that the method returned, not a copy.
+const std::string assignment="void main(){"+call+"(5)+=100;}";
+REQUIRE(fixture.run(assignment.c_str(),"void main()")==asEXECUTION_FINISHED);
+CHECK(numbered==105);
+// A C++ exception is the script's, and leaves the script able to go on. Without an object nothing is called.
+const std::string exception="string main(){string text=\"kept\";try{"+call+"(13);}catch{text+=\", caught\";}return text+\" \"+"+call+"(3);}";
+REQUIRE(fixture.run(exception.c_str(),"string main()")==asEXECUTION_FINISHED);
+CHECK(fixture.returned_string()=="kept, caught 3");
+numbered=0;
+const std::string no_object=std::string("void main(){box@ none;none.")+way.name+"(1);}";
+CHECK(fixture.run(no_object.c_str(),"void main()")==asEXECUTION_EXCEPTION);
+CHECK(numbered==0);
+}
 }

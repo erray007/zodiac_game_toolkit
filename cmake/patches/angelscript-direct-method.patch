@@ -1,0 +1,125 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-copied-objects.patch.
+
+asBC_Thiscall1 calls a native method that takes one integer and returns a reference, such as an array's [] or a string's byte_at. For each call it
+looked at the calling convention of the method, through a table of jumps for some, in the middle of the code for the other conventions. On Windows the
+usual way went through four lines of 64 bytes, or six when other instructions moved it by half a line, and the jump to the next instruction then lay
+across two of them. string_byte_ascii took about 5 % longer on the EPYC 9V45 after such a move.
+
+What the method needs is known since it was registered (angelscript-plain-calls.patch). One byte says now whether it takes just the object and the
+number, and in which order. Such a method is called at once, and the code for the others, a virtual method, one of a member or of a second base class
+or one of the generic convention, is a function of its own. The usual way takes three lines wherever it is, without the table, and that jump lies in
+one. On an Intel processor string_byte_ascii and string_code_ascii take 4 % less time.
+
+There is a call for either order. With a single one, whose two registers were chosen by the order, string_byte_ascii took 3 % longer than before: the
+processor then can't start with the number until it has loaded everything that leads to the order.
+
+diff --git a/angelscript/source/as_callfunc.cpp b/angelscript/source/as_callfunc.cpp
+--- a/angelscript/source/as_callfunc.cpp
++++ b/angelscript/source/as_callfunc.cpp
+@@ -269,7 +269,8 @@ typedef double (*asPLAINFLOATRETURN_t)(asQWORD, asQWORD, asQWORD, asQWORD, doubl
+ // Finds out whether CallSystemFunction can call the function so, and what each register gets
+ static void PreparePlainCall(asCScriptFunction *func, asSSystemFunctionInterface *internal)
+ {
+-	internal->plainArgs = -1;
++	internal->plainArgs   = -1;
++	internal->plainMethod = 0;
+
+ 	// The object pointer, if there is one, is passed as it is
+ 	const internalCallConv conv = internal->callConv;
+@@ -327,6 +328,8 @@ static void PreparePlainCall(asCScriptFunction *func, asSSystemFunctionInterface
+ 	internal->plainFloats = asBYTE(floats);
+ 	internal->plainObject = hasObject;
+ 	internal->plainArgs   = (signed char)count;
++	if( hasObject && count == 2 && offset == AS_PTR_SIZE + 1 )
++		internal->plainMethod = conv == ICC_CDECL_OBJLAST ? 2 : 1;
+ }
+ #endif
+
+diff --git a/angelscript/source/as_callfunc.h b/angelscript/source/as_callfunc.h
+--- a/angelscript/source/as_callfunc.h
++++ b/angelscript/source/as_callfunc.h
+@@ -113,6 +113,7 @@ struct asSSystemFunctionInterface
+ 	bool                 plainObject;   // the first thing on the stack is the object pointer
+ 	asBYTE               plainFloats;   // bit n for an argument n that is a float or a double, bit 4 for such a returned value
+ 	asBYTE               plainArg[4];   // for each argument its offset on the stack, times two, plus one if it is a DWORD
++	asBYTE               plainMethod;   // how asBC_Thiscall1 makes this call: 1 with the object before the other argument, 2 after it, or 0 if it can't
+
+ 	asCArray<bool>       paramAutoHandles; // TODO: Should be able to remove this array. Perhaps the flags can be stored together with the inOutFlags in asCScriptFunction?
+ 	bool                 returnAutoHandle;
+@@ -161,6 +162,7 @@ struct asSSystemFunctionInterface
+ 		plainObject         = false;
+ 		plainFloats         = 0;
+ 		plainArg[0] = plainArg[1] = plainArg[2] = plainArg[3] = 0;
++		plainMethod         = 0;
+ 		returnAutoHandle    = false;
+ 		compositeOffset     = 0;
+ 		isCompositeIndirect = false;
+@@ -187,6 +189,7 @@ struct asSSystemFunctionInterface
+ 		plainFloats         = in.plainFloats;
+ 		for( int n = 0; n < 4; n++ )
+ 			plainArg[n]     = in.plainArg[n];
++		plainMethod         = in.plainMethod;
+ 		returnAutoHandle    = in.returnAutoHandle;
+ 		compositeOffset     = in.compositeOffset;
+ 		isCompositeIndirect = in.isCompositeIndirect;
+diff --git a/angelscript/source/as_context.cpp b/angelscript/source/as_context.cpp
+--- a/angelscript/source/as_context.cpp
++++ b/angelscript/source/as_context.cpp
+@@ -2459,6 +2459,31 @@ void asCContext::CallInterfaceMethod(asCScriptFunction *func)
+ #define BEGIN() switch( *(const asBYTE*)l_bc )
+ #endif
+
++// Zodiac (altered source): asBC_Thiscall1's call of a method that CallSystemFunction couldn't call plainly either (see PreparePlainCall): a virtual
++// one, one of a member or of a second base class, or one of the generic convention. Inlined, the choice between them would be made for every method
++#ifdef _MSC_VER
++__declspec(noinline)
++#else
++__attribute__((noinline))
++#endif
++static void *CallAnyMethodWithInt(const asCScriptEngine *engine, void *obj, int arg, asCScriptFunction *func)
++{
++	return engine->CallObjectMethodRetPtr(obj, arg, func);
++}
++
++// Zodiac (altered source): asBC_Thiscall1's call. A function that takes the object and the number and needs nothing else is called here. There is a
++// call for either order: if the order chose what goes into which register, the number would wait for everything that is loaded to find the order
++static inline void *CallMethodWithInt(const asCScriptEngine *engine, void *obj, int arg, asCScriptFunction *func)
++{
++	const asSSystemFunctionInterface *sysFunc = func->sysFuncIntf;
++	const asBYTE plain = sysFunc->plainMethod;
++	if( plain == 1 )
++		return ((void *(*)(void *, int))sysFunc->func)(obj, arg);
++	if( __builtin_expect(plain == 2, 1) )
++		return ((void *(*)(int, void *))sysFunc->func)(arg, obj);
++	return CallAnyMethodWithInt(engine, obj, arg, func);
++}
++
+ void asCContext::ExecuteNext()
+ {
+ #if defined(_MSC_VER) && defined(__clang__)
+@@ -5155,7 +5180,7 @@ static const void *const dispatch_table[256] = {
+
+ 			// Pop the thispointer from the stack
+ 			void *obj = *(void**)l_sp;
+-			if (obj == 0)
++			if( __builtin_expect(obj == 0, 0) ) // Zodiac (altered source): not in the middle of the usual case
+ 				SetInternalException(TXT_NULL_POINTER_ACCESS);
+ 			else
+ 			{
+@@ -5171,13 +5196,13 @@ static const void *const dispatch_table[256] = {
+ 				m_callingSystemFunction = m_engine->scriptFunctions[i];
+ 				void *ptr = 0;
+ #ifdef AS_NO_EXCEPTIONS
+-				ptr = m_engine->CallObjectMethodRetPtr(obj, arg, m_callingSystemFunction);
++				ptr = CallMethodWithInt(m_engine, obj, arg, m_callingSystemFunction); // Zodiac (altered source)
+ #else
+ 				// This try/catch block is to catch potential exception that may
+ 				// be thrown by the registered function.
+ 				try
+ 				{
+-					ptr = m_engine->CallObjectMethodRetPtr(obj, arg, m_callingSystemFunction);
++					ptr = CallMethodWithInt(m_engine, obj, arg, m_callingSystemFunction); // Zodiac (altered source)
+ 				}
+ 				catch (...)
+ 				{
