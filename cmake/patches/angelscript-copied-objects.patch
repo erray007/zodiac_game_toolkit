@@ -29,7 +29,7 @@ diff --git a/angelscript/source/as_objecttype.cpp b/angelscript/source/as_object
 +	{
 +		// A delegate only dies in the garbage collector
 +		const asCObjectType *ot = CastToObjectType(templateSubTypes[n].GetTypeInfo());
-+		runs = ot && (templateSubTypes[n].IsObjectHandle() || (ot->flags & asOBJ_SCRIPT_OBJECT) || ot->MayRunScriptInCopy());
++		runs = ot && (templateSubTypes[n].IsObjectHandle() || ot->MayRunScriptInCopy());
 +	}
 +	return copyRunsScript = runs ? asCOPY_RUNS_SCRIPT : asCOPY_RUNS_NO_SCRIPT;
 +}
@@ -44,8 +44,8 @@ diff --git a/angelscript/source/as_objecttype.h b/angelscript/source/as_objectty
  	bool      IsCopiedInPart() const;
  	asCString GetNotCopyableText(ECopyKind kind) const;
 
-+// Zodiac (altered source): whether script code may run while an object of this type, which isn't a script class, is assigned, such as the destructor
-+// of an element of an array. False only when it is certain that none does. Worked out when it is first asked.
++// Zodiac (altered source): whether script code may run while an object of this type is assigned, such as the destructor of an element of an array.
++// False only when it is certain that none does, so never for a script class. Worked out when it is first asked.
 +	bool MayRunScriptInCopy() const { return (copyRunsScript ? copyRunsScript : FindScriptInCopy()) == asCOPY_RUNS_SCRIPT; }
 +
  	asCObjectProperty *AddPropertyToClass(const asCString &name, const asCDataType &dt, bool isPrivate, bool isProtected, bool isInherited);
