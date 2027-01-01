@@ -1,0 +1,550 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-second-object.patch.
+
+In 2.39.0 the first assignment to a member in a constructor makes the member, and takes away the value that it is declared with (asEP_MEMBER_INIT_MODE 1).
+What the compiler did not see went wrong: code before the assignment that read the member, a path that returned or threw before it, a method. A string or
+another object was not there yet then, and a number was 0. Assignments in loops, in a switch or in only one path of an 'if' were refused, "health+=20;"
+with "int health=100;" gave 20, and the value of the assignment itself was 0.
+
+Every member now starts as it is declared, as in versions before 2.38 and with mode 0, and an assignment in the constructor is the same as elsewhere:
+- The members without a value come first, as the constructor of the base class can call a method that uses them.
+- Then the constructor of the base class runs, and right after it the members get the values that they are declared with, as those can use the base class.
+  With calls of super() in the body, that is behind each of them. The code for it is compiled after the body, with the variables that are free at the call.
+- Using such a member before the call to super() is a compile error, as the value would take the place of what was done to it.
+
+One kind of member cannot start as it is declared, and is still made by the first assignment: one whose type has no default constructor and that has no
+value, or whose type cannot be assigned, an array of such objects included. Mode 0 refused such a member or left it unmade. The value of the assignment that
+makes it is what it is elsewhere, and neither a compound assignment nor one that isn't always evaluated makes it.
+
+There is no mode 1 any more.
+
+diff --git a/angelscript/source/as_bytecode.cpp b/angelscript/source/as_bytecode.cpp
+--- a/angelscript/source/as_bytecode.cpp
++++ b/angelscript/source/as_bytecode.cpp
+@@ -1857,6 +1857,31 @@ void asCByteCode::VarDecl(int varDeclIdx)
+ 	last->wArg[0]  = asWORD(varDeclIdx);
+ }
+
++// Zodiac (altered source): marks a place for code that is compiled later. The mark is a declaration of no variable, which the optimizations leave alone
++void asCByteCode::Mark(int mark)
++{
++	VarDecl(-1);
++	last->wArg[1] = short(mark);
++}
++
++// Zodiac (altered source): puts the code in the place of the mark. There is none if the code around it had an error
++void asCByteCode::ReplaceMark(int mark, asCByteCode *code)
++{
++	asCByteInstruction *instr = first;
++	while( instr && !(instr->op == asBC_VarDecl && instr->wArg[0] == -1 && instr->wArg[1] == short(mark)) )
++		instr = instr->next;
++	if( instr == 0 )
++		return;
++
++	while( code->first )
++	{
++		asCByteInstruction *moved = code->first;
++		code->RemoveInstruction(moved);
++		InsertBefore(instr, moved);
++	}
++	DeleteInstruction(instr);
++}
++
+ int asCByteCode::FindLabel(int label, asCByteInstruction *from, asCByteInstruction **dest, int *positionDelta)
+ {
+ 	TimeIt("asCByteCode::FindLabel");
+diff --git a/angelscript/source/as_bytecode.h b/angelscript/source/as_bytecode.h
+--- a/angelscript/source/as_bytecode.h
++++ b/angelscript/source/as_bytecode.h
+@@ -105,6 +105,8 @@ public:
+ 	void TryBlock(short catchLabel);
+
+ 	void VarDecl(int varDeclIdx);
++	void Mark(int mark); // Zodiac (altered source)
++	void ReplaceMark(int mark, asCByteCode *code); // Zodiac (altered source)
+ 	void Call(asEBCInstr bc, int funcID, int pop, asWORD argCount);
+ 	void CallPtr(asEBCInstr bc, int funcPtrVar, int pop, asWORD argCount);
+ 	void Alloc(asEBCInstr bc, void *objID, int funcID, int pop, asWORD argCount);
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -147,6 +147,7 @@ void asCCompiler::Reset(asCBuilder *in_builder, asCScriptCode *in_script, asCScr
+ 	byteCode.ClearAll();
+ 	m_initializedProperties.SetLength(0);
+ 	m_propertyAccessCount.EraseAll();
++	m_superCalls.SetLength(0); // Zodiac (altered source)
+ }
+
+ int asCCompiler::CompileDefaultCopyConstructor(asCBuilder* in_builder, asCScriptCode* in_script, asCScriptNode* in_node, asCScriptFunction* in_outFunc, sClassDeclaration* in_classDecl)
+@@ -678,6 +679,93 @@ void asCCompiler::CompileMemberInitializationCopy(asCByteCode* bc)
+ 	}
+ }
+
++// Zodiac (altered source): whether the code of this function may call the function
++bool asCCompiler::CanCall(const asCScriptFunction *func) const
++{
++	if( !func->IsPrivate() && !func->IsProtected() )
++		return true;
++
++	// A factory has no object type, but returns the object
++	const asCObjectType *type = func->objectType ? func->objectType : CastToObjectType(func->returnType.GetTypeInfo());
++	return type == outFunc->objectType || (func->IsProtected() && outFunc->objectType->DerivesFrom(type));
++}
++
++// Zodiac (altered source): whether the member is declared with a value
++bool asCCompiler::HasDeclaredValue(const asCObjectProperty *prop) const
++{
++	for( asUINT n = 0; n < m_classDecl->propInits.GetLength(); n++ )
++		if( m_classDecl->propInits[n].name == prop->name )
++			return m_classDecl->propInits[n].initNode != 0;
++	return false;
++}
++
++// Zodiac (altered source): whether an object of the type can be assigned with all that is in it. An array has an opAssign whatever its elements are,
++// so the assignment of one with elements that have none compiles, but is an exception. Seen are the types that are being looked at
++static bool IsAssignable(const asCObjectType *type, asCArray<const asCObjectType*> &seen)
++{
++	if( seen.Exists(type) )
++		return true;
++	if( !type->CanBeAssigned() )
++		return false;
++	seen.PushLast(type);
++
++	for( asUINT n = 0; n < type->templateSubTypes.GetLength(); n++ )
++	{
++		const asCDataType &dt = type->templateSubTypes[n];
++		if( dt.IsObject() && !dt.IsObjectHandle() && !IsAssignable(CastToObjectType(dt.GetTypeInfo()), seen) )
++			return false;
++	}
++
++	// An opAssign that the script defines can do without those of the members
++	if( !(type->flags & asOBJ_SCRIPT_OBJECT) || type->beh.copy != type->engine->scriptTypeBehaviours.beh.copy )
++		return true;
++	for( asUINT n = 0; n < type->properties.GetLength(); n++ )
++	{
++		const asCDataType &dt = type->properties[n]->type;
++		if( dt.IsObject() && !dt.IsObjectHandle() && !IsAssignable(CastToObjectType(dt.GetTypeInfo()), seen) )
++			return false;
++	}
++	return true;
++}
++
++// Zodiac (altered source): whether the member starts as it is declared, whatever the code of the constructor does, so that an assignment is the same
++// there as elsewhere. Where that is not possible, as the type has no default constructor or cannot be assigned, the first assignment makes the member
++bool asCCompiler::StartsAsDeclared(const asCObjectProperty *prop) const
++{
++	if( !prop->type.IsObject() || prop->type.IsObjectHandle() )
++		return true;
++
++	const asCObjectType   *type = CastToObjectType(prop->type.GetTypeInfo());
++	const asSTypeBehaviour &beh = type->beh;
++	asCArray<const asCObjectType*> seen;
++	if( !IsAssignable(type, seen) || (beh.copy && !CanCall(engine->scriptFunctions[beh.copy])) )
++		return false;
++	if( HasDeclaredValue(prop) )
++		return true;
++
++	// The same function as in CallDefaultConstructor
++	const bool isRef = (type->flags & asOBJ_REF) != 0;
++	const asCArray<int> &funcs = isRef ? beh.factories : beh.constructors;
++	int func = isRef ? beh.factory : beh.construct;
++	for( asUINT n = 0; n < funcs.GetLength() && func == 0; n++ )
++	{
++		const asCScriptFunction *f = engine->scriptFunctions[funcs[n]];
++		if( f->defaultArgs.GetLength() && f->defaultArgs.GetLength() == f->parameterTypes.GetLength() && f->defaultArgs[0] )
++			func = funcs[n];
++	}
++	return func ? CanCall(engine->scriptFunctions[func]) : !isRef && (type->flags & asOBJ_POD);
++}
++
++// Zodiac (altered source): notes the use of an own member that gets its declared value after a call to super(), for an error if the code has one
++// further on. That value can read the base class, and would take the place of what the code before the call sets
++void asCCompiler::NoteUseBeforeSuper(asCObjectProperty *prop, asCScriptNode *node)
++{
++	asSMapNode<asCObjectProperty*, asCScriptNode*> *existing;
++	if( !prop->isInherited && !m_isConstructorCalled && HasDeclaredValue(prop) && !m_initializedProperties.Exists(prop) &&
++		!m_inheritedPropertyAccess.MoveTo(&existing, prop) )
++		m_inheritedPropertyAccess.Insert(prop, node);
++}
++
+ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults)
+ {
+ 	asASSERT( m_classDecl );
+@@ -701,7 +789,7 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
+ 		asCObjectProperty *prop = outFunc->objectType->properties[n];
+
+ 		// Don't compile additional member initialization if it has already been explicitly initialized in the body
+-		if (engine->ep.memberInitMode == 1 && m_initializedProperties.IndexOf(prop) >= 0)
++		if (m_initializedProperties.IndexOf(prop) >= 0) // Zodiac (altered source)
+ 			continue;
+
+ 		// Check if the property has an initialization expression
+@@ -860,20 +948,18 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
+
+ 	if(m_isConstructor)
+ 	{
+-		// From 2.38.0 it was implemented the ability to explicitly initialize the members within the body, and with this it
+-		// was changed so that any member not explicitly initialized will be automatically initialized in the beginning even if
+-		// the base class' constructor is explicitly called in the body.
+-		if (engine->ep.memberInitMode == 1)
+-		{
+-			// Initialize members without explicit expression first
+-			CompileMemberInitialization(&byteCode, true);
++		// Zodiac (altered source): every member starts as it is declared, but for one that StartsAsDeclared excludes and the body initializes. Those
++		// without a value come first, as the base class' constructor can use them in a method of this class, and those with one after the base class'
++		// constructor, as the value can use the base class
++		CompileMemberInitialization(&byteCode, true);
+
+-			// Only call the base class' constructor here unless explicitly called in the body
+-			if (!m_isConstructorCalled && outFunc->objectType->derivedFrom)
++		if (m_superCalls.GetLength() == 0)
++		{
++			// Call the base class' constructor here, as the body doesn't
++			if (outFunc->objectType->derivedFrom)
+ 			{
+ 				if (outFunc->objectType->derivedFrom->beh.construct)
+ 				{
+-					// Call base class' constructor
+ // Zodiac (altered source): with a line of its own, as in CompileDefaultCopyConstructor.
+ 					LineInstr(&byteCode, blockBegin->tokenPos);
+ 					asCByteCode tmpBC(engine);
+@@ -887,65 +973,38 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
+ 					Error(TXT_BASE_DOESNT_HAVE_DEF_CONSTR, blockBegin);
+ 			}
+
+-			// Add the initialization of the members with explicit expressions
+ 			CompileMemberInitialization(&byteCode, false);
+-
+-			// If the base class' constructor was explicitly called it must be validated
+-			// that the inherited properties weren't accessed before the constructor
+-			if (m_isConstructorCalled)
+-			{
+-				asSMapNode<asCObjectProperty*, asCScriptNode*>* node;
+-				m_inheritedPropertyAccess.MoveFirst(&node);
+-				while( node )
+-				{
+-					asCString msg;
+-					msg.Format(TXT_MEMBER_s_ACCESSED_BEFORE_INIT, node->key->name.AddressOf());
+-					Error(msg, node->value);
+-					m_inheritedPropertyAccess.MoveNext(&node, node);
+-				}
+-			}
+ 		}
+-		else
++
++		// Each path of the body that calls the base class' constructor has the members' values behind the call. They are compiled only now that it is
++		// known what the body initializes, with the variables that were free there
++		for (asUINT c = 0; c < m_superCalls.GetLength(); c++)
+ 		{
+-			// Pre 2.38.0, members with init expr in declaration are initialized after super()
+-			if (outFunc->objectType->derivedFrom)
+-			{
+-				// Call the base class' default constructor unless called manually in the code
+-				if (!m_isConstructorCalled)
+-				{
+-					if (outFunc->objectType->derivedFrom->beh.construct)
+-					{
+-						// Initialize members without explicit expression first
+-						CompileMemberInitialization(&byteCode, true);
++			const asCArray<int> origFreeVariables = freeVariables;
++			const asUINT numAllocated = variableAllocations.GetLength();
++			freeVariables = m_superCalls[c];
+
+-						// Call base class' constructor
+-// Zodiac (altered source): with a line of its own, as in CompileDefaultCopyConstructor.
+-						LineInstr(&byteCode, blockBegin->tokenPos);
+-						asCByteCode tmpBC(engine);
+-						tmpBC.InstrSHORT(asBC_PSF, 0);
+-						tmpBC.Instr(asBC_RDSPtr);
+-						tmpBC.Call(asBC_CALL, outFunc->objectType->derivedFrom->beh.construct, AS_PTR_SIZE, 0);
+-						tmpBC.OptimizeLocally(tempVariableOffsets);
+-						byteCode.AddCode(&tmpBC);
+-
+-						// Add the initialization of the members with explicit expressions
+-						CompileMemberInitialization(&byteCode, false);
+-					}
+-					else
+-						Error(TXT_BASE_DOESNT_HAVE_DEF_CONSTR, blockBegin);
+-				}
+-				else
+-				{
+-					// Only initialize members that don't have an explicit expression
+-					// The members that are explicitly initialized will be initialized after the call to base class' constructor
+-					CompileMemberInitialization(&byteCode, true);
+-				}
+-			}
+-			else
++			asCByteCode initBC(engine);
++			CompileMemberInitialization(&initBC, false);
++			bc.ReplaceMark(c, &initBC);
++
++			freeVariables = origFreeVariables;
++			for (asUINT v = numAllocated; v < variableAllocations.GetLength(); v++)
++				freeVariables.PushLast(v);
++		}
++
++		// If the base class' constructor was explicitly called it must be validated
++		// that the inherited properties weren't accessed before the constructor
++		if (m_superCalls.GetLength())
++		{
++			asSMapNode<asCObjectProperty*, asCScriptNode*>* node;
++			m_inheritedPropertyAccess.MoveFirst(&node);
++			while( node )
+ 			{
+-				// Add the initialization of the members
+-				CompileMemberInitialization(&byteCode, true);
+-				CompileMemberInitialization(&byteCode, false);
++				asCString msg;
++				msg.Format(node->key->isInherited ? TXT_MEMBER_s_ACCESSED_BEFORE_INIT : TXT_MEMBER_s_USED_BEFORE_SUPER, node->key->name.AddressOf()); // Zodiac (altered source)
++				Error(msg, node->value);
++				m_inheritedPropertyAccess.MoveNext(&node, node);
+ 			}
+ 		}
+ 	}
+@@ -3621,7 +3680,8 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
+ 	return isConstantExpression;
+ }
+
+-bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asCDataType& type, asCScriptNode* errNode, int offset, asQWORD* constantValue, EVarGlobOrMem isVarGlobOrMem, asCScriptNode* rnode, asCExprContext* rexpr)
++// Zodiac (altered source): result, if given, is the expression that bc belongs to, and gets the value that a class's assignment operator returns
++bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asCDataType& type, asCScriptNode* errNode, int offset, asQWORD* constantValue, EVarGlobOrMem isVarGlobOrMem, asCScriptNode* rnode, asCExprContext* rexpr, asCExprContext* result)
+ {
+ 	bool isConstantExpression = false;
+
+@@ -3957,6 +4017,11 @@ bool asCCompiler::CompileInitializationWithAssignment(asCByteCode* bc, const asC
+ 				}
+ 				assigned = (!useHndlAssign && CompileInheritedAssignment(rnode, &lexpr, rexpr, &ctx)) || // Zodiac (altered source)
+ 					CompileOverloadedDualOperator(rnode, &lexpr, rexpr, false, &ctx, useHndlAssign);
++				if (assigned && result && (type.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT)) // Zodiac (altered source): the types of the application return themselves
++				{
++					MergeExprBytecodeAndType(result, &ctx);
++					return false;
++				}
+ 				if (assigned)
+ 				{
+ 					// Pop the resulting value
+@@ -10154,7 +10219,12 @@ bool asCCompiler::CompileInheritedAssignment(asCScriptNode *node, asCExprContext
+ 			dt.MakeReference(false);
+ 			dt.MakeHandle(true);
+ 			dt.MakeReadOnly(false);
++			// Zodiac (altered source): the code of the right object goes before what the expression already has, which is what makes a member
++			const asUINT reserved = reservedVariables.GetLength();
++			if( n == 0 )
++				ctx->bc.GetVarsUsed(reservedVariables);
+ 			int offset = AllocateVariableNotIn(dt, true, false, expr[1-n]);
++			reservedVariables.SetLength(reserved);
+ 			Dereference(expr[n], true);
+ 			expr[n]->bc.InstrSHORT(asBC_PSF, (short)offset);
+ 			expr[n]->bc.InstrPTR(asBC_REFCPY, dt.GetTypeInfo());
+@@ -10271,6 +10341,36 @@ bool asCCompiler::CompileInheritedAssignment(asCScriptNode *node, asCExprContext
+ 	return true;
+ }
+
++// Zodiac (altered source): whether something uses the value of the assignment, or it is a statement of its own
++bool asCCompiler::IsAssignmentUsed(asCScriptNode *opNode) const
++{
++	// The initialization that a member is declared with is compiled as an assignment too, but isn't one
++	if( opNode->nodeType != snExprOperator )
++		return false;
++
++	// The node of a term in parentheses is the only one in those that lead to the statement
++	asCScriptNode *node = opNode->parent;
++	while( node->parent && node->parent->nodeType != snExpressionStatement && node->parent->firstChild == node->parent->lastChild )
++		node = node->parent;
++	return node->parent == 0 || node->parent->nodeType != snExpressionStatement;
++}
++
++// Zodiac (altered source): whether the expression that the assignment is a part of can be evaluated without it, i.e. it is one of the
++// two alternatives of a condition, or comes after 'and' or 'or'
++bool asCCompiler::IsAssignmentConditional(asCScriptNode *opNode) const
++{
++	for( asCScriptNode *node = opNode->parent; node->parent && node->parent->nodeType != snStatementBlock; node = node->parent )
++	{
++		if( node->parent->nodeType == snCondition && node != node->parent->firstChild )
++			return true;
++		if( node->parent->nodeType == snExpression )
++			for( asCScriptNode *before = node->prev; before; before = before->prev )
++				if( before->tokenType == ttAnd || before->tokenType == ttOr )
++					return true;
++	}
++	return false;
++}
++
+ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExprContext *rctx, asCScriptNode *lexpr, asCScriptNode *rexpr, eTokenType op, asCScriptNode *opNode)
+ {
+ 	// Don't allow any operators on expressions that take address of class method
+@@ -10331,7 +10431,8 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+
+ 	// If a constructor is being compiled, then check if this is the first time a member properties is
+ 	// assigned, in which case it should be considered an initialization instead of an ordinary assignment
+-	if (engine->ep.memberInitMode == 1 && m_isConstructor)
++	// Zodiac (altered source): only for a member that StartsAsDeclared excludes
++	if (m_isConstructor)
+ 	{
+ 		// Is the left expression a member property of this object?
+ 		// TODO: Should probably have a boolean on asCExprContext to indicate that it is a property, and have it set in CompilerVariableAccess, and then cleared if any pre/post operation is done it
+@@ -10360,10 +10461,18 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 				// If not already initialized then add it to the m_initializedProperties, and
+ 				// then compile the assignment as initialization instead of a normal assignment
+ 				// TODO: Need to keep track of the code path, as the initialization may have been in a different if-else scope
+-				if (prop && m_initializedProperties.IndexOf(prop) < 0)
++				// Zodiac (altered source): a compound assignment doesn't make the member, nor does one that isn't always evaluated
++				const bool isInitialized = prop == 0 || m_initializedProperties.IndexOf(prop) >= 0 || op != ttAssignment || StartsAsDeclared(prop);
++				const bool isUsed = !isInitialized && IsAssignmentUsed(opNode);
++				if (!isInitialized && !(isUsed && IsAssignmentConditional(opNode)))
+ 				{
+ 					m_initializedProperties.PushLast(prop);
+
++					// Zodiac (altered source): this is not a use of the member that comes before its value
++					asSMapNode<asCObjectProperty*, asCScriptNode*> *noted;
++					if (m_inheritedPropertyAccess.MoveTo(&noted, prop) && noted->value->tokenPos >= lexpr->tokenPos && noted->value->tokenPos < lexpr->tokenPos + lexpr->tokenLength)
++						m_inheritedPropertyAccess.Erase(noted);
++
+ 					// Give an error if the initialization is happening inside a loop or switch statement
+ 					if (continueLabels.GetLength() > 0)
+ 					{
+@@ -10391,10 +10500,19 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 						Error(TXT_ALL_CODE_PATHS_MUST_INIT_MEMBER, opNode);
+
+ 					asQWORD constantValue;
+-					CompileInitializationWithAssignment(&ctx->bc, prop->type, opNode, offset, &constantValue, asVGM_MEMBER, rexpr, rctx);
+-
+-					// The initialization is done, it is not allowed to do further processing on
+-					ctx->type.SetDummy();
++					// Zodiac (altered source): the value of the expression is what it is elsewhere, the member or what the assignment operator returns
++					asCExprContext value(engine);
++					CompileInitializationWithAssignment(isUsed ? &value.bc : &ctx->bc, prop->type, opNode, offset, &constantValue, asVGM_MEMBER, rexpr, rctx, isUsed ? &value : 0);
++					if (!isUsed)
++						// The initialization is done, it is not allowed to do further processing on
++						ctx->type.SetDummy();
++					else if (value.type.dataType != asCDataType())
++						MergeExprBytecodeAndType(ctx, &value);
++					else
++					{
++						MergeExprBytecode(ctx, &value);
++						MergeExprBytecodeAndType(ctx, lctx);
++					}
+
+ 					return 0;
+ 				}
+@@ -12073,6 +12191,7 @@ int asCCompiler::CompileVariableAccess(const asCString &name, const asCString &s
+ 					if (!m_inheritedPropertyAccess.MoveTo(&node2, prop))
+ 						m_inheritedPropertyAccess.Insert(prop, errNode);
+ 				}
++				NoteUseBeforeSuper(prop, errNode); // Zodiac (altered source)
+ 			}
+
+ 			// Is the property access allowed?
+@@ -13969,20 +14088,20 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 		if( namedArgs[n].ctx )
+ 			asDELETE(namedArgs[n].ctx, asCExprContext);
+
+-	if( engine->ep.memberInitMode == 0 && initializeMembers )
++	// Zodiac (altered source): the members with a value get it here, as the value may use the base class. CompileFunction compiles that later
++	if( initializeMembers )
+ 	{
+ 		asASSERT( m_isConstructor );
+
+-		// Need to initialize members here, as they may use the properties of the base class
+-		// If there are multiple paths that call super(), then there will also be multiple
+-		// locations with initializations of the members. It is not possible to consolidate
+-		// these in one place, as the expressions for the initialization are evaluated where
+-		// they are compiled, which means that they may access different variables depending
+-		// on the scope where super() is called.
+-		// Members that don't have an explicit initialization expression will be initialized
+-		// beginning of the constructor as they are guaranteed not to use at the any
+-		// members of the base class.
+-		CompileMemberInitialization(&ctx->bc, false);
++		asCArray<int> unused;
++		for( asUINT n = 0; n < freeVariables.GetLength(); n++ )
++		{
++			const int offset = GetVariableOffset(freeVariables[n]);
++			if( !reservedVariables.Exists(offset) && !heldVariables.Exists(offset) )
++				unused.PushLast(freeVariables[n]);
++		}
++		ctx->bc.Mark(m_superCalls.GetLength());
++		m_superCalls.PushLast(unused);
+ 	}
+
+ 	return isOK ? 0 : -1;
+@@ -15263,6 +15382,11 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
+ 						Error(msg, node);
+ 					}
+
++					// Zodiac (altered source): this.member is the same as member
++					const asCByteInstruction *instr = m_isConstructor ? ctx->bc.GetFirstInstr() : 0;
++					if( instr && instr->op == asBC_PSF && instr->wArg[0] == 0 && instr->next && instr->next->op == asBC_RDSPtr && instr->next->next == 0 )
++						NoteUseBeforeSuper(prop, node->firstChild);
++
+ 					// Adjust the pointer for composite member
+ 					// This must always be done even if the offset is 0 because the asCWriter needs the meta data in ADDSi to identify the composite property
+ 					if( prop->compositeOffset || prop->isCompositeIndirect )
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -335,11 +335,15 @@ protected:
+ 	int  CompileArgumentList(asCScriptNode *node, asCArray<asCExprContext *> &args, asCArray<asSNamedArgument> &namedArgs);
+ 	int  CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExprContext*> &args, int funcId, asCObjectType *type, asCArray<asSNamedArgument> *namedArgs = 0);
+ 	int  CompileVariableAccess(const asCString &name, const asCString &scope, asCExprContext *ctx, asCScriptNode *errNode, bool isOptional = false, asCObjectType *objType = 0);
++	bool CanCall(const asCScriptFunction *func) const; // Zodiac (altered source)
++	bool HasDeclaredValue(const asCObjectProperty *prop) const; // Zodiac (altered source)
++	bool StartsAsDeclared(const asCObjectProperty *prop) const; // Zodiac (altered source)
++	void NoteUseBeforeSuper(asCObjectProperty *prop, asCScriptNode *node); // Zodiac (altered source)
+ 	void CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults);
+ 	void CompileMemberInitializationCopy(asCByteCode* bc);
+ 	bool CompileAutoType(asCDataType &autoType, asCExprContext &compiledCtx, asCScriptNode *exprNode, asCScriptNode *errNode);
+ 	bool CompileInitialization(asCScriptNode *node, asCByteCode *bc, const asCDataType &type, asCScriptNode *errNode, int offset, asQWORD *constantValue, EVarGlobOrMem isVarGlobOrMem, asCExprContext *preCompiled = 0);
+-	bool CompileInitializationWithAssignment(asCByteCode* bc, const asCDataType &type, asCScriptNode *errNode, int offset, asQWORD* constantValue, EVarGlobOrMem isVarGlobOrMem, asCScriptNode* rnode, asCExprContext* rexpr);
++	bool CompileInitializationWithAssignment(asCByteCode* bc, const asCDataType &type, asCScriptNode *errNode, int offset, asQWORD* constantValue, EVarGlobOrMem isVarGlobOrMem, asCScriptNode* rnode, asCExprContext* rexpr, asCExprContext* result = 0); // Zodiac (altered source): result
+ 	void CompileInitAsCopy(asCDataType &type, int offset, asCExprContext *ctx, asCExprContext *arg, asCScriptNode *node, bool derefDestination, EVarGlobOrMem isVarGlobOrMem = asVGM_VARIABLE);
+
+ 	// Helper functions
+@@ -356,6 +360,8 @@ protected:
+ 	void PrepareForAssignment(asCDataType *lvalue, asCExprContext *rvalue, asCScriptNode *node, bool toTemporary, asCExprContext *lvalueExpr = 0);
+ 	int  PassCopiedObjectByHandle(int funcId, asCByteCode *bc); // Zodiac (altered source)
+ 	bool CompileInheritedAssignment(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx); // Zodiac (altered source)
++	bool IsAssignmentUsed(asCScriptNode *opNode) const; // Zodiac (altered source)
++	bool IsAssignmentConditional(asCScriptNode *opNode) const; // Zodiac (altered source)
+ 	int  PerformAssignment(asCExprValue *lvalue, asCExprValue *rvalue, asCByteCode *bc, asCScriptNode *node);
+ 	bool IsVariableInitialized(asCExprValue *type, asCScriptNode *node);
+ 	void Dereference(asCExprContext *ctx, bool generateCode);
+@@ -465,6 +471,7 @@ protected:
+ 	asCArray<asSNameSpace*>      m_namespaceVisibility;
+ 	asCMap<asCObjectProperty*, asUINT> m_propertyAccessCount; // Doesn't hold reference
+ 	asCMap<asCObjectProperty*, asCScriptNode*> m_inheritedPropertyAccess; // Doesn't hold reference
++	asCArray< asCArray<int> >    m_superCalls; // Zodiac (altered source): the variables that are free at each call to super()
+ 	sClassDeclaration           *m_classDecl;
+ 	sGlobalVariableDescription  *m_globalVar;
+
+diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scriptengine.cpp
+--- a/angelscript/source/as_scriptengine.cpp
++++ b/angelscript/source/as_scriptengine.cpp
+@@ -479,7 +479,7 @@ int asCScriptEngine::SetEngineProperty(asEEngineProp property, asPWORD value)
+ 		break;
+
+ 	case asEP_MEMBER_INIT_MODE:
+-		if (value > 1)
++		if (value != 0) // Zodiac (altered source): the compiler has no other mode
+ 			return asINVALID_ARG;
+ 		ep.memberInitMode = (asUINT)value;
+ 		break;
+@@ -705,7 +705,7 @@ asCScriptEngine::asCScriptEngine()
+ 		ep.jitInterfaceVersion           = 1;         // 1 = JIT compiler uses asJITCompiler, 2 = JIT compiler uses asJITCompilerV2
+ 		ep.alwaysImplDefaultCopy         = 0;         // 0 = as per language spec, 1 = always implement it, 2, never implement
+ 		ep.alwaysImplDefaultCopyConstruct = 0;        // 0 = as per language spec, 1 = always implement it, 2, never implement
+-		ep.memberInitMode                = 1;         // 0 = pre 2.38.0, members with init expr in declaration are initialized after super(), 1 = all members initialized in beginning, except if explicitly initialized in body
++		ep.memberInitMode                = 0;         // Zodiac (altered source): members start as they are declared, those with a value after super(), and an assignment in the body is an ordinary one
+ 		ep.boolConversionMode            = 0;         // 0 = only do use opImplConv for registered value type, 1 = use also opConv in contextual conversion even for reference types
+ 		ep.foreachSupport                = true;
+ 	}
+diff --git a/angelscript/source/as_texts.h b/angelscript/source/as_texts.h
+--- a/angelscript/source/as_texts.h
++++ b/angelscript/source/as_texts.h
+@@ -177,6 +177,7 @@
+ #define TXT_INVALID_USE_OF_NAMED_ARGS              "Invalid use of named arguments"
+
+ #define TXT_MEMBER_s_ACCESSED_BEFORE_INIT           "The member '%s' is accessed before the initialization"
++#define TXT_MEMBER_s_USED_BEFORE_SUPER              "The member '%s' is used before the call to super(), but only gets the value it is declared with after that call" // Zodiac (altered source)
+ #define TXT_METHOD_CANNOT_OVERRIDE_s                "Method '%s' declared as final and cannot be overridden"
+ #define TXT_METHOD_CANT_HAVE_NAME_OF_CLASS          "The method cannot be named with the class name"
+ #define TXT_METHOD_s_DOES_NOT_OVERRIDE              "Method '%s' marked as override but does not replace any base class or interface method"

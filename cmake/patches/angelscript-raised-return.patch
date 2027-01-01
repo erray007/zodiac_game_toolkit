@@ -1,5 +1,5 @@
 Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
-Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-else-member.patch.
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-member-scope.patch.
 
 A native function that raised a script exception and also returned a handle had the object released by its type's release behaviour. A type without
 reference counting has none, so the engine called function 0, and for a function handle it read the behaviours of a type that has none. The object is

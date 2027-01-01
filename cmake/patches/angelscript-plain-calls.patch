@@ -1,5 +1,5 @@
 Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
-Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-chained-initialization.patch.
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-own-dispatch.patch.
 
 Every call of a native function looked at the type of each parameter and of the returned value again, sorted the arguments into two arrays and loaded
 the registers from these in assembler code: about 260 instructions on Windows for a function with two arguments, before and after the function itself.

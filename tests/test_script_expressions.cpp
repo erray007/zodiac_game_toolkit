@@ -22,10 +22,9 @@
 // - A cast by an operator that returns a reference, or of a reference to a handle (cmake/patches/angelscript-cast-reference.patch).
 // - The call of a function handle that is a reference parameter (cmake/patches/angelscript-called-reference.patch).
 // - Reading a member that the constructor has not made (cmake/patches/angelscript-missing-member.patch).
-// - The value of an assignment that makes a member in a constructor, and compound ones (cmake/patches/angelscript-chained-initialization.patch).
 // - An object given to a parameter of any type of a function that returns a reference (cmake/patches/angelscript-any-argument.patch).
 // - A member declared with an expression in which a name is also a constructor's local variable (cmake/patches/angelscript-member-scope.patch).
-// - A member that one path of an if initializes and the other changes in a loop or conditionally (cmake/patches/angelscript-else-member.patch).
+// - The order in which a constructor makes the members, and what assigning one there does (cmake/patches/angelscript-member-order.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -1387,7 +1386,7 @@ try{derived d;}catch{note(exception_info());}
 if(g_base !is null){try{note(""+g_base.look());}catch{note(exception_info());}try{note(""+cast<derived>(g_base).both());}catch{note(exception_info());}}
 g_throw=false;early e;note(""+e.first+number_in(e.s));
 }
-)","no Null pointer access 2 Null pointer access Null pointer access 03");
+)","no Null pointer access Null pointer access Null pointer access Null pointer access 03");
 }
 
 TEST_CASE("an opAssign can take a reference to a handle")
@@ -1760,7 +1759,8 @@ int g_number=4;
 class part{int v=1;part(){}part(int n){v=n;}}
 class own{int v=1;own(){}own(int n){v=n;}own(const own&in o){v=o.v;}own& opAssign(const own&in o){v=o.v;return this;}own& opAssign(int n){v=n;return this;}own& opAddAssign(int n){v+=n;return this;}int get()const{return v;}}
 class odd{int v=1;int opAssign(int n){v=n;return n*2;}}
-class made{int v;made(int n){v=n;}made(const made&in o){v=o.v;}}
+class made{int v;made(int n){v=n;}made(const made&in o){v=o.v;}made& opAddAssign(int n){v+=n;return this;}}
+class fixed{int v=1;fixed(){}fixed(int n){v=n;}fixed& opAssign(const fixed&in)delete;fixed& opAddAssign(int n){v+=n;return this;}}
 class kid:own{int w=2;kid(){}kid(int n){v=n;w=n;}}
 enum hue{red,green,blue,grey}
 funcdef int op(int);
@@ -1781,8 +1781,8 @@ const MemberCode& each=cases[place];
 const std::string name="box"+std::to_string(place);
 const std::string base=each.members.starts_with(":")?each.members.substr(0,each.members.find(' ')):"";
 const std::string members=each.members.substr(base.empty()?0:base.size()+1);
-script+="class "+name+base+"{"+members+name+"(){}"+name+"(int n,bool c){"+each.code+"}";
-if(!each.only_constructor)script+="void run(int n,bool c){"+each.code+"}";
+script+="class "+name+base+"{"+members+name+"(int n,bool c){"+each.code+"}";
+if(!each.only_constructor)script+=name+"(){}void run(int n,bool c){"+each.code+"}";
 script+="string value(){return \"\"+("+each.value+");}}\n";
 for(const bool c:{true,false}){
 const std::string given=c?"(3,true)":"(3,false)";
@@ -1797,7 +1797,7 @@ expect(script+"void main(){"+body+"}","");
 
 TEST_CASE("an assignment to a member has the same value in a constructor as elsewhere")
 {
-// The first assignment in a constructor makes the member, and its value was always 0: "k=j=n;" left k at 0. Where the 0 made the code after it
+// The first assignment in a constructor made the member, and its value was always 0: "k=j=n;" left k at 0. Where the 0 made the code after it
 // constant, the assignment itself was gone too.
 SUBCASE("numbers"){
 check_members({
@@ -1953,15 +1953,277 @@ check_members({
 });
 }
 
-TEST_CASE("a member that a constructor would make twice or not at all is still refused")
+TEST_CASE("an assignment in a constructor can stand anywhere and after anything that uses the member")
 {
-const auto constructor=[](const std::string& members,const std::string& code){return "class box{"+members+"box(int n,bool c){"+code+"}}void main(){}";};
-refuse(constructor("int k;int j;","for(int i=0;i<n;++i)k=j=i;"),"Can't initialize the members in loops");
-refuse(constructor("int j=1;","if(c)j=n;"),"Both conditions must initialize member 'j'");
-refuse(constructor("int j=1;int k;","note(\"\"+j);k=j=n;"),"The member 'j' is accessed before the initialization");
-refuse(constructor("string k;","if(c)k=\"c\";else for(int i=0;i<n;++i)k=\"b\";"),"Can't initialize the members in loops");
-// The member starts where the else starts, before the base class is there. That the other path has made it doesn't count, nor what comes later.
-refuse("class base{int v=1;base(){}base(int n){v=n;}}class box:base{string k=\"d\"+v;box(bool c){if(c){super(2);k=\"a\";}else{for(int i=0;i<2;++i)k+=\"x\";super(3);}}}void main(){}","The member 'v' is accessed before the initialization");
+// The first one made the member. Before it a string, an array or an object was not there and a number was 0, and one in a loop, in a switch, or in
+// only one path of an if was refused.
+SUBCASE("the engine's setting"){
+// That is mode 1. It is gone, so that no engine can have it, whoever makes it.
+ScriptFixture fixture;
+CHECK(fixture.engine->GetEngineProperty(asEP_MEMBER_INIT_MODE)==0);
+CHECK(fixture.engine->SetEngineProperty(asEP_MEMBER_INIT_MODE,1)==asINVALID_ARG);
+CHECK(fixture.engine->SetEngineProperty(asEP_MEMBER_INIT_MODE,0)==asSUCCESS);
+}
+SUBCASE("loops, conditions and switches"){
+check_members({
+{"int k;int j;","for(int i=0;i<n;++i)k=j=i;","k+j*10","22","22"},
+{"int j=1;","if(c)j=n;","j","3","1"},
+{"string k;","if(c)k=\"c\";else for(int i=0;i<n;++i)k=\"b\";","k","c","b"},
+{"own k=own(5);string j=\"d\";","while(true){k=own(n);if(c)break;j=\"b\";break;}","j+k.v","d3","b3"},
+{"array<int> k={1};","do{k=array<int>(n);}while(no());","k.length()","3","3"},
+{"string k=\"d\";part j;","switch(n){case 3:k=\"b\";break;default:j=part(n);}","k+j.v","b1","b1"},
+{"part@ k=part(5);op@ j;","if(c)@k=null;else @j=twice;","say(k is null)+say(j is null)","TT","FF"},
+{"dictionary k={{\"a\",1}};","for(int i=0;i<n;++i)if(c)k={{\"b\",i}};","k.exists(\"b\")?\"b\":\"a\"","b","a"},
+});
+}
+SUBCASE("a path that ends early"){
+check_members({
+{"string k=\"d\";int j=5;own l;","if(c)return;k=\"b\";j=n;l=own(n);","k+j+l.v","d51","b33"},
+{"string k=\"d\";","if(c){}else{return;}k=\"b\";","k","b","d"},
+{"string k;array<int> j;dictionary l;part m;","if(c){return;}else{}k=\"b\";j={1,2};l={{\"a\",1}};m=part(n);","k+j.length()+l.length()+m.v","001","b213"},
+{"string k=\"d\";int j=5;","try{if(c)throw(\"stop\");k=\"b\";j=n;}catch{}","k+j","d5","b3"},
+{"string k=\"d\";int j=5;","try{if(c)throw(\"stop\");k=\"b\";j=n;}catch{k+=j;j=7;}","k+j","d57","b3"},
+{"string k=\"d\";","try{k=\"b\";if(c)throw(\"stop\");}catch{k+=\"e\";}","k","be","b"},
+{"string k=\"d\";","for(int i=0;i<n;++i){if(i==1){if(c)return;continue;}k=k+i;}","k","d0","d02"},
+});
+}
+SUBCASE("code before it that uses the member"){
+check_members({
+{"int j=1;int k;","int i=j;k=j=n;","k+j*10","33","33"},
+{"string k=\"d\";","string i=k;k=\"b\"+i;","k","bd","bd"},
+{"string k=\"d\";","k=k+k;","k","dd","dd"},
+{"string k=\"d\";string j=k+\"e\";","k=\"b\";j+=k;","k+j","bdeb","bdeb"},
+{"string k=\"d\";string get(){return k+\"!\";}","k=get();","k","d!","d!"},
+{"string k=\"d\";void more(){k+=\"m\";}","more();k=k+1;more();","k","dm1m","dm1m"},
+{"array<int> k={4,5};int j;","j=k[1];k={j};","k[0]+k.length()*10","15","15"},
+{"int j=5;int get(){return j;}","j=get()+n;","j","8","8"},
+{"op@ k=twice;int j;","j=k(n);@k=function(a){return a;};","j+k(1)*10","16","16"},
+{"own k=own(5);int j;","j=k.v;k=own(n);","k.v+j*10","53","53"},
+{"own@ k=own(5);int j;","j=k.v;@k=own(n);","k.v+j*10","53","53"},
+{":own int j;","j=v;v=n;","v+j*10","13","13"},
+});
+}
+SUBCASE("values that read other members"){
+check_members({
+{"string k=j+\"!\";string j;","j=\"b\";","k+j","!b","!b"},
+{"string j;string k=j+\"!\";","j=\"b\";k+=j;","k+j","!bb","!bb"},
+{"int k=j+1;int j=5;","j=n;","k+j*10","31","31"},
+{":kid int k=v+w;string j=\"d\"+v;","super(n);k=k+1;j=j+v;","j+k","d337","d337",true},
+{":kid int k=v+w;string j=\"d\"+v;","k=k+1;j=j+v;","j+k","d114","d114",true},
+});
+}
+}
+
+TEST_CASE("a member that cannot start as it is declared is made by the first assignment in the constructor")
+{
+// Its class has no default constructor, or cannot be assigned. Two of them in one class, next to others, and arrays of such objects.
+check_members({
+{"made k;","k=made(n);","k.v","3","3",true},
+{"made k;","if(c)k=made(n);else k=made(4);","k.v","3","4",true},
+{"made k;string j=\"d\";","j+=n;k=made(n);k=made(k.v+1);j+=k.v;","k.v+j","4d34","4d34",true},
+{"made k;made j;","made a(n);k=j=a;k+=1;","k.v*10+j.v","43","43",true},
+{"made k=made(5);","k+=n;k=made(k.v+1);","k.v","9","9"},
+{"fixed k;","k=fixed(n);k+=1;","k.v","4","4",true},
+{"fixed k=fixed(5);","k=fixed(n);k+=1;","k.v","4","4",true},
+{"fixed k=fixed(5);","k+=n;","k.v","8","8"},
+{"fixed k;fixed j;","j=fixed(n);","k.v*10+j.v","13","13",true},
+{"fixed k;string j;","if(c){j=\"a\";k=fixed(n);}else{k=fixed(4);j=\"b\"+k.v;}","j+k.v","a3","b44",true},
+{"array<fixed> k;","k=array<fixed>(n);k[1]+=1;","k.length()*10+k[1].v","32","32",true},
+{"array<array<fixed>> k;","k=array<array<fixed>>(n);","k.length()","3","3",true},
+{"array<fixed@> k;","array<fixed@> a={fixed(n)};k=a;k=a;","k[0].v","3","3"},
+{":own made k;int j=v;","super(n);k=made(v);","k.v*10+j","33","33",true},
+{":own made k;int j=v;","k=made(n);super(k.v);","k.v*10+j","33","33",true},
+});
+// The same with a class whose opAssign only its own methods can call, and one that inherits an opAssign and has an array that cannot be copied.
+expect(R"(
+class hidden{int v=1;hidden(){}hidden(int n){v=n;}private hidden& opAssign(const hidden&in o){v=o.v;return this;}}
+class own{int v;own(){}own(int n){v=n;}own& opAssign(const own&in o){v=o.v;return this;}}
+class fixed{fixed& opAssign(const fixed&in)delete;}
+class kid:own{int w;array<fixed> l;kid(){}kid(int n){super(n);w=n+1;}kid(const kid&in)delete;}
+class box{kid k;int j;box(int n){kid a(n);j=(k=a).w;}}
+void main(){box b(3);note(""+b.k.v+b.k.w+b.j);}
+)","344");
+const auto constructor=[](const std::string& members,const std::string& code){return std::string(member_types)+"class box{"+members+"box(int n,bool c){"+code+"}}void main(){}";};
+refuse(constructor("made k;","for(int i=0;i<n;++i)k=made(i);"),"Can't initialize the members in loops");
+refuse(constructor("made k;","switch(n){case 3:k=made(n);}"),"Can't initialize the members in switch");
+refuse(constructor("made k;","if(c)k=made(n);"),"Both conditions must initialize member 'k'");
+refuse(constructor("made k;","if(c)return;k=made(n);"),"Initialization after return. All code paths must initialize the members");
+refuse(constructor("made k;","note(\"\"+k.v);k=made(n);"),"The member 'k' is accessed before the initialization");
+refuse(constructor("made k;",""),"No default constructor for object of type 'made'.");
+refuse(constructor("fixed k;","if(c)k=fixed(n);else for(int i=0;i<n;++i)k=fixed(i);"),"Can't initialize the members in loops");
+refuse(constructor("fixed k;","k+=1;k=fixed(n);"),"The member 'k' is accessed before the initialization");
+}
+
+TEST_CASE("a member that is declared with a value gets it right after the constructor of the base class")
+{
+// With a call of super() in the body it got the value before the base class was there, so that a value that reads the base class read nothing.
+SUBCASE("calls of super"){
+check_members({
+{":own int k=v;","super(n);","k","3","3",true},
+{":own string k=\"d\"+v;","super(n);k+=v;","k","d33","d33",true},
+{":own string k=\"d\"+get();","super(n);","k","d3","d3",true},
+{":own string k=\"d\"+v;","if(c){super(n);k+=\"a\";}else{string i=text(n);super(number_in(i)+1);k+=\"b\";}","k","d3a","d4b",true},
+{":own string k=\"d\"+v;","if(c)super(n);else if(n==3)super(5);else super(6);k=k+1;","k","d31","d51",true},
+{":own string k=sid(text(v));int j;","string a=text(7);{string b=text(8);super(number_in(b)-number_in(a));}j=number_in(a);","number_in(k)+j*10","71","71",true},
+{":own string k=\"d\"+v;","int i=n;super(two(i,id(i)+1));k+=i;","k","d343","d343",true},
+{":own string k=\"d\"+v;","try{super(n);}catch{}k+=\"a\";","k","d3a","d3a",true},
+{":own own@ k=this;array<int> j={v,2};","super(n);","k.v+j[0]*10","33","33",true},
+// A member without a value is there before.
+{":own int k;string j;array<int> l;","k=n;j=\"a\";l={k};super(8);k+=1;","j+k+v+l[0]","a483","a483",true},
+{":own int k;","this.k=n;super(k);","k+v*10","33","33",true},
+});
+}
+SUBCASE("uses before the call"){
+const std::string message="The member 'k' is used before the call to super(), but only gets the value it is declared with after that call";
+const auto constructor=[](const std::string& members,const std::string& code){return std::string(member_types)+"class box:own{"+members+"box(int n,bool c){"+code+"}}void main(){}";};
+for(const std::string member:{"int k=2;","string k=\"d\";","own k=own(2);","array<int> k={1};","own@ k=own(2);"}){
+const std::string use=member.starts_with("own@")?"@k=null;":member.starts_with("array")?"k={2};":member.starts_with("own")?"k=own(n);":"k=n;";
+refuse(constructor(member,use+"super(n);"),message);
+refuse(constructor(member,"this."+(use[0]=='@'?"k.v=1;":use)+"super(n);"),message);
+refuse(constructor(member,"if(c){"+use+"super(n);}else super(4);"),message);
+refuse(constructor(member,"if(c)super(4);else{"+use+"super(n);}"),message);
+}
+refuse(constructor("int k=2;","super(k);"),message);
+refuse(constructor("int k=2;","k+=1;super(n);"),message);
+refuse(constructor("int k=2;int j;","j=k;super(n);"),message);
+refuse(constructor("fixed k=fixed(2);int j;","j=k.v;super(n);"),message);
+// It stays that one of the base class cannot be used before either.
+refuse(constructor("int k;","k=v;super(n);"),"The member 'v' is accessed before the initialization");
+refuse(constructor("string k=\"d\"+v;","if(c){super(2);k=\"a\";}else{for(int i=0;i<2;++i)k+=\"x\";super(3);}"),message);
+}
+SUBCASE("the whole order"){
+// The constructor of the base class calls a method that uses a member without a value.
+const std::string classes=R"(
+class part{string n;part(){n="default";note("+default");}part(const string&in s){n=s;note("+"+n);}~part(){note("-"+n);}part& opAssign(const part&in o){note(n+"="+o.n);n=o.n;return this;}}
+class base{part b=part("b");base(){note("base");look();}base(int n){note("base"+n);look();}void look(){}}
+class box:base{
+part k;part l=part("l "+b.n);
+box(){note("body");k=part("k");}
+box(int n){note("before");k=part("k");super(n);note("after");}
+void look(){note(k.n);}
+}
+)";
+// What the constructor assigns is made, copied into the member and destroyed. The members go in the reverse order of their declaration.
+expect(classes+"void main(){{box b;note(\"made\");}note(\"end\");}","+default +b base default +l b body +k default=k -k made -l b -k -b end");
+expect(classes+"void main(){{box b(1);note(\"made\");}note(\"end\");}","+default before +k default=k -k +b base1 k +l b after made -l b -k -b end");
+}
+}
+
+TEST_CASE("the constructors that the engine calls for a copy make the members in the same order")
+{
+expect(R"(
+shared class own{int v=1;string s="d";own(){}own(int n){v=n;s+=n;}}
+class box:own{
+string k="b"+s;array<own> l={own(v)};string j;
+box(){}box(int n){super(n);k+="!";}
+box(const box&in o){super(o.v);k+="c"+o.k;j+="j";l.insert_last(o.l[0]);}
+}
+class plain{string k="d";own o=own(4);plain(){k="e";o.v=5;}plain(int n){if(n==0)return;k=k+n;o=own(n);}}
+void take(box b){note(b.k+b.l.length()+b.j);}
+void main(){
+box a(3);note(a.k+a.l[0].v);
+take(a);
+array<box> l={a};note(l[0].k);
+dictionary d;d["a"]=a;note(cast<box>(d["a"]).k);
+plain p,q(0),r(7);plain s=p;array<plain> m(2);m[1]=r;
+note(p.k+p.o.v+" "+q.k+q.o.s+" "+r.k+r.o.s+" "+s.k+s.o.v+" "+m[0].k+m[1].k+m[1].o.s);
+}
+)","bd3!3 bd3cbd3!2j bd3cbd3! bd3cbd3! e5 dd4 d7d7 e5 ed7d7");
+}
+
+namespace {
+// Objects of a script that are made and destroyed, and a point in the script where something happens.
+struct Lives{
+std::vector<int> times_destroyed;
+int point=0;
+int end_at=0;
+enum class End{none,exception,abort,suspend} end=End::none;
+} the_lives;
+int born(){the_lives.times_destroyed.push_back(0);return static_cast<int>(the_lives.times_destroyed.size())-1;}
+void died(int id){++the_lives.times_destroyed.at(static_cast<std::size_t>(id));}
+void point()
+{
+if(++the_lives.point!=the_lives.end_at&&the_lives.end!=Lives::End::suspend)return;
+asIScriptContext* const context=asGetActiveContext();
+if(the_lives.end==Lives::End::exception)context->SetException("here");
+if(the_lives.end==Lives::End::abort)context->Abort();
+if(the_lives.end==Lives::End::suspend)context->Suspend();
+}
+}
+
+TEST_CASE("every object that a constructor makes is destroyed once, wherever it ends")
+{
+const std::string source=std::string(prelude)+R"(
+class thing{int id;int v=1;thing(){id=born();point();}thing(int n){id=born();point();v=n;point();}thing(const thing&in o){id=born();point();v=o.v;}~thing(){died(id);}thing& opAssign(const thing&in o){point();v=o.v;return this;}}
+class made{int id;int v;made(int n){id=born();point();v=n;}~made(){died(id);}}
+class fixed{int id;int v=1;fixed(){id=born();point();}fixed(int n){id=born();point();v=n;}~fixed(){died(id);}fixed& opAssign(const fixed&in)delete;}
+class ring{ring@ me;thing t;ring(){@me=this;point();t=thing(2);}}
+thing given(int n){point();return thing(n);}
+int get(const thing&in o){point();return o.v;}
+class base{thing b=thing(1);ring r;base(){point();}base(int n){b=thing(n);point();}}
+class box:base{
+thing c;string s=text(b.v);thing d=given(2);array<thing> l={thing(3),thing(b.v)};thing@ h=thing(4);dictionary e={{"a",thing(5)}};made m;fixed f=fixed(6);int i=get(thing(7));
+box(int n){
+thing local(8);
+c=thing(9);
+if(n==1)super(given(10).v);
+else{thing other(11);point();super(get(other));}
+m=made(12);f=fixed(13);
+try{d=given(14);l={thing(15),d,thing(16)};if(n==2)fail();}catch{d.v+=1;point();}
+c=d=given(17);
+if(n==2)return;
+@h=thing(18);l[0]=c;
+string t=s;s="";s=t;
+}
+}
+void fail(){thing a(19);throw("fail");}
+void main(){
+for(int n=0;n<3;++n){
+try{box b(n);note(""+b.b.v+","+b.c.v+","+b.d.v+","+b.l.length()+","+b.h.v+","+b.m.v+","+b.f.v+","+b.i+","+(b.s==text(b.b.v)?4:5));}
+catch{note(exception_info());}
+}
+}
+)";
+const auto once=[](asIScriptModule* module,Lives::End end,int at){
+the_lives={};
+the_lives.end=end;
+the_lives.end_at=at;
+REQUIRE(module->ResetGlobalVars()>=0);
+asIScriptEngine* const engine=module->GetEngine();
+asIScriptContext* const context=engine->CreateContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void main()"))>=0);
+int result=asEXECUTION_SUSPENDED;
+while(result==asEXECUTION_SUSPENDED)result=context->Execute();
+CHECK(result==(end==Lives::End::abort?asEXECUTION_ABORTED:asEXECUTION_FINISHED));
+const std::string notes(static_cast<const zodiac::String*>(module->GetAddressOfGlobalVar(static_cast<asUINT>(module->GetGlobalVarIndexByName("g_notes"))))->bytes());
+context->Release();
+engine->GarbageCollect(asGC_FULL_CYCLE);
+asUINT left=0;
+engine->GetGCStatistics(&left);
+CHECK(left==0);
+CHECK(std::ranges::count(the_lives.times_destroyed,1)==static_cast<std::ptrdiff_t>(the_lives.times_destroyed.size()));
+return notes;
+};
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("int born()",asFUNCTION(born),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void died(int)",asFUNCTION(died),asCALL_CDECL)>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("void point()",asFUNCTION(point),asCALL_CDECL)>=0);
+for(asIScriptModule* module:zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,source)){
+CAPTURE(std::string(module->GetName()));
+const std::string notes=once(module,Lives::End::none,0);
+CHECK(notes=="11,17,17,3,18,12,13,7,4 10,17,17,3,18,12,13,7,4 11,17,17,3,4,12,13,7,4");
+const int points=the_lives.point;
+CHECK(points>100);
+CHECK(once(module,Lives::End::suspend,0)==notes);
+int ended=0;
+for(int at=1;at<=points;++at){
+CAPTURE(at);
+ended+=once(module,Lives::End::exception,at).contains("here");
+once(module,Lives::End::abort,at);
+}
+// The others are within the try block of the constructor.
+CHECK(ended>points/2);
+}
 }
 
 namespace {
@@ -2099,9 +2361,9 @@ check_members({
 refuse("class box{int k=y;box(){int y=7;}}void main(){}","No matching symbol 'y'");
 }
 
-TEST_CASE("a path of an if can change a member in a loop or conditionally when the other path initializes it")
+TEST_CASE("one path of an if can assign a member and the other change it in a loop or conditionally")
 {
-// Neither path can make the member for the other, so in the one that changes it, it starts as it is declared.
+// The path that assigned it made the member, which the other path could not do for itself in a loop.
 SUBCASE("loops, conditions and switches"){
 check_members({
 {"string k;","if(c)k=\"a\";else for(int i=0;i<3;i++)k+=\"x\";","k","a","xxx"},
@@ -2138,7 +2400,7 @@ check_members({
 {"int x=4;string k=text(x)+x;","int x=n;if(c)k=text(x)+x;else{int y=8;string z=text(y);for(int i=0;i<2;++i)k+=z;}","k.length()","64","190"},
 {"string k=sid(sid(\"d\")+sid(\"e\"));","string a=text(1);if(c)k=\"a\";else{string b=text(2);string e=text(3);if(n==3)k+=1;if(number_in(a)+number_in(b)+number_in(e)!=6)k=\"wrong\";}","k","a","de1"},
 {":own string k=\"d\"+v;","if(c)k=\"a\";else for(int i=0;i<2;++i)k+=\"x\";","k","a","d1xx"},
-{":own string k=\"d\";","if(c){k=\"a\";super(n);}else{super(5);for(int i=0;i<2;++i)k+=\"x\";}","k+v","a3","dxx5",true},
+{":own string k=\"d\";","if(c){super(n);k=\"a\";}else{super(5);for(int i=0;i<2;++i)k+=\"x\";}","k+v","a3","dxx5",true},
 {"dictionary_value k=4;","if(c)k=1;else if(n==3&&int(k=7)==7)n=4;","int(k)","1","7"},
 {"dictionary_value k=4;","if(c)k=1;else if(n==4&&int(k=7)==7)n=3;","int(k)","1","4"},
 });
