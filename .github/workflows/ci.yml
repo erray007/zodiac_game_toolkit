@@ -603,7 +603,10 @@ jobs:
           key: deps-${{ runner.os }}-release-${{ github.event.repository.name }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/ZodiacApplyPatch.cmake', 'cmake/patches/**') }}
       - name: Bootstrap
         run: python bootstrap.py
+      # A limit of its own, below the job's: a step that reaches its limit fails, so the logs are uploaded, and a job that reaches its own is
+      # cancelled, without them. The step takes about 40 minutes.
       - name: Build and test the release preset
+        timeout-minutes: 90
         run: .tools/cmake/bin/cmake --workflow --preset windows-release
       - name: Show how the release build reads number literals
         run: |
