@@ -1,5 +1,5 @@
 # Applies patches to a fetched dependency's source tree: the PATCH_COMMAND of cmake/Dependencies.cmake, run as
-# cmake -DGIT=<git> -DPATCH=<patch file> [-DPATCH_2=<patch file> ... -DPATCH_57=<patch file>] -DSOURCE_DIR=<source tree> -P ZodiacApplyPatch.cmake
+# cmake -DGIT=<git> -DPATCH=<patch file> [-DPATCH_2=<patch file> ... -DPATCH_58=<patch file>] -DSOURCE_DIR=<source tree> -P ZodiacApplyPatch.cmake
 # (the patches applied in that order; any other -D, such as the hashes of the patches and of this script that make FetchContent run the step
 # again when one changes, is ignored).
 # The step can run again on a tree it already patched (FetchContent repeats the patch step when its command changes, without extracting again):
@@ -36,7 +36,7 @@ file(CONFIGURE OUTPUT "${file}" CONTENT "${content}" @ONLY NEWLINE_STYLE LF)
 endfunction()
 
 set(patches "${PATCH}")
-foreach(number RANGE 2 57)
+foreach(number RANGE 2 58)
 if(DEFINED PATCH_${number})
 list(APPEND patches "${PATCH_${number}}")
 endif()

@@ -1,0 +1,288 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-early-return.patch.
+
+Assigning an object of a script class copies its members one after the other, and script code can run in between: the destructor of an object that a handle
+loses, or the opAssign of a member. When that took the last handle to one of the two objects, or resized the array that it was in, the rest of the copy read
+or wrote memory that was free.
+
+Both objects are held now until the copy is done. That costs four atomic changes of the counters, as much as the copy of a small object, so it is only done
+before a step that can run script code: a handle whose object has no other, an opAssign of the script, and a container of objects or handles. A copy without
+one takes about 2 ns more than before.
+
+The value of the assignment is a reference to the object that was assigned. It is null when the object is gone after the copy, and using it is then the
+exception of a null pointer.
+
+diff --git a/angelscript/source/as_objecttype.cpp b/angelscript/source/as_objecttype.cpp
+--- a/angelscript/source/as_objecttype.cpp
++++ b/angelscript/source/as_objecttype.cpp
+@@ -253,6 +253,21 @@ bool asCObjectType::IsCopiedInPart() const
+ 	return inherited;
+ }
+
++// internal
++// Zodiac (altered source)
++asBYTE asCObjectType::FindScriptInCopy() const
++{
++	// Of the application's types that aren't templates only the string is known to hold nothing of a script
++	bool runs = templateSubTypes.GetLength() == 0 && !(flags & asOBJ_POD) && this != engine->stringType.GetTypeInfo();
++	for( asUINT n = 0; n < templateSubTypes.GetLength() && !runs; n++ )
++	{
++		// A delegate only dies in the garbage collector
++		const asCObjectType *ot = CastToObjectType(templateSubTypes[n].GetTypeInfo());
++		runs = ot && (templateSubTypes[n].IsObjectHandle() || (ot->flags & asOBJ_SCRIPT_OBJECT) || ot->MayRunScriptInCopy());
++	}
++	return copyRunsScript = runs ? asCOPY_RUNS_SCRIPT : asCOPY_RUNS_NO_SCRIPT;
++}
++
+ // Zodiac (altered source): the name of a type as a script outside its namespace writes it
+ static asCString GetFullName(const asCTypeInfo *type)
+ {
+diff --git a/angelscript/source/as_objecttype.h b/angelscript/source/as_objecttype.h
+--- a/angelscript/source/as_objecttype.h
++++ b/angelscript/source/as_objecttype.h
+@@ -139,6 +139,10 @@ public:
+ 	bool      IsCopiedInPart() const;
+ 	asCString GetNotCopyableText(ECopyKind kind) const;
+
++// Zodiac (altered source): whether script code may run while an object of this type, which isn't a script class, is assigned, such as the destructor
++// of an element of an array. False only when it is certain that none does. Worked out when it is first asked.
++	bool MayRunScriptInCopy() const { return (copyRunsScript ? copyRunsScript : FindScriptInCopy()) == asCOPY_RUNS_SCRIPT; }
++
+ 	asCObjectProperty *AddPropertyToClass(const asCString &name, const asCDataType &dt, bool isPrivate, bool isProtected, bool isInherited);
+ 	void ReleaseAllProperties();
+
+@@ -166,6 +170,11 @@ public:
+ 	bool                  acceptRefSubType;
+
+ protected:
++// Zodiac (altered source): see MayRunScriptInCopy
++	enum ECopyRuns { asCOPY_UNKNOWN, asCOPY_RUNS_SCRIPT, asCOPY_RUNS_NO_SCRIPT };
++	asBYTE FindScriptInCopy() const;
++	mutable asBYTE copyRunsScript = asCOPY_UNKNOWN;
++
+ 	friend class asCScriptEngine;
+ 	friend class asCConfigGroup;
+ 	friend class asCModule;
+diff --git a/angelscript/source/as_scriptengine.cpp b/angelscript/source/as_scriptengine.cpp
+--- a/angelscript/source/as_scriptengine.cpp
++++ b/angelscript/source/as_scriptengine.cpp
+@@ -6017,7 +6017,7 @@ int asCScriptEngine::AssignScriptObject(void *dstObj, void *srcObj, const asITyp
+ 			r = reinterpret_cast<asCScriptObject*>(dstObj)->CopyFrom(reinterpret_cast<asCScriptObject*>(srcObj));
+ 		}
+ 		else if (objType->flags & asOBJ_SCRIPT_OBJECT)
+-			r = reinterpret_cast<asCScriptObject*>(dstObj)->CopyFromAs(reinterpret_cast<asCScriptObject*>(srcObj), reinterpret_cast<asCScriptObject*>(dstObj)->objType);
++			r = reinterpret_cast<asCScriptObject*>(dstObj)->Assign(reinterpret_cast<asCScriptObject*>(srcObj)); // Zodiac (altered source)
+ 		else
+ 			CallObjectMethod(dstObj, srcObj, objType->beh.copy);
+
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -280,9 +280,8 @@ static void ScriptObject_Assignment_Generic(asIScriptGeneric *gen)
+ 	asCScriptObject *other = *(asCScriptObject**)gen->GetAddressOfArg(0);
+ 	asCScriptObject *self = (asCScriptObject*)gen->GetObject();
+
+-	*self = *other;
+-
+-	*(asCScriptObject**)gen->GetAddressOfReturnLocation() = self;
++	// Zodiac (altered source)
++	*(asCScriptObject**)gen->GetAddressOfReturnLocation() = ScriptObject_Assignment(other, self);
+ }
+
+ static void ScriptObject_Construct_Generic(asIScriptGeneric *gen)
+@@ -934,19 +933,58 @@ void asCScriptObject::ReleaseAllHandles(asIScriptEngine *engine)
+ 	}
+ }
+
+-asCScriptObject &ScriptObject_Assignment(asCScriptObject *other, asCScriptObject *self)
++// Zodiac (altered source): the result is the null reference if a destructor that the copy called took the object from all that held it. A script that
++// only assigns doesn't notice, and one that uses the result gets an exception for it.
++asCScriptObject *ScriptObject_Assignment(asCScriptObject *other, asCScriptObject *self)
+ {
+-	return (*self = *other);
++	if( other == 0 )
++	{
++		asIScriptContext *ctx = asGetActiveContext();
++		if( ctx )
++			ctx->SetException(TXT_NULL_POINTER_ACCESS);
++		return self;
++	}
++	bool wasDestroyed = false;
++	self->Assign(other, &wasDestroyed);
++	return wasDestroyed ? 0 : self;
+ }
+
+-asCScriptObject &asCScriptObject::operator=(const asCScriptObject &other)
++// internal
++// Zodiac (altered source)
++int asCScriptObject::Assign(const asCScriptObject *other, bool *wasDestroyed)
+ {
+-	CopyFromAs(&other, objType);
+-	return *this;
++	SCopy copy = {this, other, false};
++	const int r = CopyFromAs(other, objType, copy);
++	if( copy.isHeld )
++	{
++		other->Release();
++		if( Release() == 0 && wasDestroyed )
++			*wasDestroyed = true;
++	}
++	return r;
+ }
+
++// Zodiac (altered source): called before a step of a copy that can run script code. A destructor or an opAssign can drop the last handle to either
++// object, or resize the array that it is in, so both are held until the copy is done. Most copies have no such step, and the four changes of the
++// counters cost as much as a small copy. The objects that are members of these two live as long as they do.
+ // internal
+-int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_objType)
++void asCScriptObject::SCopy::Hold()
++{
++	if( isHeld )
++		return;
++	to->AddRef();
++	from->AddRef();
++	isHeld = true;
++}
++
++// Zodiac (altered source): whether the object that a handle is about to lose can be destroyed by that
++static bool IsLastHandle(const void *object, const asCObjectType *type)
++{
++	return object && (!(type->flags & asOBJ_SCRIPT_OBJECT) || reinterpret_cast<asCScriptObject*>(const_cast<void*>(object))->GetRefCount() == 1);
++}
++
++// internal
++int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_objType, SCopy &copy)
+ {
+ 	if( other != this )
+ 	{
+@@ -977,7 +1015,7 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 			// Zodiac (altered source): what comes after an opAssign that threw isn't copied, as after a statement that throws
+ 			if( in_objType->derivedFrom )
+ 			{
+-				int r = CopyFromAs(other, in_objType->derivedFrom);
++				int r = CopyFromAs(other, in_objType->derivedFrom, copy);
+ 				if( r < 0 )
+ 					return r;
+ 			}
+@@ -991,6 +1029,7 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 				{
+ 					void **dst = (void**)(((char*)this) + prop->byteOffset);
+ 					void **src = (void**)(const_cast<char*>((const char*)other) + prop->byteOffset);
++					asCObjectType *propType = CastToObjectType(prop->type.GetTypeInfo()); // Zodiac (altered source)
+ 					if( !prop->type.IsObjectHandle() )
+ 					{
+ 						int r;
+@@ -1004,15 +1043,20 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 									ctx->SetException(TXT_NULL_POINTER_ACCESS);
+ 								return asERROR;
+ 							}
+-							r = CopyObject(*src, *dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
++							r = CopyObject(*src, *dst, propType, engine, copy);
+ 						}
+ 						else
+-							r = CopyObject(src, dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
++							r = CopyObject(src, dst, propType, engine, copy);
+ 						if( r < 0 )
+ 							return r;
+ 					}
+-					else
+-						CopyHandle((asPWORD*)src, (asPWORD*)dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
++					else if( *src != *dst )
++					{
++						// Zodiac (altered source)
++						if( IsLastHandle(*dst, propType) )
++							copy.Hold();
++						CopyHandle((asPWORD*)src, (asPWORD*)dst, propType, engine);
++					}
+ 				}
+ 				else if (prop->type.IsFuncdef())
+ 				{
+@@ -1034,6 +1078,8 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 		}
+ 		else
+ 		{
++			copy.Hold(); // Zodiac (altered source)
++
+ 			// Reuse the active context or create a new one to call the script class' opAssign method
+ 			asIScriptContext *ctx = 0;
+ 			int r = 0;
+@@ -1144,7 +1190,7 @@ int asCScriptObject::CopyFrom(const asIScriptObject *other)
+ 		return asINVALID_TYPE;
+
+ // Zodiac (altered source): the caller learns of an opAssign that threw
+-	return CopyFromAs((const asCScriptObject*)other, objType);
++	return Assign((const asCScriptObject*)other);
+ }
+
+ void *asCScriptObject::AllocateUninitializedObject(asCObjectType *in_objType, asCScriptEngine *engine)
+@@ -1195,7 +1241,7 @@ void asCScriptObject::FreeObject(void *ptr, asCObjectType *in_objType, asCScript
+ }
+
+ // Zodiac (altered source): returns a negative value if an opAssign threw or was aborted
+-int asCScriptObject::CopyObject(const void *src, void *dst, asCObjectType *in_objType, asCScriptEngine *engine)
++int asCScriptObject::CopyObject(const void *src, void *dst, asCObjectType *in_objType, asCScriptEngine *engine, SCopy &copy)
+ {
+ 	int funcIndex = in_objType->beh.copy;
+ 	if( funcIndex )
+@@ -1205,13 +1251,16 @@ int asCScriptObject::CopyObject(const void *src, void *dst, asCObjectType *in_ob
+ 		{
+ 			// Call the script class' opAssign method
+ 			asASSERT(in_objType->flags & asOBJ_SCRIPT_OBJECT );
++			copy.Hold();
+ 			return reinterpret_cast<asCScriptObject*>(dst)->CopyFrom(reinterpret_cast<const asCScriptObject*>(src));
+ 		}
+
+ 		// The default operator of a script class
+ 		if( in_objType->flags & asOBJ_SCRIPT_OBJECT )
+-			return reinterpret_cast<asCScriptObject*>(dst)->CopyFromAs(reinterpret_cast<const asCScriptObject*>(src), reinterpret_cast<asCScriptObject*>(dst)->objType);
++			return reinterpret_cast<asCScriptObject*>(dst)->CopyFromAs(reinterpret_cast<const asCScriptObject*>(src), reinterpret_cast<asCScriptObject*>(dst)->objType, copy);
+
++		if( in_objType->MayRunScriptInCopy() )
++			copy.Hold();
+ 		engine->CallObjectMethod(dst, const_cast<void*>(src), funcIndex);
+
+ 		// Only a container's copy can run script code
+diff --git a/angelscript/source/as_scriptobject.h b/angelscript/source/as_scriptobject.h
+--- a/angelscript/source/as_scriptobject.h
++++ b/angelscript/source/as_scriptobject.h
+@@ -106,7 +106,10 @@ public:
+ 	asCScriptObject(asCObjectType *objType, bool doInitialize = true);
+ 	virtual ~asCScriptObject();
+
+-	asCScriptObject &operator=(const asCScriptObject &other);
++	// Zodiac (altered source): in the place of an operator=. Returns what CopyFromAs does, and sets wasDestroyed if nothing held the object any
++	// longer after the copy.
++	int Assign(const asCScriptObject *other, bool *wasDestroyed = 0);
++	asCScriptObject &operator=(const asCScriptObject &other) = delete;
+
+ 	// GC methods
+ 	void Destruct();
+@@ -119,9 +122,17 @@ public:
+ 	// Used for properties
+ 	void *AllocateUninitializedObject(asCObjectType *objType, asCScriptEngine *engine);
+ 	void FreeObject(void *ptr, asCObjectType *objType, asCScriptEngine *engine);
+-	int  CopyObject(const void *src, void *dst, asCObjectType *objType, asCScriptEngine *engine);
++	// Zodiac (altered source): a copy of a whole object, with the members that are objects themselves
++	struct SCopy
++	{
++		const asCScriptObject *to;
++		const asCScriptObject *from;
++		bool                   isHeld;
++		void Hold();
++	};
++	int  CopyObject(const void *src, void *dst, asCObjectType *objType, asCScriptEngine *engine, SCopy &copy);
+ 	void CopyHandle(asPWORD *src, asPWORD *dst, asCObjectType *objType, asCScriptEngine *engine);
+-	int  CopyFromAs(const asCScriptObject *other, asCObjectType *objType);
++	int  CopyFromAs(const asCScriptObject *other, asCObjectType *objType, SCopy &copy);
+
+ 	void CallDestructor();
+
+@@ -153,7 +164,7 @@ protected:
+ };
+
+ void ScriptObject_Construct(asCObjectType *objType, asCScriptObject *self);
+-asCScriptObject &ScriptObject_Assignment(asCScriptObject *other, asCScriptObject *self);
++asCScriptObject *ScriptObject_Assignment(asCScriptObject *other, asCScriptObject *self);
+
+ void ScriptObject_ConstructUnitialized(asCObjectType *objType, asCScriptObject *self);
+

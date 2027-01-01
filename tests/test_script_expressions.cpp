@@ -29,6 +29,7 @@
 // - A class with a member that only its own class can copy (cmake/patches/angelscript-private-copy.patch).
 // - The place of an error in an argument that is an assignment in parentheses (cmake/patches/angelscript-argument-place.patch).
 // - A constructor that returns before its call to super(), which is refused (cmake/patches/angelscript-early-return.patch).
+// - A copy of an object in which a destructor takes one of the two objects away (cmake/patches/angelscript-copied-objects.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -2655,6 +2656,44 @@ REQUIRE(module->Build()>=0);
 module->Discard();
 fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
 CHECK(the_lives.times_destroyed==std::vector<int>{1});
+}
+}
+
+TEST_CASE("a destructor can take away the objects of a copy while it is made")
+{
+// The rest of the copy read or wrote memory that was free. Part 1 is the one whose destructor takes the object away, and part 2 goes with it.
+const std::string part="final class part{int n;part(int k){n=k;}~part(){note(\"-\"+n);if(n==1)away();}}\n";
+const std::string pair=part+"final class pair{part@ a;part@ b;pair(){}pair(int k,int l){@a=part(k);@b=part(l);}}\n";
+const std::string handle="pair@ g;void away(){@g=null;}\n";
+const std::string list="array<pair> g(1);void away(){g.resize(0);}\n";
+SUBCASE("a variable"){
+expect(pair+handle+"void main(){@g=pair(1,2);pair i(3,4);g=i;note(\"\"+(g is null)+i.a.n+i.b.n);}","-1 -2 true34 -4 -3");
+expect(pair+handle+"void main(){@g=pair(3,4);pair i(1,2);i=g;note(\"\"+(g is null)+i.a.n+i.b.n);}","-1 -2 true34 -4 -3");
+expect(pair+"class holder{pair@ m;}holder g;void away(){@g.m=null;}\nvoid main(){@g.m=pair(1,2);pair i(3,4);g.m=i;note(\"\"+(g.m is null)+i.b.n);}","-1 -2 true4 -4 -3");
+}
+SUBCASE("an element"){
+expect(pair+list+"void main(){g[0]=pair(1,2);pair i(3,4);note(\"set\");g[0]=i;note(g.length()+\",\"+i.b.n);}","set -1 -2 0,4 -4 -3");
+expect(pair+list+"void main(){g[0]=pair(3,4);pair i(1,2);note(\"set\");i=g[0];note(g.length()+\",\"+i.b.n);}","set -1 -2 0,4 -4 -3");
+expect(pair+list+"void main(){g[0]=pair(1,2);array<pair> i(1);i[0]=pair(3,4);note(\"set\");g=i;note(g.length()+\",\"+i[0].b.n);}","set -1 -2 0,4 -4 -3");
+}
+SUBCASE("a part of the object"){
+// What is destroyed is in a base class, in an object that is a member, in a container, or goes in the opAssign of a member.
+expect(pair+"class outer{pair m;part@ b;}outer@ g;void away(){@g=null;}\n"
+"void main(){@g=outer();@g.m.a=part(1);@g.b=part(2);outer i;@i.m.a=part(3);@i.b=part(4);g=i;note(\"\"+i.m.a.n+i.b.n);}","-1 -2 34 -4 -3");
+expect(part+"class base{part@ a;}final class derived:base{part@ b;}derived@ g;void away(){@g=null;}\n"
+"void main(){@g=derived();@g.a=part(1);@g.b=part(2);derived i;@i.a=part(3);@i.b=part(4);g=i;note(\"\"+i.a.n+i.b.n);}","-1 -2 34 -4 -3");
+expect(part+"class outer{array<part@> a(1);part@ b;}outer@ g;void away(){@g=null;}\n"
+"void main(){@g=outer();@g.a[0]=part(1);@g.b=part(2);outer i;@i.a[0]=part(3);@i.b=part(4);g=i;note(\"\"+i.a[0].n+i.b.n);}","-1 -2 34 -4 -3");
+expect(part+"class given{given& opAssign(const given&in o){away();return this;}}class outer{given a;part@ b;}outer@ g;void away(){@g=null;}\n"
+"void main(){@g=outer();@g.b=part(2);outer i;@i.b=part(4);g=i;note(\"\"+i.b.n);}","-2 4 -4");
+}
+SUBCASE("the value of the assignment"){
+// There is no object that it could refer to.
+for(const std::string use:{"note(\"\"+(g=i).b.n);","pair j=g=i;","pair j(g=i);","i=(g=i);","(g=i)=i;","take(g=i);","array<pair> j={g=i};"}){
+CAPTURE(use);
+expect(pair+handle+"void take(const pair&in p){note(\"\"+p.b.n);}\nvoid main(){@g=pair(1,2);pair i(3,4);try{"+use+"note(\"done\");}catch{note(exception_info());}note(\"\"+i.b.n);}","-1 -2 Null pointer access 4 -4 -3");
+}
+expect(pair+handle+"void main(){@g=pair(1,2);pair i(3,4);pair@ j=g=i;note(\"\"+(j is null));}","-1 -2 true -4 -3");
 }
 }
 
