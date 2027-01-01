@@ -927,10 +927,14 @@ Looked into: the 16 bytecode instructions that the loop runs have the same machi
 
 `placement-study` 53194758339 on four EPYC 9V45, `string_byte_ascii`, medians over adb699c: 494db4a 0.972 to 0.986; adb699c with only `Thiscall1` moved back 0.969 to 0.984; with only the two number instructions moved back 0.983 to 1.007; with all three 0.971 to 0.990. So the place of `Thiscall1` is the cause, as assumed, but of about 2 % here, and the gate's numbers had risen by 3 to 6 %; the rest is not explained. The fix has 0.932 to 0.950, and 0.934 to 0.945 with its `Thiscall1` half a line further, so it no longer depends on its place. `string_code_ascii` behaves alike (0.948 to 0.963 with the fix), `string_length_ascii` takes 0 to 2.5 % longer with it. (The twelve failed jobs are machines with another processor.) In place of a second study, `gate-replica` 53194760874 on c0714a1 against main: all eight machines within every limit, geometric mean 0.752 to 0.790, `string_byte_ascii` 0.918 to 0.970, on the four 9V45 0.945 to 0.970.
 
+CI run 53194759492 on c0714a1 is green: 55 of 55 on Linux, 63 and 65 on Windows, geometric mean 0.7794, hello.exe 4,721,152 bytes. The review of patch 59 is under way.
+
 Review of 9604259..adb699c: ready, nothing critical or important. Being fixed:
 - Minor, tests: five parts of patch 58 can be removed without a test noticing (a member handle to an array, a member whose base class has its own `opAssign`, members that are an array of script objects with handles, an array of arrays, a dictionary).
 - Nit: `d["a"]=(g=i);` and `d.set("a",g=i);` raise "cannot copy a value of type" and not "Null pointer access" when the object is gone.
 - The study option `ZODIAC_BENCH_FIND_PAD` may stay; it reaches no normal build.
+
+Both are fixed in "Test every way in which a copy can lose its object" and "Name the null pointer when a dictionary is given an object that is gone", to be checked by CI and reviewed together with patch 59. Each of the five tests crashes in release without its part. One clause of patch 58, the look at `asOBJ_SCRIPT_OBJECT` for an array's elements, has no effect, as the call after it is true for every script class; it can go when the patch is next changed. On the implementer's Linux machine 55 of 55 pass in debug and release.
 
 The job that reached its limit: `test_find_string_layout` is not the cause, since it cannot run for more than about 42 s. ctest stops a test after 25 minutes, or 60 for `build_e2e`, so no single hanging test explains it either. The cause stays unknown. The step has a limit of 90 minutes of its own now, so that its logs are uploaded if it happens again.
 
