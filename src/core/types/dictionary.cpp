@@ -243,8 +243,15 @@ case asTYPEID_INT64:case asTYPEID_UINT64:case asTYPEID_DOUBLE:std::memset(out,0,
 default:return;
 }
 }
-[[gnu::cold]] void raise_copy_failure(asIScriptEngine* engine,int type_id) noexcept
+// Called only after the copy of object failed, so a copy that succeeds pays nothing for it.
+[[gnu::cold]] void raise_copy_failure(asIScriptEngine* engine,int type_id,const void* object) noexcept
 {
+if(!object){
+// The value of an assignment is the null reference when a destructor took the assigned object away during the copy
+// (angelscript-copied-objects.patch). The engine checks an argument of a known type itself, but not one of any type.
+raise_unless_pending("Null pointer access");
+return;
+}
 try{
 raise_unless_pending(("cannot copy a value of type "+declaration_of(engine,type_id)).c_str());
 }
@@ -335,7 +342,7 @@ if(counted)cache.engine->AddRefScriptObject(object,type);
 copy=cache.engine->CreateScriptObjectCopy(object,type);
 if(counted)cache.engine->ReleaseScriptObject(object,type);
 if(!copy){
-raise_copy_failure(cache.engine,type_id);
+raise_copy_failure(cache.engine,type_id,object);
 return false;
 }
 }

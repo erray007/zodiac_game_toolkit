@@ -2706,7 +2706,10 @@ expect(part+"final class with{part@ p;}final class outer{"+holder.member+"part@ 
 }
 SUBCASE("the value of the assignment"){
 // There is no object that it could refer to.
-for(const std::string use:{"note(\"\"+(g=i).b.n);","pair j=g=i;","pair j(g=i);","i=(g=i);","(g=i)=i;","take(g=i);","array<pair> j={g=i};"}){
+for(const std::string use:{"note(\"\"+(g=i).b.n);","pair j=g=i;","pair j(g=i);","i=(g=i);","(g=i)=i;","take(g=i);","array<pair> j={g=i};",
+"array<pair> j;j.insert_last(g=i);","array<pair> j(2,g=i);","array<pair> j(1);j.find_by_ref(g=i);",
+// A parameter of any type, where the engine lets the null reference through to the dictionary.
+"dictionary j;j[\"a\"]=(g=i);","dictionary j;j.set(\"a\",g=i);","dictionary j;j.set_sorted(\"a\",g=i);","dictionary j={{\"a\",g=i}};","dictionary_value j=g=i;","array<dictionary_value> j={g=i};"}){
 CAPTURE(use);
 expect(pair+handle+"void take(const pair&in p){note(\"\"+p.b.n);}\nvoid main(){@g=pair(1,2);pair i(3,4);try{"+use+"note(\"done\");}catch{note(exception_info());}note(\"\"+i.b.n);}","-1 -2 Null pointer access 4 -4 -3");
 }
