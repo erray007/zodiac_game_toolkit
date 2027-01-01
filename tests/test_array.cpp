@@ -291,6 +291,23 @@ for(int k=0;k<n;++k){array<string> c=a;c[c.length()-1]=s.left(k)+"#"+s.substr(k+
 array<string> longer=a;longer[longer.length()-1]=s+"#";if(a==longer)++bad;
 }
 return ""+bad;)")=="0");
+// The same lengths with every element, and the text looked for, in a heap block, where a shorter text assigned to a long one stays: one
+// element per length, between those one shorter and one longer, and inline elements of the same length that differ in the last, first or middle byte.
+CHECK(value_of(fixture,R"(string base="abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ";int bad=0;
+array<string> heap(41);
+for(int n=0;n<=40;++n){heap[n]=base+base;heap[n]=base.left(n);}
+string wanted=base+base;
+for(int n=0;n<=40;++n){
+wanted=base.left(n);
+if(heap.find(wanted)!=n||heap.find(base.left(n))!=n||heap.find(wanted,n)!=n||heap.find(wanted,n+1)!=-1)++bad;
+if(n==0)continue;
+array<string> mixed;
+mixed.insert_last(base.left(n-1)+"#");mixed.insert_last("#"+base.substr(1,n-1));mixed.insert_last(base.left(n/2)+"#"+base.substr(n/2+1,n-n/2-1));
+if(mixed.find(wanted)!=-1)++bad;
+mixed.insert_last(base.left(n));
+if(mixed.find(wanted)!=3||mixed.find(wanted,3)!=3)++bad;
+}
+return ""+bad;)")=="0");
 // Strings that differ only in the high bit of one byte (a raw 0xC3 byte against "C", 0x43) are different elements: 1, 2 and 9 bytes long.
 CHECK(value_of(fixture,"array<string> a={\"\xC3\",\"x\xC3\",\"abcdefgh\xC3\"};array<string> b={\"C\",\"xC\",\"abcdefghC\"};array<string> c={\"\xC3\",\"x\xC3\",\"abcdefgh\xC3\"};"
 "return a.find(\"C\")+\",\"+a.find(\"xC\")+\",\"+a.find(\"abcdefghC\")+\",\"+(a==b)+\",\"+(a==c)+\",\"+b.find(\"abcdefgh\xC3\")+\",\"+a.find(\"abcdefgh\xC3\");")=="-1,-1,-1,false,true,-1,2");

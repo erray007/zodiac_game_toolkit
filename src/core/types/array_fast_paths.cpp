@@ -278,7 +278,9 @@ const String* const* strings(const std::byte* data) noexcept
 {
 return reinterpret_cast<const String* const*>(data);
 }
-// String elements compare without a C runtime call per element (string_detail::same_text, see string.hpp).
+// String elements compare without a C runtime call per element (string_detail::same_bytes, see string.hpp).
+using string_detail::load_bytes;
+using string_detail::same_bytes;
 using string_detail::same_text;
 #if defined(ZODIAC_FIND_PLACEMENT_PAD)&&ZODIAC_FIND_PLACEMENT_PAD>0
 // Bench placement studies only (placement-study.yml sets ZODIAC_FIND_PLACEMENT_PAD through tests/bench's ZODIAC_BENCH_FIND_PAD; no preset
@@ -289,12 +291,51 @@ static_assert(ZODIAC_FIND_PLACEMENT_PAD%64==0);
 #else
 #define ZODIAC_FIND_STRING_PLACE gnu::aligned(64)
 #endif
-// The string search loop on its own 64-byte boundary: inlined into native_find, its placement shifted with unrelated code under
-// full LTO, and a change elsewhere (Task 5b's keys()) made array_find_string 19 % slower on an EPYC 7763 with identical code here.
+// element's text is needle, whose last bytes are wanted. Comparing those first settles most elements with one comparison: names of equal
+// length that are numbered or share a prefix differ at the end.
+template<class Word>
+[[gnu::always_inline]] inline bool equals_from_end(const String& element,std::string_view needle,Word wanted) noexcept
+{
+if(element.byte_length()!=static_cast<int>(needle.size()))[[unlikely]]return false;
+const char* const text=element.data();
+if(load_bytes<Word>(text+needle.size()-sizeof(Word))==wanted)[[unlikely]]return same_bytes(text,needle.data(),needle.size());
+return false;
+}
+// The first index in [start, count), which must not be empty, whose text is needle, or -1. needle has at least sizeof(Word) bytes.
+// Inline: the elements of needle's length are expected in the String object itself rather than in a heap block. Either is found.
+// The loop starts on a 64-byte boundary, and all an expected element runs of it lies within those 64 bytes, with one taken jump, the loop's
+// own, when the element has needle's length and another text; see find_string for why. The [[unlikely]] marks are what keeps the loop's
+// end at its end: without them LLVM puts it first and jumps into the loop, and such a loop gets the 32-byte boundary of every block that is
+// jumped to (cmake/ZodiacReleaseFlags.cmake), not this one. tests/check_find_string.cmake reads the result from a Windows release link.
+template<class Word,bool Inline>
+[[gnu::always_inline]] inline int find_text(const String* const* elements,std::uint32_t start,std::uint32_t count,std::string_view needle) noexcept
+{
+const Word wanted=load_bytes<Word>(needle.data()+needle.size()-sizeof(Word));
+std::uint32_t index=start;
+[[clang::code_align(64)]] do{
+const String& element=*elements[index];
+// Two calls with the same arguments, each with one storage known: a test inside one call would be a second jump for every element.
+if(element.is_inline()==Inline)[[likely]]{
+if(equals_from_end(element,needle,wanted))[[unlikely]]return static_cast<int>(index);
+}else if(equals_from_end(element,needle,wanted))return static_cast<int>(index);
+}while(++index!=count);
+return -1;
+}
+// The string search, a loop per needle size. One loop for every size had six jumps per element of 8 to 16 bytes, two of them taken, over two
+// 64-byte lines, and on the EPYC 7763 (Zen 3) it got slower twice without a change in its machine code, when other code moved it: by 19 %
+// after Task 5b's keys(), which is why the search is a function of its own on a 64-byte boundary, and by 16 % when it moved by 192 bytes with
+// the boundary kept (gate-replica 53123309953 and 53153677856). No other processor showed either. What in an address that processor minds
+// is not known, and no alignment fixes an address, so the loops are made short, to leave it little to mind.
 [[gnu::noinline,ZODIAC_FIND_STRING_PLACE]] int find_string(const String* const* elements,std::uint32_t start,std::uint32_t count,std::string_view needle) noexcept
 {
-for(std::uint32_t index=start;index<count;++index){
-if(same_text(elements[index]->bytes(),needle))return static_cast<int>(index);
+if(start>=count)return -1;
+if(needle.size()>static_cast<std::size_t>(String::inline_capacity))return find_text<std::uint64_t,false>(elements,start,count,needle);
+if(needle.size()>=8)return find_text<std::uint64_t,true>(elements,start,count,needle);
+if(needle.size()>=4)return find_text<std::uint32_t,true>(elements,start,count,needle);
+if(needle.size()>=2)return find_text<std::uint16_t,true>(elements,start,count,needle);
+if(needle.size()==1)return find_text<std::uint8_t,true>(elements,start,count,needle);
+[[clang::code_align(64)]] for(std::uint32_t index=start;index<count;++index){
+if(elements[index]->empty())return static_cast<int>(index);
 }
 return -1;
 }
