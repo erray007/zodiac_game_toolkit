@@ -37,6 +37,7 @@
 // - A funcdef that names itself or one declared later (cmake/patches/angelscript-later-funcdef.patch).
 // - The use of what a handle assignment gives (cmake/patches/angelscript-used-assignment.patch).
 // - An argument that a constructor cannot take, which is one error (cmake/patches/angelscript-constructor-argument.patch).
+// - A member that is gone when the destructor of an earlier one reads it (cmake/patches/angelscript-cleared-member.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -3256,4 +3257,68 @@ context->Release();
 }
 // A missing one is an error still.
 CHECK(errors_of("external shared funcdef state@ state(int);").contains("External shared entity 'state' not found"));
+}
+
+namespace {
+std::string g_said;
+// What a script says with say(), a function of the test that is there longer than its global variables, in "void main()" and when its module goes.
+// It is the same in every form.
+std::string said_until_the_end(const std::string& body)
+{
+std::string first;
+for(int form=0;form<3;++form){
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void say(const string&in)",asFUNCTION(+[](const zodiac::String& text){g_said.append(g_said.empty()?"":" ").append(text.bytes());}),asCALL_CDECL)>=0);
+asIScriptModule* const module=zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,body)[static_cast<std::size_t>(form)];
+g_said.clear();
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void main()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+context->Release();
+module->Discard();
+if(form==0)first=g_said;
+CHECK(g_said==first);
+}
+return first;
+}
+}
+
+TEST_CASE("the destructor of a member finds the later members of a global object gone when the game ends")
+{
+// Only half of the pointer to such a member was cleared, and the destructor used the rest of it: a crash. The members go from the last one to the first.
+const std::string types="final class item{string name=\"a name that does not fit into the string itself\";int k=3;void go(){k++;}}void take(item@ i){}void look(const item&in i){}void copy(string s){}\n";
+struct Case{std::string member,use;};
+for(const Case& item:{
+Case{"string late=\"a text that does not fit into the string itself\";","say(one.late);"},
+Case{"string late=\"a text that does not fit into the string itself\";","one.late+=\"more\";"},
+Case{"string late=\"a text that does not fit into the string itself\";","copy(one.late);"},
+Case{"string late=\"a text that does not fit into the string itself\";","say(\"\"+one.late.length());"},
+Case{"item late;","say(one.late.name);"},
+Case{"item late;","one.late.k++;"},
+Case{"item late;","one.late.go();"},
+Case{"item late;","item i=one.late;"},
+Case{"item late;","one.late=item();"},
+Case{"item late;","take(one.late);"},
+Case{"item late;","look(one.late);"},
+Case{"item@ late=item();","say(one.late.name);"},
+Case{"array<string> late={\"a text that does not fit into the string itself\"};","say(one.late[0]);"},
+Case{"array<item> late(2);","one.late.resize(5);"},
+}){
+CAPTURE(item.member);
+CAPTURE(item.use);
+// From outside, in a method of the object, and one object further in.
+CHECK(said_until_the_end(types+"final class first{~first(){say(\"\"+one.number);try{"+item.use+"say(\"used\");}catch{say(exception_info());}}}\n"
+"final class owner{first f;"+item.member+"int number=7;}owner one;void main(){}")=="7 Null pointer access");
+std::string inner=item.use;
+for(std::size_t at;(at=inner.find("one."))!=std::string::npos;)inner.erase(at,4);
+CHECK(said_until_the_end(types+"final class first{~first(){one.use();}}\n"
+"final class owner{first f;"+item.member+"int number=7;void use(){say(\"\"+number);try{"+inner+"say(\"used\");}catch{say(exception_info());}}}owner one;void main(){}")=="7 Null pointer access");
+std::string outer=item.use;
+for(std::size_t at=0;(at=outer.find("one.",at))!=std::string::npos;at+=8)outer.insert(at+4,"all.");
+CHECK(said_until_the_end(types+"final class first{~first(){try{"+outer+"say(\"used\");}catch{say(exception_info());}}}\n"
+"final class owner{first f;"+item.member+"}final class house{owner all;}house one;void main(){}")=="Null pointer access");
+}
+// A handle is null, and what was declared earlier is still there.
+CHECK(said_until_the_end(types+"final class first{~first(){say(one.late is null?\"null\":\"there\");say(one.early);}}\n"
+"final class owner{string early=\"early\";first f;item@ late=item();}owner one;void main(){}")=="null early");
 }

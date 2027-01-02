@@ -398,6 +398,7 @@ In which order they go, and what a destructor can keep:
 - If the item is in a ring with the enemy, for example because it has a handle to its owner, its destructor may already have run before the enemy's. It stays whole then too, but its destructor does not run a second time. In rare cases this happens to other items as well, when many destructors keep something and soon let it go again.
 - The same goes for an object that keeps itself from inside its own destructor: it stays whole, but its destructor has run and does not run again. Better do not rely on this.
 - An array is different when the destructor of one of its own objects keeps it: unless they are in a ring, the array is empty from then on, as its objects are going.
+- The object in a global variable goes before its members, and those go from the last one declared to the first. When the destructor of a member uses that variable, a string, array or object declared after the member is gone already, and using it gives the exception `Null pointer access`. Numbers are still there.
 - When each destructor in a line of objects keeps the next one for a moment, the line goes one object at a time, so a long line takes long.
 
 What their destructors can do:

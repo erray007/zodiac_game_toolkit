@@ -1,0 +1,19 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-late-globals.patch.
+
+A script object destroys its members from the last one to the first, and cleared the pointer to each with a 32-bit 0. On a 64-bit system half of the
+pointer was left. When the destructor of an earlier member read such a member through the global variable that the object is in, the script went on with
+that half and crashed. The whole pointer is cleared now, and the script gets "Null pointer access".
+
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -471,7 +471,7 @@
+ 					if( *ptr )
+ 					{
+ 						FreeObject(*ptr, propType, engine);
+-						*(asDWORD*)ptr = 0;
++						*ptr = 0; // Zodiac (altered source): all of it. A destructor of an earlier member can still read this one
+ 					}
+ 				}
+ 				else
