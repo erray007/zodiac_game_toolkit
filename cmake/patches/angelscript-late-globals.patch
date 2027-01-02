@@ -1,0 +1,30 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-loaded-templates.patch.
+
+A module that goes clears its global variables in the order of their declaration. When the destructor of an object in one of them put a handle into a
+variable that had been cleared before, nothing cleared that again: the object stayed in memory, its destructor never ran, and the engine warned of an
+"external reference to an object" in the module. The variables are cleared a second time now. Not more often, as a destructor can go on for ever.
+
+diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
+--- a/angelscript/source/as_module.cpp
++++ b/angelscript/source/as_module.cpp
+@@ -528,11 +528,15 @@
+ {
+ 	if( !m_isGlobalVarInitialized ) return;
+
+-	asCSymbolTableIterator<asCGlobalProperty> it = m_scriptGlobals.List();
+-	while( it )
++	// Zodiac (altered source): the second time for the variables that a destructor gave something to after they had been cleared
++	for( int pass = 0; pass < 2; pass++ )
+ 	{
+-		UninitializeGlobalProp(*it);
+-		it++;
++		asCSymbolTableIterator<asCGlobalProperty> it = m_scriptGlobals.List();
++		while( it )
++		{
++			UninitializeGlobalProp(*it);
++			it++;
++		}
+ 	}
+
+ 	m_isGlobalVarInitialized = false;

@@ -847,6 +847,26 @@ CHECK(notes==item.notes);
 }
 }
 
+TEST_CASE("what a destructor puts into a global variable that is declared earlier goes as well when the game ends")
+{
+// That variable had been cleared before, and nothing cleared it again.
+struct Case{std::string source;int destroyed;};
+for(const Case& item:{
+Case{"final class thing{~thing(){node_destroyed();}}final class owner{thing@ held=thing();~owner(){@keep=held;}}thing@ keep;owner one;void main(){}",1},
+// Three, and twice an object and its copy in the array.
+Case{"int more=2;final class thing{~thing(){node_destroyed();if(!(list is null)){@keep=list;if(more>0){--more;list.insert_last(thing());}}}}array<thing>@ keep;array<thing> list;void main(){list.resize(3);}",7},
+}){
+CAPTURE(item.source);
+g_destroyed=0;
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void node_destroyed()",asFUNCTION(node_destroyed),asCALL_CDECL)>=0);
+REQUIRE(fixture.run(item.source.c_str(),"void main()")==asEXECUTION_FINISHED);
+fixture.release_context();
+fixture.engine->GetModule("test")->Discard();
+CHECK(g_destroyed==item.destroyed);
+}
+}
+
 TEST_CASE("the destructors of the elements of a global array that is garbage collected find it gone when the game ends")
 {
 static std::string notes;
