@@ -970,8 +970,14 @@ const std::uint32_t index=insert_new(String(key),hash,stray);
 return entry(index).value;
 }
 
+bool Dictionary::copy_runs_script(int type_id) const noexcept
+{
+return (type_id&asTYPEID_MASK_OBJECT)&&!(type_id&asTYPEID_OBJHANDLE)&&type_id!=cache_->string_type_id;
+}
+
 bool Dictionary::set(const String& key,const void* ref,int type_id)
 {
+const Held held(copy_runs_script(type_id)?this:nullptr);
 DictionaryValue fresh;
 if(!fresh.make(ref,type_id,*cache_))return false;
 // fresh receives the previous value, released when it goes out of scope.
@@ -1019,6 +1025,7 @@ return true;
 
 void Dictionary::clear() noexcept
 {
+const Held held(this);
 // First every entry is unlinked, so script code run by the releases below finds an empty, consistent dictionary (and may
 // fill it again); the unlinked entries are marked pending and released one by one.
 ++generation_;
@@ -1101,6 +1108,7 @@ insert_new(std::move(item.key),hash,value);
 bool Dictionary::assign(const Dictionary& other)
 {
 if(this==&other)return true;
+const Held held(this);
 // A snapshot of other without running script code; script objects stored by value are held by reference and copied
 // afterwards, when script code changing other can no longer affect the copy.
 Dictionary copy(*cache_);
@@ -1682,6 +1690,7 @@ bool Dictionary::deserialize(std::string_view text)
 {
 Dictionary parsed(*cache_);
 if(!DictionaryReader(text,*cache_).read(parsed))return false;
+const Held held(this);
 commit(parsed);
 return true;
 }
@@ -2107,6 +2116,7 @@ remember_largest(largest==no_entry?index:largest);
 
 bool Dictionary::set_sorted(const String& key,const void* ref,int type_id)
 {
+const Held held(copy_runs_script(type_id)?this:nullptr);
 DictionaryValue fresh;
 if(!fresh.make(ref,type_id,*cache_))return false;
 // fresh receives the previous value, released when it goes out of scope.

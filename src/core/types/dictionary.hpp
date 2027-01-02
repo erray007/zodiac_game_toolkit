@@ -225,6 +225,8 @@ void set(const String& key,double value);
 // Stores value under key; value receives what the entry held before (released by the caller after the table is
 // consistent).
 void put(const String& key,DictionaryValue& value);
+// Whether storing a value of this type may run script code: one of the script's objects by value, or an array of them, is copied.
+bool copy_runs_script(int type_id) const noexcept;
 // Reads key's value into out as type_id; false when key is missing or its value does not read as type_id. out is the slot
 // the engine would hand over (see the contract): on false a primitive, an enum or a POD value type without a default
 // constructor holds its zero default and a handle holds null (written over without a release), while an object out is

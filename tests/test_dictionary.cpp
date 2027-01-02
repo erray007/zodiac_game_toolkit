@@ -1518,3 +1518,26 @@ fixture.engine->GetGCStatistics(&live);
 CHECK(live==0);
 CHECK(g_boxes==0);
 }
+
+TEST_CASE("script code that a method of a dictionary runs may drop the last handle to the dictionary")
+{
+// The method went on with a destroyed dictionary (AddressSanitizer sees it in CI). The collector holds each dictionary too, so it is asked to let go.
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void collect()",asFUNCTION(+[](){asGetActiveContext()->GetEngine()->GarbageCollect(asGC_FULL_CYCLE);}),asCALL_CDECL)>=0);
+const std::string declarations=R"(
+bool armed=false;dictionary@ table;dictionary@ other;
+final class thing{string name="a name that does not fit into the string itself";
+thing(){}thing(const thing&in o){drop();name=o.name;}~thing(){drop();}thing& opAssign(const thing&in o){drop();name=o.name;return this;}
+}
+bool less(const string&in a_key,const dictionary_value&in a,const string&in b_key,const dictionary_value&in b){drop();return a_key<b_key;}
+void drop(){if(armed){armed=false;@table=null;@other=null;collect();}}
+void fill(){@table=dictionary();@other=dictionary();for(int i=0;i<20;++i){table["k"+i]=thing();other["o"+i]=thing();}}
+)";
+for(const std::string code:{"table.set(\"k1\",seven);","table.set(\"new\",seven);","table[\"k1\"]=seven;","table[\"new\"]=seven;","table.set_sorted(\"k1\",seven);","table.set_sorted(\"new\",seven);",
+"table.set(\"k1\",1);","table[\"k1\"]=1;","table.set_sorted(\"k1\",1);","table.set(\"k1\",2.5);","table.set(\"k1\",\"text\");",
+"table.remove(\"k1\");","table.clear();","table=other;","table.deserialize(\"zodiac-dictionary 1\\nint64 \\\"a\\\" 1\\n\");","table.sort(less);",
+"dictionary@ copy=table.clone();","dictionary copy=table;","thing value;table.get(\"k1\",value);","table[\"k2\"]=table[\"k1\"];"}){
+CAPTURE(code);
+CHECK(value_of(fixture,"fill();thing seven;armed=true;"+code+"return \"\"+(table is null)+armed;",declarations)=="truefalse");
+}
+}

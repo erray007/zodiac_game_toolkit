@@ -712,3 +712,76 @@ fixture.release_context();
 // Left to the engine's shutdown, every node of every cycle is still destroyed.
 CHECK(g_destroyed==150);
 }
+
+TEST_CASE("script code that a method of an array runs may drop the last handle to the array and to the other one")
+{
+// The method went on with a destroyed array (AddressSanitizer sees it in CI).
+const std::string head=R"(
+bool armed=false;
+final class thing{string name="a name that does not fit into the string itself";
+thing(){drop();}thing(int n){name+=n;}thing(const thing&in o){drop();name=o.name;}~thing(){drop();}
+thing& opAssign(const thing&in o){drop();name=o.name;return this;}
+int opCmp(const thing&in o) const{drop();return name<o.name?-1:1;}
+bool opEquals(const thing&in o) const{drop();return name==o.name;}
+}
+bool less(const thing&in a,const thing&in b){drop();return a.name<b.name;}
+array<thing>@ list;array<thing>@ other;
+void drop(){if(armed){armed=false;@list=null;@other=null;}}
+string main(){@list=array<thing>={thing(3),thing(1),thing(2)};@other=array<thing>={thing(3),thing(1),thing(4)};thing seven(7);string result;armed=true;
+)";
+ScriptFixture fixture;
+struct Case{std::string code,result;};
+for(const Case& item:{
+Case{"list.insert_last(seven);",""},
+Case{"list.insert_last(list[0]);",""},
+Case{"list.insert_at(0,list[2]);",""},
+Case{"list.insert_at(1,other);",""},
+Case{"list.insert_at(1,list);",""},
+Case{"list.sort();",""},
+Case{"list.sort_descending();",""},
+Case{"list.sort(less);",""},
+Case{"result=\"\"+list.find(seven);","-1"},
+Case{"result=\"\"+list.contains(seven);","false"},
+Case{"result=\"\"+(list==other);","false"},
+Case{"list=other;",""},
+Case{"list[0]=other[1];",""},
+Case{"list.resize(40);",""},
+Case{"list.resize(1);",""},
+Case{"list.clear();",""},
+Case{"list.remove_at(1);",""},
+Case{"list.remove_last();",""},
+Case{"list.remove_range(0,2);",""},
+Case{"array<thing> part=list.slice(1);result=\"\"+part.length()+part[0].name.length();","248"},
+Case{"array<thing> copy=list;result=\"\"+copy.length()+copy[2].name.length();","348"},
+}){
+CAPTURE(item.code);
+REQUIRE(fixture.run((head+item.code+"return result+(list is null)+(other is null)+armed;}").c_str(),"string main()")==asEXECUTION_FINISHED);
+CHECK(fixture.returned_string()==item.result+"truetruefalse");
+}
+}
+
+TEST_CASE("the destructors of the elements of a global array find it empty when the game ends")
+{
+// They got elements that were destroyed already, and destroyed the array again through a handle to it.
+struct Case{std::string use;int destroyed;};
+for(const Case& item:{
+Case{"g_sum+=list.length();",3},
+Case{"list.resize(0);list.clear();",3},
+Case{"foreach(auto entry:list)g_sum+=entry.name.length();",3},
+Case{"array<thing>@ again=list;g_sum+=again.length();@again=null;",3},
+// What they add goes as well: twice an object, its copy in the array and one that resize makes.
+Case{"if(more>0){--more;list.insert_last(thing());list.resize(list.length()+1);}",9},
+}){
+CAPTURE(item.use);
+g_destroyed=0;
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void node_destroyed()",asFUNCTION(node_destroyed),asCALL_CDECL)>=0);
+const std::string source="int g_sum=0;int more=2;final class thing{string name=\"a name that does not fit into the string itself\";~thing(){node_destroyed();"+item.use+"}}\n"
+"array<thing> list;void main(){list.resize(3);}";
+REQUIRE(fixture.run(source.c_str(),"void main()")==asEXECUTION_FINISHED);
+fixture.release_context();
+CHECK(g_destroyed==0);
+fixture.engine->GetModule("test")->Discard();
+CHECK(g_destroyed==item.destroyed);
+}
+}

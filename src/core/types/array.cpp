@@ -545,8 +545,20 @@ ZODIAC_STEP_IF(timed,string_free);
 }else if(has_objects()){
 asIScriptEngine* owner=engine();
 asITypeInfo* element_type=sub_type();
-for(std::uint32_t index=0;index<count_;++index){
-if(void* pointer=load_pointer(slot(index)))owner->ReleaseScriptObject(pointer,element_type);
+// The elements' destructors can still use the array when it is a global variable and the game ends. They find it empty, and a handle to it that
+// they drop does not destroy it again.
+ref_count_=1;
+while(count_){
+std::byte* const elements=data_;
+const std::uint32_t count=count_;
+heap::resized(static_cast<std::size_t>(capacity_)*element_size_,0);
+data_=nullptr;
+count_=0;
+capacity_=0;
+for(std::uint32_t index=0;index<count;++index){
+if(void* pointer=load_pointer(elements+static_cast<std::size_t>(index)*element_size_))owner->ReleaseScriptObject(pointer,element_type);
+}
+heap::release(elements);
 }
 }
 heap::resized(static_cast<std::size_t>(capacity_)*element_size_,0);
@@ -917,6 +929,7 @@ void* local[local_size];
 void** removed=count<=local_size?local:static_cast<void**>(heap::allocate(static_cast<std::size_t>(count)*sizeof(void*)));
 if(!removed){
 // Without memory for the list the slots are cleared and released in place, the add-on's order.
+const Held held(this);
 for(std::uint32_t index=0;index<count;++index){
 void* pointer=load_pointer(slot(first+index));
 store_pointer(slot(first+index),nullptr);
@@ -978,6 +991,7 @@ return;
 }
 if(!grow(target))return;
 // One object at a time, each added once it exists: constructors may run script code that uses the array.
+const Held held(kind_==Kind::object?this:nullptr);
 asIScriptEngine* owner=engine();
 asITypeInfo* element_type=sub_type();
 while(count_<target){
@@ -1026,6 +1040,8 @@ if(count)std::memcpy(data_,other.data_,static_cast<std::size_t>(count)*element_s
 count_=count;
 return *this;
 }
+const Held held(kind_==Kind::string?nullptr:this);
+const Held other_held(kind_==Kind::string?nullptr:&other);
 asIScriptEngine* owner=engine();
 asITypeInfo* element_type=sub_type();
 if(cache_&&cache_->assigned&&(cache_->unassignable||(cache_->assigned->GetFlags()&asOBJ_SCRIPT_NOT_ASSIGNABLE))&&other.raise_unassignable())return *this;
@@ -1053,6 +1069,8 @@ if(native())return native_equals(other);
 if(!count_)return true;
 // Like find: elements without opEquals or opCmp cannot be compared.
 if(!check_compare(true))return false;
+const Held array_held(this);
+const Held other_held(&other);
 const BusyGuard busy(busy_,searched_error);
 const BusyGuard other_busy(other.busy_,searched_error);
 asITypeInfo* held=kind_==Kind::handle?sub_type():nullptr;
@@ -1070,6 +1088,7 @@ raise(index_error);
 return;
 }
 // The new element is made before the array moves: value may be one of its own elements.
+const Held held(kind_==Kind::object?this:nullptr);
 alignas(8) std::byte element[8];
 if(!store_copy(element,value))return;
 const auto at=std::min(static_cast<std::uint32_t>(index),count_);
@@ -1098,6 +1117,8 @@ if(!copies){
 raise(memory_error);
 return;
 }
+const Held held(kind_==Kind::object?this:nullptr);
+const Held values_held(kind_==Kind::object?&values:nullptr);
 std::uint32_t made=0;
 bool failed=false;
 for(;made<count&&made<values.count_;++made){
@@ -1181,6 +1202,7 @@ if(native())return native_find(value,static_cast<std::uint32_t>(start));
 if(!check_compare(true))return -1;
 // A handle parameter is the address of the handle.
 void* needle=kind_==Kind::handle?load_pointer(value):const_cast<void*>(value);
+const Held array_held(this);
 const BusyGuard busy(busy_,searched_error);
 asITypeInfo* held=kind_==Kind::handle?sub_type():nullptr;
 ScriptCalls calls(engine(),unfinished_error);
@@ -1247,6 +1269,7 @@ bool ScriptArray::sort_with_calls(asIScriptFunction* less,bool descending) noexc
 {
 const std::uint32_t count=count_;
 if(count<2)return true;
+const Held held(this);
 // The sort runs on copies of the slots, so the array stays whole for the garbage collector and for the compare, which
 // may read it. The array is busy meanwhile (no element can be destroyed) and handles are counted for the duration, so a
 // compare that replaces handles cannot free them either.
@@ -1325,6 +1348,7 @@ return nullptr;
 const auto first=static_cast<std::uint32_t>(start);
 const std::uint32_t rest=count_-first;
 const std::uint32_t size=count==-1?rest:std::min(static_cast<std::uint32_t>(count),rest);
+const Held held(kind_==Kind::object?this:nullptr);
 ScriptArray* result=allocate(type_);
 if(!result)return nullptr;
 if(!result->set_capacity(size)){

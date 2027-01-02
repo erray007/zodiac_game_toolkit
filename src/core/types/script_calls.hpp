@@ -46,6 +46,24 @@ constexpr int context_pool_limit=8;
 void install_context_pool(asIScriptEngine* engine);
 std::uint64_t context_pool_created(asIScriptEngine* engine) noexcept;
 
+// Keeps a counted object alive in a function that uses it again after script code has run: a constructor, a destructor or a comparison can
+// drop the last handle to the array or dictionary whose method runs it. AngelScript holds the object of a method only for script classes.
+template<class T> class Held{
+public:
+explicit Held(const T* object) noexcept:object_(object)
+{
+if(object_)object_->add_ref();
+}
+~Held()
+{
+if(object_)object_->release();
+}
+Held(const Held&)=delete;
+Held& operator=(const Held&)=delete;
+private:
+const T* object_;
+};
+
 class ScriptCalls {
 public:
 ScriptCalls(asIScriptEngine* engine,const char* unfinished) noexcept:engine_(engine),unfinished_(unfinished)
