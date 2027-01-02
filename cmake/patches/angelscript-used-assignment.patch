@@ -1,0 +1,37 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-later-funcdef.patch.
+
+An assignment such as show((@h = thing())) released the temporary handle of its right side as soon as h was set. When the destructor of the object that h
+had before set h again, that was the last handle to the new object, and show() got an object that was freed.
+
+The temporary handle is now released when the value of the assignment has been used. It is the same release at a later place, so nothing is slower. An
+assignment that is a statement of its own releases it at once, as before. Only b ? (@h = thing()) : (@i = thing()) has more code: it gets a temporary
+handle of its own, where the compiler took the object for the place of a handle before, and the script crashed.
+
+A right side that is a global variable, a member or an element had such a temporary handle already. Only a local variable has none, and needs none: it keeps
+the object itself, and no destructor can change it.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -10671,7 +10671,19 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+
+ 			PerformAssignment(&lctx->type, &rctx->type, &ctx->bc, opNode);
+
+-			ReleaseTemporaryVariable(rctx->type, &ctx->bc);
++			// Zodiac (altered source): the destructor of the object that the handle had before can change the handle again, so what the right side
++			// made lives until the value of the assignment has been used. An assignment that the compiler adds has no expression of its own
++			if( rctx->type.isTemporary && opNode != lexpr && !IsStatement(opNode->parent) )
++			{
++				asSDeferredParam defer;
++				defer.argNode = 0;
++				defer.argType = rctx->type;
++				defer.argInOutFlags = asTM_INOUTREF;
++				defer.origExpr = 0;
++				ctx->deferredParams.PushLast(defer);
++			}
++			else
++				ReleaseTemporaryVariable(rctx->type, &ctx->bc);
+
+ 			ctx->type = lctx->type;
+

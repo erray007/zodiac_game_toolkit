@@ -35,6 +35,7 @@
 // - An output argument that is an object with a handle to it (cmake/patches/angelscript-output-object.patch).
 // - The call of what a virtual property gives (cmake/patches/angelscript-called-property.patch).
 // - A funcdef that names itself or one declared later (cmake/patches/angelscript-later-funcdef.patch).
+// - The use of what a handle assignment gives (cmake/patches/angelscript-used-assignment.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -2661,6 +2662,112 @@ REQUIRE(module->Build()>=0);
 module->Discard();
 fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
 CHECK(the_lives.times_destroyed==std::vector<int>{1});
+}
+}
+
+TEST_CASE("what a handle assignment gives lives while it is used, also when a destructor sets the handle again")
+{
+// The destructor of the object that the handle had sets the handle again. That was the only one to the new object, which the expression went on to use.
+const std::string head=R"(
+int g_alive=0;
+bool g_again=false;
+final class part{
+int n;string name;
+part(int k){n=k;name=text(k);++g_alive;}
+~part(){--g_alive;n=-1;name="gone";if(g_again){g_again=false;set_all();}}
+int add(int k){return n+k;}
+part@ self(){return this;}
+int opIndex(int k){return n+k;}
+}
+final class holder{part@ m;part@ kept;part@ v{get{return kept;}set{@kept=value;}}}
+part@ g;part@ g_other;holder g_holder;array<part@> g_list(1);array<int> g_numbers={10,11,12,13,14,15,16};
+void set_all(){@g=part(9);@g_holder.m=part(9);@g_holder.kept=part(9);@g_list[0]=part(9);}
+part@ made(){return part(5);}
+int thrown(){return g_numbers[7];}
+int set_now(){set_all();return 1;}
+void show(part@ p){note(""+number_in(p.name));}
+void show_in(const part@&in p){note(""+number_in(p.name));}
+void show_object(const part&in p){note(""+number_in(p.name));}
+void change(part&inout p){p.n+=1;note(p.n+","+number_in(p.name));}
+void among(int a,part@ p,const string&in t,part@ q){note(a+","+number_in(p.name)+","+number_in(t)+","+number_in(q.name));}
+)";
+struct Use{std::string code,notes;};
+const Use uses[]={
+{"show((VALUE));","5"},
+{"show_in((VALUE));","5"},
+{"show_object((VALUE).self());","5"},
+{"change((VALUE));","6,5"},
+{"among(1,(VALUE),text(2),part(3));","1,5,2,3"},
+{"among(1,part(3),text(2),(VALUE));","1,3,2,5"},
+{"among(set_now(),(VALUE),text(2),(VALUE));","1,5,2,5"},
+{"note(number_in((VALUE).name)+\",\"+(VALUE).add(1));","5,6"},
+{"note(\"\"+(VALUE).add(set_now()));","6"},
+// A chain of assignments, each of which gives its value to the next one.
+{"@g_other=VALUE;show(g_other);","5"},
+{"part@ l;@l=@g_other=VALUE;show(l);show(g_other);","5 5"},
+{"part@ l=(VALUE);show(l);","5"},
+{"array<part@> l={(VALUE),(VALUE)};show(l[0]);show(l[1]);","5 5"},
+{"dictionary l;@l[\"a\"]=(VALUE);show(cast<part>(l[\"a\"]));","5"},
+// Conditions.
+{"if((VALUE).add(0)==5)note(\"yes\");","yes"},
+{"int k=0;while((VALUE) !is null&&k<2)++k;note(\"\"+k);","2"},
+{"int k=0;do ++k;while((VALUE).add(0)==5&&k<2);note(\"\"+k);","2"},
+{"for(int k=0;(VALUE).add(k)<7;++k)note(\"\"+k);","0 1"},
+{"show(yes()?(VALUE):part(3));show(no()?part(3):(VALUE));","5 5"},
+// With an assignment on both sides the condition took the new object for the place of a handle: a crash, without any destructor.
+{"part@ l=yes()?(VALUE):(VALUE);show(l);show(no()?(VALUE):(VALUE));","5 5"},
+{"note(\"\"+(yes()&&(VALUE).add(0)==5)+(no()||(VALUE).add(0)==5));","truetrue"},
+{"switch((VALUE).add(0)){case 5:note(\"five\");break;default:note(\"other\");}","five"},
+// An index, and an object that is indexed.
+{"note(g_numbers[(VALUE).add(0)]+\",\"+(VALUE)[2]);","15,7"},
+// What a function returns.
+{"show(given());show(given_member());note(\"\"+given_number());","5 5 5"},
+// An exception between the assignment and its use, or while the value is used.
+{"try{among(thrown(),(VALUE),text(2),part(3));}catch{note(\"caught\");}","caught"},
+{"try{among(1,(VALUE),text(thrown()),(VALUE));}catch{note(\"caught\");}","caught"},
+{"try{note(\"\"+(VALUE).add(thrown()));}catch{note(\"caught\");}","caught"},
+{"try{part@ l=(VALUE).self().self();l.name+=text(l.n+thrown());}catch{note(\"caught\");}","caught"},
+{"part@ none;try{(VALUE).self().name=none.name;}catch{note(\"caught\");}","caught"},
+};
+const auto with=[](std::string text,const std::string& name,const std::string& value){
+for(std::size_t at;(at=text.find(name))!=std::string::npos;)text.replace(at,name.size(),value);
+return text;
+};
+for(const std::string place:{"g","g_holder.m","g_list[0]"})for(const std::string right:{"part(5)","made()","(part(5))","@g_other=part(5)"}){
+const std::string value="@"+place+"="+right;
+std::string body=head+"part@ given(){return (VALUE);}part@ given_member(){return (VALUE).self();}int given_number(){string t=text(1);return (VALUE).n;}\nvoid main(){set_all();\n";
+std::string notes;
+for(const Use& use:uses){
+body+="g_again=true;{"+use.code+"}\n";
+notes+=use.notes+" ";
+}
+// Every object is destroyed once.
+body+="g_again=false;set_all();@g_other=null;note(\"alive \"+g_alive);}";
+expect(with(body,"VALUE",value),notes+"alive 4");
+}
+// Assigning a virtual property gives no value.
+expect(head+"void main(){set_all();g_again=true;@g_holder.v=part(5);show(g_holder.v);g_again=true;@g_holder.v=@g=part(5);show(g_holder.v);show(g);"
+"g_again=true;try{@g_list[thrown()]=@g=part(5);}catch{note(\"caught\");}show(g);set_all();note(\"alive \"+g_alive);}","9 5 9 caught 9 alive 4");
+// The object was there before, and the destructor takes away every other handle to it. A local variable keeps it.
+for(const std::string right:{"g_other","g_holder.m","g_holder.v","g_list[0]","cast<part>(g_other)","(yes()?g_other:g_holder.m)","l"}){
+const std::string script=R"(
+bool g_again=false;
+final class part{string name;part(int k){name=text(k);}~part(){name="gone";if(g_again){g_again=false;@g=part(9);clear();}}part@ self(){return this;}}
+final class holder{part@ m;part@ v{get{return m;}}}
+part@ g;part@ g_other;holder g_holder;array<part@> g_list;
+void clear(){@g_other=null;@g_holder.m=null;g_list.resize(0);}
+void start(){g_again=false;@g=part(1);@g_other=@g_holder.m=part(5);g_list={g_other};g_again=true;}
+void show(part@ p){note(""+number_in(p.name));}
+void main(){
+part@ l=part(5);part@ k;
+start();show((VALUE));
+start();note(""+number_in((VALUE).name));
+start();note(""+number_in((VALUE).self().name));
+start();@k=VALUE;show(k);
+start();VALUE;show(g);
+}
+)";
+expect(with(script,"VALUE","@g="+right),"5 5 5 5 9");
 }
 }
 
