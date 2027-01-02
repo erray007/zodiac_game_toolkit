@@ -43,6 +43,7 @@
 // - A comparison of a handle with the result of a void function, which is an error (cmake/patches/angelscript-compared-void.patch).
 // - A member of an object from a handle in parentheses (cmake/patches/angelscript-handle-member.patch).
 // - What the destructor of a member puts into a later handle of the same object (cmake/patches/angelscript-filled-handle.patch).
+// - A function handle to a method of an object that a destructor lets go of meanwhile (cmake/patches/angelscript-delegate-object.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -3478,4 +3479,45 @@ for(std::size_t at;(at=code.find("L."))!=std::string::npos;)code.replace(at,1,le
 expect(head+code+"}","533-24 9 15 3truefalsetruefalse newer!newertrue 34falsetruetrue 5size 932 52");
 }
 expect(head+"note(\"\"+((@g=made(5)).id+q.id)+((@made(6)).id+1));(@g=made(5)).id=7;note(\"\"+g.id);}","87 7");
+}
+
+TEST_CASE("a function handle holds its object from the start, also when a destructor lets go of the object while the handle is made")
+{
+// The garbage collector does a little of its work when a function handle is made, before that held the object. The handle then led to freed memory.
+for(const std::string handle:{"callback(target.hit)","made_by_host()"}){
+CAPTURE(handle);
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterFuncdef("void callback()")>=0);
+REQUIRE(fixture.engine->RegisterGlobalFunction("callback@ made_by_host()",asFUNCTION(+[]{
+asIScriptModule* const module=asGetActiveContext()->GetFunction()->GetModule();
+void* const target=*static_cast<void**>(module->GetAddressOfGlobalVar(module->GetGlobalVarIndexByName("target")));
+return module->GetEngine()->CreateDelegate(module->GetTypeInfoByName("player")->GetMethodByName("hit"),target);
+}),asCALL_CDECL)>=0);
+for(asIScriptModule* module:zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,R"(
+int living=0,let_go=0,lost=0,hits=0;
+final class player{string name="a name that does not fit into the string itself";player(){++living;}~player(){--living;}void hit(){if(name.length()==47)++hits;}}
+class enemy{enemy@ friend;~enemy(){@target=null;}}
+player@ target;
+void main()
+{
+for(int i=0;i<20000;++i){
+{enemy a;enemy b;@a.friend=b;@b.friend=a;}
+if(target is null)@target=player();
+callback@ handle=)"+handle+R"(;
+if(target is null)++let_go;
+if(living==0)++lost;
+else handle();
+}
+}
+)")){
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void main()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+context->Release();
+const auto value=[&](const char* name){return *static_cast<int*>(module->GetAddressOfGlobalVar(module->GetGlobalVarIndexByName(name)));};
+CHECK(value("let_go")>0);
+CHECK(value("lost")==0);
+CHECK(value("hits")==20000);
+}
+}
 }

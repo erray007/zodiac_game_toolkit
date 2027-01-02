@@ -1,0 +1,38 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-filled-handle.patch.
+
+A function handle to a method, a delegate, was given to the garbage collector as soon as it was constructed, before it held the object of the method. The
+collector does a little of its work with each new object. When it called a destructor that let go of the last handle to that object, the object was
+destroyed, and the function handle led to freed memory.
+
+The delegate takes the object and the method first now, and then goes to the collector. Scripts, bytecode and asIScriptEngine::CreateDelegate all make
+their delegates in this one function.
+
+diff --git a/angelscript/source/as_scriptfunction.cpp b/angelscript/source/as_scriptfunction.cpp
+--- a/angelscript/source/as_scriptfunction.cpp
++++ b/angelscript/source/as_scriptfunction.cpp
+@@ -181,8 +181,13 @@
+ 	// The delegate shouldn't have a function id and is not added to the engine->scriptFunctions
+ 	asCScriptFunction *delegate = asNEW(asCScriptFunction)(static_cast<asCScriptEngine*>(func->GetEngine()), 0, asFUNC_DELEGATE);
+ 	if( delegate )
++	{
+ 		delegate->MakeDelegate(func, obj);
+
++		// Zodiac (altered source): only now that it holds the object. The GC may destroy others first, and their destructors may let go of this object
++		delegate->engine->gc.AddScriptObjectToGC(delegate, &delegate->engine->functionBehaviours);
++	}
++
+ 	return delegate;
+ }
+
+@@ -378,10 +383,6 @@
+
+ 	if( funcType == asFUNC_SCRIPT )
+ 		AllocateScriptFunctionData();
+-
+-	// Notify the GC of delegates
+-	if( funcType == asFUNC_DELEGATE )
+-		engine->gc.AddScriptObjectToGC(this, &engine->functionBehaviours);
+ }
+
+ void asCScriptFunction::AllocateScriptFunctionData()
