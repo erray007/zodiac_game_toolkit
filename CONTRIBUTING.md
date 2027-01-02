@@ -46,7 +46,7 @@ Run only the tests whose names match a pattern, for example the host tests:
 - Only plain C types may cross the plugin ABI. Never put C++ types such as std::string in plugin.h.
 - plugin.h is append-only. Never reorder, remove or change existing entries, only add new ones at the end.
 - Every message the program prints or speaks is one plain line, so a screen reader reads it cleanly.
-- Platform specific code lives only in src/platform/<os>/.
+- Platform specific code belongs in src/platform/<os>/, and in src/window where it concerns the game's window, the keyboard or the clipboard. Some older files elsewhere, such as src/core/text.cpp, hold small parts of it.
 
 ## Documentation
 

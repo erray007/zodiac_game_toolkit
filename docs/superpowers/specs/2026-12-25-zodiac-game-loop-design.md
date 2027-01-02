@@ -62,7 +62,7 @@ The owner is blind and ports games from BGT and NVGT. The loops they already wri
 Two parts, each testable alone:
 
 - **The scheduler** (`src/core`) owns the coroutines and decides who runs next and when to sleep. It knows no window; it gets a clock and an event source, so tests can drive it with a fake clock.
-- **The window layer** (`src/platform`) wraps SDL3 behind a small interface of our own. No SDL type leaves it, so the library can be replaced without touching the core or any script.
+- **The window layer** (`src/window`) wraps SDL3 behind a small interface of our own. No SDL type leaves it, so the library can be replaced without touching the core or any script.
 
 One turn of the loop:
 
@@ -208,3 +208,16 @@ Decided while building it (the contract is in `src/core/loop/watchdog.hpp`):
 - How a context is reused between short coroutines.
 - How the watchdog finds the line, within section 9.
 - The order of the work and the size of the tasks.
+
+## 13. Decided later
+
+These points came after the approval and go before what the sections above say. The pages in `docs/api` describe the behaviour in full; the progress file `docs/superpowers/progress/2026-12-25-zodiac-game-loop.md` has the reasons.
+
+- **`on_exit`** (owner, 2026-12-26): a script may declare `void on_exit()`, and Zodiac calls it when the game ends, to save for example. It cannot wait or start coroutines. See "Saving at the end with on_exit" in `docs/api/loop.md`.
+- **A stop from outside** ends the game as `exit` does, also in a loop that never waits, and `on_exit` runs: SIGTERM, SIGINT, SIGHUP and SIGPIPE on Linux, Ctrl+C, Ctrl+Break and closing the console on Windows. A second stop ends the game at once. See "When a game is stopped from outside" in `docs/api/loop.md`.
+- **Exit codes** (adds to 8.3): a stopped game ends with the code the system gives to a stopped program, not with one from 0 to 255. What ends the game first decides the code. See "The exit code of a game" in `docs/api/loop.md`.
+- **The order at the end** (replaces "in today's order" in 8.3): the coroutines are cancelled, the local objects of `main` go, `on_exit` runs, the window closes, the objects in global variables go, the modules shut down. When `main` returns by itself, its local objects go first. See "What happens at the end of a game" in `docs/api/loop.md`.
+- **Garbage collection in the loop**: one turn of the loop (section 7) also looks for objects that hold each other in a ring, in the time before the next deadline, or in up to a fifth of the time when there is none to spare. Without it, a game that runs for days used more and more memory. So the objects of a finished coroutine (8.2) go at once only when they cannot be part of a ring. See "When objects go" in `docs/api/loop.md`.
+- **Where waiting is impossible** (adds to 8.1): also in `on_exit` and in a class's destructor. See "Where waiting is impossible" in `docs/api/loop.md`.
+- **The clipboard** (adds to 8.4): `clipboard_set_text` also refuses text that is not valid UTF-8. See `docs/api/window.md`.
+- **Changes to the language itself**, made along the way by patches to AngelScript: a copy of an object that cannot be copied is a compile error ("About arrays" in `docs/api/array.md`), and the members of a class start as they are declared, before the constructor's code (`docs/api/classes.md`). `THIRD_PARTY_LICENSES` lists every patch.
