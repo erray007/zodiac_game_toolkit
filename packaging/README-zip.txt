@@ -11,7 +11,7 @@ modules        The modules your games can use.
 include        The header files for writing your own modules.
 docs           The manual: open docs\index.html in your browser. The same pages are there as Markdown (.md) text files.
 examples       Two example projects: examples\hello, the empty project zodiac new makes, and examples\loop_demo, a small game to learn from.
-LICENSE, THIRD_PARTY_LICENSES   The license of Zodiac and of the software it contains.
+LICENSE, THIRD_PARTY_LICENSES   The license of Zodiac and of the software it contains. Ship a copy of THIRD_PARTY_LICENSES with every game you release; the page "Releases and patches" of the manual says why.
 
 Memory and Windows versions
 ---------------------------

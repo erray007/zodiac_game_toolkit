@@ -6,6 +6,7 @@ How `zodiac build` packs a game for players, what to ship, what to back up, and 
 
 - [What a release holds](#what-a-release-holds)
 - [Shipping a game](#shipping-a-game)
+- [Licence texts to ship](#licence-texts-to-ship)
 - [The .zodiac folder and its backup](#the-zodiac-folder-and-its-backup)
 - [How safe the pack is](#how-safe-the-pack-is)
 - [Starting a release](#starting-a-release)
@@ -41,6 +42,25 @@ A module may need a library that exists only as a DLL, such as BASS or FMOD: put
 With [[build.sign] command](project-file.md#buildsign-command), the build signs the executable (pack included) and every DLL it ships.
 
 On Windows 10 version 2004 and later, a release (and the kit's `zodiac` command) uses Windows' Segment Heap, a faster memory manager for programs that make many small allocations. Older Windows silently keeps its classic heap, and the game runs on it unchanged.
+
+[Back to contents](#contents)
+
+## Licence texts to ship
+
+Every game built with the kit has software by others inside its executable. Some of their licences allow that only when their text comes along with the game.
+
+So copy the file `THIRD_PARTY_LICENSES` from the kit's own folder into the release folder, next to `<game>.exe`, and ship it unchanged. `zodiac build` does not do this for you. A later build leaves the file there, unless you delete the release folder yourself.
+
+- The file holds the licence texts of the software that the kit puts into a game, and its first list says what is in every game.
+- Licences that ask for their text in every copy of the program are, for example, those of Monocypher, toml++ and the MinGW-w64 runtime, which are in every game.
+- SDL is in every game that has the window. It brings code by others, such as yuv2rgb, whose licence asks for the same. A game that [leaves the window out](window.md#leaving-the-window-out) has no SDL in it, but still needs the file for the rest.
+- The file also names software that is only in the kit's tools, such as the linker. That does no harm in your game.
+- Zodiac's own licence, in the file `LICENSE`, does not ask you to ship its text or to name Zodiac in your game.
+
+Modules are not covered by that file:
+
+- [zodiac modules](command-line.md#zodiac-modules) lists the licence each module states for itself. Look up what it asks for.
+- A module can use other libraries, inside it or as a DLL next to it. Each has a licence of its own, which says what you may do and which texts to ship. Read it before you release the game.
 
 [Back to contents](#contents)
 
