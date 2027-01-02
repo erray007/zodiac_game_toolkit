@@ -40,6 +40,7 @@
 // - A member that is gone when the destructor of an earlier one reads it (cmake/patches/angelscript-cleared-member.patch).
 // - A condition with a handle assignment on both sides (cmake/patches/angelscript-assigned-condition.patch).
 // - An object that the destructor of its member keeps (cmake/patches/angelscript-kept-owner.patch).
+// - A comparison of a handle with the result of a void function, which is an error (cmake/patches/angelscript-compared-void.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -3410,4 +3411,21 @@ CHECK(script("member m;","@keep=one;all.insert_last(keep);",variables+"array<own
 CHECK(script("member m;","@keep=one;","owner@ keep;owner one;")=="owner member");
 // As a member of another object.
 CHECK(script("member m;","@keep=all.one;","final class house{owner one;}house all;last one_last;owner@ keep;")=="owner member 7 Null pointer access gone");
+}
+
+TEST_CASE("comparing handles with what has none is an error")
+{
+// A debug build of the engine stopped at the result of a void function, where it has nothing to compare.
+const std::string types="class part{void none(){}}funcdef void action();class holder{part@ v{set{}}}void none(){}part@ made(){return part();}\nvoid main(){part@ h=part();holder o;action@ a=none;bool b=true;\n";
+const std::string message="3: No conversion from 'void' to 'const part@' available.\n3: Both operands must be handles when comparing identity";
+for(const std::string left:{"none()","(none())","h.none()","a()","(b?none():none())"})CHECK(errors_of(types+"bool r="+left+" is h;}")==message);
+for(const std::string code:{"bool r=none() !is h;","bool r=h is none();","bool r=made() !is none();","bool r=(@o.v=h) is h;","if(none() is h){}","while(h is none()){}","note((none() is h)?\"y\":\"n\");","bool r=none()==@h;","bool r=@h!=none();","bool r=none() is null;","bool r=none() is none();"}){
+CAPTURE(code);
+CHECK(errors_of(types+code+"}").starts_with("3: "));
+}
+// Handles have no order and no sum.
+for(const std::string code:{"bool r=@h<@h;","bool r=@h+@h;","bool r=@h&&null;","note((@h<@h)?\"y\":\"n\");"}){
+CAPTURE(code);
+CHECK(errors_of(types+code+"}").starts_with("3: Illegal operation on this datatype"));
+}
 }

@@ -1,0 +1,40 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-kept-owner.patch.
+
+f() is h with a void f() gave its errors, and then the compiler went on to put the missing value into a variable, which stopped a debug build of the engine
+with an assertion. So did an operator that handles don't have, such as @g < @h. The comparison ends after the errors now, with a value that the
+expression around it can go on with. Only scripts that did not compile are affected, and their errors about the comparison are the same.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -18382,6 +18382,17 @@
+ 		Error(TXT_OPERANDS_MUST_BE_HANDLES, node);
+ 	}
+
++	// Zodiac (altered source): what could not be converted, such as the result of a void function, has no handle to compare
++	if( !lctx->type.dataType.IsEqualExceptConst(to) || !rctx->type.dataType.IsEqualExceptConst(to) )
++	{
++#if AS_SIZEOF_BOOL == 1
++		ctx->type.SetConstantB(asCDataType::CreatePrimitive(ttBool, true), true);
++#else
++		ctx->type.SetConstantDW(asCDataType::CreatePrimitive(ttBool, true), true);
++#endif
++		return;
++	}
++
+ 	ctx->type.Set(asCDataType::CreatePrimitive(ttBool, true));
+
+ 	if( opToken == ttEqual || opToken == ttNotEqual || opToken == ttIs || opToken == ttNotIs )
+@@ -18427,6 +18438,11 @@
+ 	{
+ 		// TODO: Use TXT_ILLEGAL_OPERATION_ON
+ 		Error(TXT_ILLEGAL_OPERATION, node);
++#if AS_SIZEOF_BOOL == 1
++		ctx->type.SetConstantB(asCDataType::CreatePrimitive(ttBool, true), true); // Zodiac (altered source): a value to go on with
++#else
++		ctx->type.SetConstantDW(asCDataType::CreatePrimitive(ttBool, true), true);
++#endif
+ 	}
+ }
+
