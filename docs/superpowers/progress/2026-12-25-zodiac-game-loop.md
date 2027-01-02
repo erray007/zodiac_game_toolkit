@@ -1042,7 +1042,7 @@ Two reviewers found the same minor gap, which is closed now as well, with patch 
 
 The hunt for older faults of AngelScript ends here, as the owner wants the plan to come to its end. What the last review finds is fixed before the merge only when it is serious: a crash or growing memory while a game runs, or something that this branch broke. The rest is written down.
 
-`gate-replica` 53309919490 on 01c5a32 against main: all eight Windows machines within every limit, geometric mean 0.7229 to 0.7969, one of them a Xeon Platinum 8573C.
+CI run 53309921423 on 01c5a32, with the six older faults fixed, is green on Linux, on Windows, for the release build and on the clean machine. `gate-replica` 53309919490 on the same commit against main: all eight Windows machines within every limit, geometric mean 0.7229 to 0.7969, one of them a Xeon Platinum 8573C.
 
 For the owner to decide, all older: `~T(){@own.t=null;}` at the end of a game uses freed memory when `t` in the global object `own` holds the object that is being destroyed. Clearing the handle first would cure it; a destructor that reads `own.t` there would then find null, as it does while the game runs, and not itself. `(@h).m=other` with a handle member `m` sets the handle, where `h.m=other` copies the object. `(c?(s="x"):(t="y"))="z"` with strings changes neither `s` nor `t`, without an error.
 
