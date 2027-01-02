@@ -204,6 +204,7 @@ zodiac_add_test(test_window SOURCES test_window.cpp scoped_env.hpp script_fixtur
 target_compile_definitions(test_window PRIVATE
 "ZODIAC_TEST_FIXTURE_DIR=\"${ZODIAC_TEST_MODULE_DIR}\""
 "ZODIAC_TEST_MODULE_SUFFIX=\"${CMAKE_SHARED_LIBRARY_SUFFIX}\""
+"ZODIAC_LOOP_DEMO=\"${PROJECT_SOURCE_DIR}/examples/loop_demo/main.zs\""
 )
 add_dependencies(test_window zodiac_mod_larger_info)
 # The script API reference (docs/api) against the runtime as shipped: the core and every module the kit ships (modules/CMakeLists.txt,
@@ -364,12 +365,19 @@ set_tests_properties(cli_e2e PROPERTIES ENVIRONMENT "ZODIAC_EXE=$<TARGET_FILE:zo
 set(ZODIAC_STUB_GAME "")
 if(NOT WIN32)
 add_executable(stub_game stub_game.cpp)
-target_link_libraries(stub_game PRIVATE zodiac_release_stub)
+# The window as a release links it (src/cli/build_command.cpp): the archive and the symbol that brings it in, without the development core that
+# the target zodiac_window stands on.
+target_link_libraries(stub_game PRIVATE "$<TARGET_FILE:zodiac_window>" SDL3::SDL3-static zodiac_release_stub)
+target_link_options(stub_game PRIVATE "LINKER:-u,zodiac_window_part")
+add_dependencies(stub_game zodiac_window)
 zodiac_target_warnings(stub_game)
 set(ZODIAC_STUB_GAME "$<TARGET_FILE:stub_game>")
 endif()
 add_test(NAME stop_e2e COMMAND ${Python3_EXECUTABLE} -I -m unittest discover -v -s ${CMAKE_CURRENT_SOURCE_DIR}/e2e -p "test_stop.py")
 set_tests_properties(stop_e2e PROPERTIES ENVIRONMENT "ZODIAC_EXE=$<TARGET_FILE:zodiac>;ZODIAC_STUB_GAME=${ZODIAC_STUB_GAME};ZODIAC_TEST_WRITER=$<TARGET_FILE:zodiac_mod_writer>;PYTHONIOENCODING=utf-8")
+# The example game with a game loop, in zodiac run and as a release (on Windows a real one, from the build tree's kit layout).
+add_test(NAME loop_demo_e2e COMMAND ${Python3_EXECUTABLE} -I -m unittest discover -v -s ${CMAKE_CURRENT_SOURCE_DIR}/e2e -p "test_loop_demo.py")
+set_tests_properties(loop_demo_e2e PROPERTIES ENVIRONMENT "ZODIAC_EXE=$<TARGET_FILE:zodiac>;ZODIAC_MODULE_DIR=${CMAKE_BINARY_DIR}/modules;ZODIAC_STUB_GAME=${ZODIAC_STUB_GAME};PYTHONIOENCODING=utf-8")
 if(WIN32)
 # Builds real releases with the build tree's kit layout (zodiac_kit_stage); echo_args stands in for a signing tool.
 add_test(NAME build_e2e COMMAND ${Python3_EXECUTABLE} -I -m unittest discover -v -s ${CMAKE_CURRENT_SOURCE_DIR}/e2e -p "test_build.py")

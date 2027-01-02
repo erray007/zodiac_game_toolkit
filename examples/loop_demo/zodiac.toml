@@ -1,0 +1,9 @@
+# Zodiac project file.
+[game]
+name = "loop_demo"
+main = "main.zs"
+
+[modules]
+# The game prints with example_print, a function of this module.
+static = ["example"]
+dynamic = []

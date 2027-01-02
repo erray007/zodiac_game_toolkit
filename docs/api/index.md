@@ -7,6 +7,7 @@ The reference of Zodiac, the game kit for blind developers: the script functions
 - [Pages](#pages)
 - [How to read this reference](#how-to-read-this-reference)
 - [Getting started](#getting-started)
+- [Your first game loop](#your-first-game-loop)
 
 ## Pages
 
@@ -64,5 +65,69 @@ zodiac build mygame --no-window
 ```
 
 `zodiac new` makes a project folder with `zodiac.toml` and `main.zs`; `zodiac run` runs it while you work; `zodiac build` makes the release in `mygame/release`. See [The zodiac command](command-line.md) and [zodiac.toml](project-file.md).
+
+[Back to contents](#contents)
+
+## Your first game loop
+
+The kit has a small game to learn from, in its folder `examples/loop_demo`: a door that opens after three seconds, a menu and a name to type. Start it from a console:
+
+```text
+zodiac run examples/loop_demo
+```
+
+It has no speech and prints what happens. The game's window has the keyboard, so press Alt+Tab to go to the console and read there, and again to play on. Copy the folder to start a game of your own. The three parts below are taken from its `main.zs`.
+
+Every loop of the game calls one function, `ui_frame`, once in each round. It waits for a moment, in which the keys come in and the rest of the game runs, and it ends the game when the player closes the window:
+
+```angelscript quote
+void ui_frame()
+{
+// The pause lets the keys come in and the coroutines run, and leaves the processor to others.
+wait(5);
+// Alt+F4 and the close button only ask. The window stays open until the game ends, and this is the place to save first.
+if(window_close_requested())
+{
+example_print("You close the window. Goodbye.");
+exit();
+}
+}
+```
+
+The game's loop is in `main()`. It looks at what the player has pressed and reacts, and it prints only when something has happened, so nothing is said over and over:
+
+```angelscript quote
+coroutine(open_door);
+while(true)
+{
+ui_frame();
+if(key_pressed(KEY_ESCAPE)) pause_menu();
+if(key_pressed(KEY_RETURN))
+{
+if(door_open) break;
+example_print("The door is still closed.");
+}
+}
+```
+
+`open_door` is a [coroutine](loop.md#coroutines), a function that runs next to this loop, so the door opens also while the player is in the menu. The menu is a function with a loop of its own, and the game's loop goes on when it returns:
+
+```angelscript quote
+while(!key_pressed(KEY_ESCAPE))
+{
+ui_frame();
+const int before = entry;
+// key_repeating and not key_pressed, so the choice moves on while an arrow is held.
+if(key_repeating(KEY_DOWN)) entry = (entry + 1) % entries.length();
+if(key_repeating(KEY_UP)) entry = (entry + entries.length() - 1) % entries.length();
+// Say something only when it has changed, never in every round.
+if(entry != before) example_print(entries[entry]);
+// Asking for a press uses it up, so this Enter does nothing in the loop behind the menu.
+if(key_pressed(KEY_RETURN)) return entry;
+}
+return -1;
+```
+
+More about each part: [the game loop](loop.md), [the window](window.md) and [the keyboard](keyboard.md). [The example module](example-module.md) has `example_print`.
 
 [Back to contents](#contents)

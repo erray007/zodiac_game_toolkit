@@ -22,6 +22,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -822,6 +824,99 @@ note(yes(is_window_active())+yes(key_down(KEY_RETURN))+yes(key_pressed(KEY_A))+g
 INFO(joined(played.lines));
 CHECK(played.run==0);
 CHECK(played.calls=="note yesyesyesyesno\nnote ğüşıöçİ|\nnote nononono\nnote yesnoyesğüşıöçİ\n");
+}
+
+// A game of examples/loop_demo with a player who knows it: each answer comes when the game has printed the line it is for, so no machine is too
+// slow for it. The door opens 3 seconds after the start, whatever the player does meanwhile, so its line is counted apart from the others.
+struct Answer{
+std::string_view line;
+std::function<void()> act;
+bool door_open=false;
+};
+struct DemoGame{
+std::vector<Answer> answers;
+std::vector<std::string> lines;
+std::size_t answered=0;
+int door=0;
+};
+DemoGame* g_demo=nullptr;
+void demo_print(const zodiac::String& text)
+{
+const std::string line(text.bytes());
+if(line=="The door opens.")++g_demo->door;
+else g_demo->lines.push_back(line);
+if(g_demo->answered==g_demo->answers.size()||g_demo->lines.empty())return;
+const Answer& next=g_demo->answers[g_demo->answered];
+if(next.line!=g_demo->lines.back()||(next.door_open&&g_demo->door==0))return;
+++g_demo->answered;
+next.act();
+}
+void tap(int scancode)
+{
+push_key(scancode,true,false);
+push_key(scancode,false,false);
+}
+
+TEST_CASE("the example game with a game loop is played through with the keys, its menus and its typed text, and prints each change once")
+{
+const zodiac_test::ScopedEnv driver("SDL_VIDEO_DRIVER","dummy");
+std::ifstream in(ZODIAC_LOOP_DEMO,std::ios::binary);
+REQUIRE(in.good());
+const std::string script{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
+const std::string start="You stand in front of a closed door. Enter tries the door, Escape opens the menu.";
+const std::string back="You stand in front of the door again.";
+const std::string menu="Menu. Up and Down choose, Enter takes the choice, Escape goes back.";
+const auto key=[](int scancode){return [scancode]{tap(scancode);};};
+const auto text=[](const char* typed){return [typed]{push_text(typed);};};
+const auto close=[]{
+SDL_Event event{};
+event.type=SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+CHECK(SDL_PushEvent(&event));
+};
+const auto enter=key(SDL_SCANCODE_RETURN);
+const auto escape=key(SDL_SCANCODE_ESCAPE);
+struct Game{
+std::vector<Answer> answers;
+std::vector<std::string> lines;
+int door;
+};
+const Game games[]={
+// Out through the door, with a name typed, a letter of it taken back.
+{{{start,enter},{"The door is still closed.",escape},{"Go on",key(SDL_SCANCODE_DOWN)},{"Change your name",enter},{"Type your name, then press Enter.",text("Ayşı")},{"Ayşı",key(SDL_SCANCODE_BACKSPACE)},{"Ayş",text("e")},{"Ayşe",enter},{back,enter,true}},
+{start,"The door is still closed.",menu,"Go on","Change your name","Type your name, then press Enter.","Ayşı","Ayş","Ayşe","Your name is Ayşe.",back,"You walk through the door. Well done, Ayşe!"},1},
+// The Enter that leaves the menu does not try the door. A held arrow goes on.
+{{{start,escape},{"Go on",enter},{back,escape},{"Go on",[]{push_key(SDL_SCANCODE_DOWN,true,false);}},{"Change your name",[]{push_key(SDL_SCANCODE_DOWN,true,true);}},{"Quit",enter}},
+{start,menu,"Go on",back,menu,"Go on","Change your name","Quit","Goodbye."},0},
+// The Escape that leaves the menu does not open it again. Up from the first entry is the last one. An empty name changes nothing.
+{{{start,escape},{"Go on",escape},{back,escape},{"Go on",key(SDL_SCANCODE_UP)},{"Quit",key(SDL_SCANCODE_UP)},{"Change your name",enter},{"Type your name, then press Enter.",text("a")},{"a",key(SDL_SCANCODE_BACKSPACE)},{"Empty.",enter},{back,enter,true}},
+{start,menu,"Go on",back,menu,"Go on","Quit","Change your name","Type your name, then press Enter.","a","Empty.","Your name is traveller.",back,"You walk through the door. Well done, traveller!"},1},
+// The window can be closed in the innermost loop.
+{{{start,escape},{"Go on",key(SDL_SCANCODE_DOWN)},{"Change your name",enter},{"Type your name, then press Enter.",close}},
+{start,menu,"Go on","Change your name","Type your name, then press Enter.","You close the window. Goodbye."},0}
+};
+for(const Game& wanted:games){
+CAPTURE(wanted.lines.back());
+DemoGame game;
+game.answers=wanted.answers;
+g_demo=&game;
+Options options;
+options.part=zodiac::window::make_window_part;
+options.configure=[](asIScriptEngine* engine){REQUIRE(engine->RegisterGlobalFunction("void example_print(const string&in)",asFUNCTION(demo_print),asCALL_CDECL)>=0);};
+// A game that printed something else waits for a key that never comes. Only a failing test reaches this.
+std::promise<void> ended;
+std::thread patience([&close,end=ended.get_future()]{if(end.wait_for(std::chrono::seconds(60))!=std::future_status::ready)close();});
+const Played played=play(script,options);
+ended.set_value();
+patience.join();
+INFO(joined(played.lines));
+CHECK(played.lines.empty());
+CHECK(played.run==0);
+CHECK(joined(game.lines)==joined(wanted.lines));
+// On a busy machine the door can open before the player has left.
+CHECK(game.door>=wanted.door);
+CHECK(game.door<=1);
+}
+g_demo=nullptr;
 }
 
 TEST_CASE("a key press ends the sleep")

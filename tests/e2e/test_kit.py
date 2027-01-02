@@ -129,8 +129,9 @@ class KitTest(unittest.TestCase):
 
     def test_example_matches_new(self):
         example = KIT / "examples" / "hello"
-        self.assertEqual(sorted(p.name for p in (KIT / "examples").iterdir()), ["hello"])
-        self.assertEqual(sorted(p.name for p in example.iterdir()), ["main.zs", "zodiac.toml"])
+        self.assertEqual(sorted(p.name for p in (KIT / "examples").iterdir()), ["hello", "loop_demo"])
+        for folder in (KIT / "examples").iterdir():
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["main.zs", "zodiac.toml"])
         with tempfile.TemporaryDirectory() as temp:
             generated = Path(temp) / "hello"
             code, _, err = run([KIT / "bin" / "zodiac.exe", "new", generated])

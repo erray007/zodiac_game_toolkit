@@ -56,6 +56,7 @@ The user reference is docs/api: one page per topic, listed in docs/api/index.md.
 - docs_check (tools/check_docs.py) fails on a broken link or anchor, a page without its Contents list and "Back to contents" links, a table or an image, Markdown outside the subset the manual renders (`<` or `*` outside code spans, non-ASCII headings), a zodiac.toml key of `project_file_keys` (src/core/project_file.hpp) without its heading, and a `c declaration` or `cpp declaration` line that is not in plugin.h or plugin.hpp.
 - docs_html_check checks the HTML manual tools/render_docs.py makes for the kit (`docs/index.html`): every page, its language and title, every link and anchor.
 - cli_e2e checks that command-line.md quotes `zodiac help` line by line, with a heading for every command and option it names.
+- loop_demo_e2e checks that every `angelscript quote` block of index.md is a part of examples/loop_demo/main.zs, word for word.
 - The `c` and `cpp` examples of the pages are compiled with warnings as errors (blocks marked `c declaration` or `cpp declaration` are quotes, not whole files).
 - A new zodiac.toml key goes into `project_file_keys` too, or `zodiac run` warns that it is unknown.
 

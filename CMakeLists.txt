@@ -92,11 +92,11 @@ add_subdirectory(tests)
 if(WIN32)
 zodiac_kit_stage()
 # The rest of the kit layout (spec 8.1): headers for module authors, the manual (docs/index.html and the other rendered pages, with the
-# Markdown pages beside them; the Start menu's "Zodiac manual" opens docs\index.html), the example project and the licenses.
+# Markdown pages beside them; the Start menu's "Zodiac manual" opens docs\index.html), the example projects and the licenses.
 install(FILES include/zodiac/plugin.h include/zodiac/plugin.hpp DESTINATION include/zodiac)
 install(DIRECTORY "${ZODIAC_DOCS_HTML}/" DESTINATION docs)
 install(FILES ${ZODIAC_DOC_PAGES} DESTINATION docs)
-install(DIRECTORY examples/hello DESTINATION examples)
+install(DIRECTORY examples/hello examples/loop_demo DESTINATION examples)
 install(FILES LICENSE THIRD_PARTY_LICENSES DESTINATION .)
 include(cmake/ZodiacPackage.cmake)
 zodiac_package()
