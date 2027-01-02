@@ -70,13 +70,19 @@ zodiac build mygame --no-window
 
 ## Your first game loop
 
-The kit has a small game to learn from, in its folder `examples/loop_demo`: a door that opens after three seconds, a menu and a name to type. Start it from a console:
+The kit has a small game to learn from, `loop_demo`: a door that opens after three seconds, a menu and a name to type. Make a copy of it that you can change:
+
+- Open "Zodiac examples" in the Start menu, in the folder "Zodiac Game Toolkit". It opens the folder `examples` of the kit. With the portable zip, or without the shortcuts, open that folder yourself.
+- Copy the folder `loop_demo` from there into a folder of your own, for example into Documents. A newer version of the kit replaces the files in `examples`, and a kit installed for all users does not let you change them.
+- Open a console in the folder that now holds `loop_demo`: in Explorer, press Alt+D, type `cmd` and press Enter.
+
+Then start the game:
 
 ```text
-zodiac run examples/loop_demo
+zodiac run loop_demo
 ```
 
-It has no speech and prints what happens. The game's window has the keyboard, so press Alt+Tab to go to the console and read there, and again to play on. Copy the folder to start a game of your own. The three parts below are taken from its `main.zs`.
+It has no speech and prints what happens. The game's window has the keyboard, so press Alt+Tab to go to the console and read there, and again to play on. The three parts below are taken from its `main.zs`.
 
 Every loop of the game calls one function, `ui_frame`, once in each round. It waits for a moment, in which the keys come in and the rest of the game runs, and it ends the game when the player closes the window:
 
