@@ -880,15 +880,18 @@ std::vector<Answer> answers;
 std::vector<std::string> lines;
 int door;
 };
+// What one answer pushes comes to the game in one wait, in this order.
 const Game games[]={
-// Out through the door, with a name typed, a letter of it taken back.
-{{{start,enter},{"The door is still closed.",escape},{"Go on",key(SDL_SCANCODE_DOWN)},{"Change your name",enter},{"Type your name, then press Enter.",text("Ayşı")},{"Ayşı",key(SDL_SCANCODE_BACKSPACE)},{"Ayş",text("e")},{"Ayşe",enter},{back,enter,true}},
-{start,"The door is still closed.",menu,"Go on","Change your name","Type your name, then press Enter.","Ayşı","Ayş","Ayşe","Your name is Ayşe.",back,"You walk through the door. Well done, Ayşe!"},1},
+// Out through the door, with a name typed, two letters of it taken back with Backspace held. A letter typed in the menu is not in the name,
+// and the Escape that came while the name was typed does not open the menu behind it.
+{{{start,enter},{"The door is still closed.",escape},{"Go on",key(SDL_SCANCODE_DOWN)},{"Change your name",[]{push_text("x");tap(SDL_SCANCODE_RETURN);}},{"Type your name, then press Enter.",text("Ayşık")},{"Ayşık",[]{push_key(SDL_SCANCODE_BACKSPACE,true,false);}},{"Ayşı",[]{push_key(SDL_SCANCODE_BACKSPACE,true,true);}},{"Ayş",[]{push_key(SDL_SCANCODE_BACKSPACE,false,false);push_text("e");}},{"Ayşe",[]{tap(SDL_SCANCODE_ESCAPE);tap(SDL_SCANCODE_RETURN);}},{back,enter,true}},
+{start,"The door is still closed.",menu,"Go on","Change your name","Type your name, then press Enter.","Ayşık","Ayşı","Ayş","Ayşe","Your name is Ayşe.",back,"You walk through the door. Well done, Ayşe!"},1},
 // The Enter that leaves the menu does not try the door. A held arrow goes on.
 {{{start,escape},{"Go on",enter},{back,escape},{"Go on",[]{push_key(SDL_SCANCODE_DOWN,true,false);}},{"Change your name",[]{push_key(SDL_SCANCODE_DOWN,true,true);}},{"Quit",enter}},
 {start,menu,"Go on",back,menu,"Go on","Change your name","Quit","Goodbye."},0},
-// The Escape that leaves the menu does not open it again. Up from the first entry is the last one. An empty name changes nothing.
-{{{start,escape},{"Go on",escape},{back,escape},{"Go on",key(SDL_SCANCODE_UP)},{"Quit",key(SDL_SCANCODE_UP)},{"Change your name",enter},{"Type your name, then press Enter.",text("a")},{"a",key(SDL_SCANCODE_BACKSPACE)},{"Empty.",enter},{back,enter,true}},
+// The Escape that leaves the menu does not open it again. Up from the first entry is the last one, and goes on while it is held.
+// Backspace has nothing to take back from an empty name, and an empty name changes nothing.
+{{{start,escape},{"Go on",escape},{back,escape},{"Go on",[]{push_key(SDL_SCANCODE_UP,true,false);}},{"Quit",[]{push_key(SDL_SCANCODE_UP,true,true);}},{"Change your name",enter},{"Type your name, then press Enter.",text("a")},{"a",key(SDL_SCANCODE_BACKSPACE)},{"Empty.",[]{tap(SDL_SCANCODE_BACKSPACE);tap(SDL_SCANCODE_RETURN);}},{back,enter,true}},
 {start,menu,"Go on",back,menu,"Go on","Quit","Change your name","Type your name, then press Enter.","a","Empty.","Your name is traveller.",back,"You walk through the door. Well done, traveller!"},1},
 // The window can be closed in the innermost loop.
 {{{start,escape},{"Go on",key(SDL_SCANCODE_DOWN)},{"Change your name",enter},{"Type your name, then press Enter.",close}},
