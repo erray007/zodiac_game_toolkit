@@ -175,7 +175,7 @@ endif()
 zodiac_target_warnings(pack_create_probe)
 target_compile_definitions(test_pack PRIVATE "ZODIAC_TEST_PACK_CREATE_PROBE=\"$<TARGET_FILE:pack_create_probe>\"")
 add_dependencies(test_pack pack_create_probe)
-zodiac_add_test(test_pack_mount SOURCES test_pack_mount.cpp script_fixture.hpp sparse_file.cpp sparse_file.hpp LIBRARIES zodiac_core)
+zodiac_add_test(test_pack_mount SOURCES test_pack_mount.cpp held_page.hpp script_fixture.hpp sparse_file.cpp sparse_file.hpp LIBRARIES zodiac_core)
 zodiac_add_test(test_release_pack SOURCES test_release_pack.cpp LIBRARIES zodiac_cli)
 zodiac_add_test(test_literal_paths SOURCES test_literal_paths.cpp LIBRARIES zodiac_cli)
 # Replaces the global operator new to see the largest allocation, so it is an executable of its own.

@@ -10,6 +10,7 @@
 // - lookups that allocate nothing: usual and Turkish names on the stack fold, a name past it with one allocation.
 // - folders nested under markers decided once per lookup (no 2^depth), and a recursive delete racing writes into its folder.
 // Packs are made with 64 KiB, 1 pass Argon2id or raw keys for speed.
+#include "held_page.hpp"
 #include "script_fixture.hpp"
 #include "sparse_file.hpp"
 #include <core/pack/pack_format.hpp>
@@ -559,6 +560,37 @@ std::atomic<std::uint64_t> wrong{0};
 std::atomic<std::uint64_t> failed{0};
 std::atomic<bool> done{false};
 std::atomic<std::uint64_t> opened{0};
+// The reads that have ended, without the opener's, which go on until done and would hide that the others stand still.
+std::atomic<std::uint64_t> reads{0};
+std::atomic<int> workers_left{8};
+std::atomic<int> others_left{2};
+// Waits until ended() is true: false when no read has ended for a minute. One takes a few milliseconds, so that is no busy machine but threads
+// that wait for each other, or run without getting anywhere.
+const auto goes_on=[&](const auto& ended){
+std::uint64_t seen=reads.load();
+auto since=std::chrono::steady_clock::now();
+while(!ended()){
+std::this_thread::sleep_for(std::chrono::milliseconds(2));
+const std::uint64_t now=reads.load();
+if(now!=seen){
+seen=now;
+since=std::chrono::steady_clock::now();
+}
+else if(std::chrono::steady_clock::now()-since>std::chrono::seconds(60))return false;
+}
+return true;
+};
+// No reader waits for another: one is held while it deciphers a chunk, and all the others read and open meanwhile.
+const std::string& long_bytes=entries[1].second;
+zodiac_test::HeldPage page(long_bytes.size(),3*65536+32768);
+std::thread held([&]{
+const auto reader=vfs.open_read(entries[1].first);
+if(!reader)failed.fetch_add(1);
+else if((*reader)->read_at(0,page.bytes())!=static_cast<std::int64_t>(long_bytes.size())||std::memcmp(page.bytes().data(),long_bytes.data(),long_bytes.size())!=0)wrong.fetch_add(1);
+others_left.fetch_sub(1);
+});
+CHECK(goes_on([&]{return page.held()||others_left.load()<2;}));
+CHECK(page.held());
 std::thread opener([&]{
 std::mt19937_64 random(99);
 while(!done.load()){
@@ -572,6 +604,7 @@ std::byte first{};
 if((*reader)->read_at(0,{&first,1})!=1||first!=static_cast<std::byte>(bytes[0]))wrong.fetch_add(1);
 opened.fetch_add(1);
 }
+others_left.fetch_sub(1);
 });
 std::vector<std::thread> workers;
 for(int t=0;t<8;++t){
@@ -582,6 +615,7 @@ for(const auto& [name,bytes]:entries){
 auto reader=vfs.open_read(name);
 if(!reader){
 failed.fetch_add(1);
+workers_left.fetch_sub(1);
 return;
 }
 readers.push_back(std::move(*reader));
@@ -595,18 +629,31 @@ const std::size_t length=1+static_cast<std::size_t>(random()%200000);
 const std::size_t expected=static_cast<std::size_t>(std::min<std::uint64_t>(length,bytes.size()-offset));
 const std::int64_t got=readers[which]->read_at(offset,{buffer.data(),length});
 if(got!=static_cast<std::int64_t>(expected)||std::memcmp(buffer.data(),bytes.data()+offset,expected)!=0)wrong.fetch_add(1);
+reads.fetch_add(1);
 }
+workers_left.fetch_sub(1);
 });
 }
-for(std::thread& worker:workers)worker.join();
+const bool apart=goes_on([&]{return workers_left.load()==0&&opened.load()+failed.load()>0;});
+CHECK_MESSAGE(apart,"no read has ended for a minute while one was held up, behind "<<reads.load()<<" reads and "<<opened.load()<<" opens");
+// If they have waited for the one that is held, they go on now, and the test can end.
+page.release();
+const bool read_all=apart||goes_on([&]{return workers_left.load()==0;});
 done.store(true);
+if(!read_all||!goes_on([&]{return others_left.load()==0;})){
+// The threads that hang use what is here, so there is no way out of this function.
+FAIL_CHECK("no read has ended for a minute, behind "<<reads.load()<<" reads and "<<opened.load()<<" opens");
+std::abort();
+}
+for(std::thread& worker:workers)worker.join();
 opener.join();
+held.join();
+CHECK(reads.load()==16000);
 const auto elapsed=std::chrono::steady_clock::now()-started;
 MESSAGE("16000 reads and "<<opened.load()<<" opens took "<<std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()<<" ms");
 CHECK(wrong.load()==0);
 CHECK(failed.load()==0);
 CHECK(opened.load()>0);
-CHECK(elapsed<std::chrono::seconds(30));
 }
 
 TEST_CASE("entries added to a mounted pack while threads read through the mount are visible at once, and every read is right")

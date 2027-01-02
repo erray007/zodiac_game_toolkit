@@ -9,6 +9,7 @@
 #include <core/project_file.hpp>
 #include <core/script_runtime.hpp>
 #include <core/types/script_calls.hpp>
+#include <platform/clock.hpp>
 #ifndef _WIN32
 #include <platform/signals_held.hpp>
 #include <pthread.h>
@@ -25,6 +26,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -1319,16 +1321,32 @@ CHECK(played.run==5);
 
 TEST_CASE("watchdog thread: the end of a game does not wait for the next look")
 {
-// The looks are 100 ms apart, so 100 games would take 10 s. A slow machine has half of that.
-const auto start=std::chrono::steady_clock::now();
-for(int i=0;i<100;++i){
+// The looks are 100 ms apart. Here the first one ends the script, so the thread has looked once when the game ends and goes to sleep until
+// 100 ms after that look. When it is gone before 100 ms have passed since it was made, it has been woken: no machine is too busy for that to be
+// true. The other way round it is, as a busy machine can hold up a game whose thread was woken. So 100 games must be woken, and more than are
+// late, however many that takes; where half of the threads or more sleep on, the late ones never fall behind.
+constexpr std::int64_t between_looks_us=100000;
+int woken=0;
+int late=0;
+while((woken<100||woken<=late)&&late<300){
 WatchFixture game;
 zodiac::loop::Watchdog watchdog(game.scheduler,game.diagnostics,60000);
-zodiac::loop::WatchdogThread thread(watchdog,game.diagnostics);
-// Long enough to be asleep.
-std::this_thread::sleep_for(std::chrono::milliseconds(2));
+std::optional<zodiac::loop::WatchdogThread> thread;
+std::int64_t made_us=0;
+// Nothing but a look ends the script, as the stop's own request is lost.
+std::function<void()> start=[&]{
+game.stop();
+WatchFixture::lose_request();
+made_us=zodiac::platform::monotonic_us();
+thread.emplace(watchdog,game.diagnostics);
+};
+REQUIRE(game.script.engine->RegisterGlobalFunction("void start()",asMETHOD(std::function<void()>,operator()),asCALL_THISCALL_ASGLOBAL,&start)>=0);
+REQUIRE(game.run("void main()\n{\nstart();\nwhile(true){}\n}\n")==MainEnd::stopped);
+thread.reset();
+++(zodiac::platform::monotonic_us()-made_us<between_looks_us?woken:late);
 }
-CHECK(std::chrono::steady_clock::now()-start<std::chrono::seconds(5));
+MESSAGE(woken<<" threads were woken, "<<late<<" games ended late");
+CHECK(woken>late);
 }
 
 TEST_CASE("watchdog thread: a stop from a third thread ends any loop while the watchdog asks all the time")
