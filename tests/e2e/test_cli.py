@@ -390,6 +390,24 @@ class CliTest(unittest.TestCase):
         self.assertEqual((code, out.splitlines()), (1, ["Run failed: 1 error"]))
         self.assertEqual(err.splitlines()[0], "main.zs:11: runtime error: crash")
 
+    def test_destructors_that_go_on_for_ever_do_not_keep_a_game_from_ending(self):
+        # Each makes the next object, or the next two: in a global variable, in a ring for the garbage collector, and in a later member of an object that goes.
+        more = {
+            "global": "@keep = thing();",
+            "two": "if(list is null)\n{\n@list = array<thing@>();\n}\nlist.insert_last(thing());\nlist.insert_last(thing());",
+            "ring": "ring();\nring();",
+            "member": "@own.later = thing();",
+        }
+        for name, code in more.items():
+            with self.subTest(destructor=name):
+                project = self.root / name
+                script = "final class thing\n{\n~thing()\n{\n" + (code if name != "ring" else "") + "\n}\n}\nthing@ keep;\narray<thing@>@ list;\n"
+                script += "class ring\n{\nring@ other;\nring()\n{\n@other = this;\n}\n~ring()\n{\n" + (code if name == "ring" else "") + "\n}\n}\n"
+                script += "final class owner\n{\nthing first;\nthing@ later;\n}\nowner own;\nvoid main()\n{\nring();\n}\n"
+                self.make_project(project, [], script)
+                code, out, _ = zodiac("run", str(project), "--module-dir", MODULE_DIR)
+                self.assertEqual((code, out), (0, ""))
+
     def test_compile_error_exit_1(self):
         project = self.root / "game"
         self.make_project(project, [], "void main()\n{\nint(zz);\n}\n")

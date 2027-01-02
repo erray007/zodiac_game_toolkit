@@ -3,28 +3,140 @@ Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.c
 
 A module that goes clears its global variables in the order of their declaration. When the destructor of an object in one of them put a handle into a
 variable that had been cleared before, nothing cleared that again: the object stayed in memory, its destructor never ran, and the engine warned of an
-"external reference to an object" in the module. The variables are cleared a second time now. Not more often, as a destructor can go on for ever.
+"external reference to an object" in the module.
+
+The variables are cleared again now until all are empty. As destructors can go on for ever, there is a limit of 100 rounds and of half a second.
 
 diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
 --- a/angelscript/source/as_module.cpp
 +++ b/angelscript/source/as_module.cpp
-@@ -528,11 +528,15 @@
+@@ -43,6 +43,7 @@
+ #include "as_texts.h"
+ #include "as_debug.h"
+ #include "as_restore.h"
++#include "as_scriptobject.h" // Zodiac (altered source)
+
+ BEGIN_AS_NAMESPACE
+
+@@ -475,10 +476,10 @@
+ }
+
+ // internal
+-void asCModule::UninitializeGlobalProp(asCGlobalProperty *prop)
++bool asCModule::UninitializeGlobalProp(asCGlobalProperty *prop)
+ {
+ 	if (prop == 0)
+-		return;
++		return false;
+
+ 	if (prop->type.IsObject())
+ 	{
+@@ -498,7 +499,7 @@
+ 				if (ot->beh.release)
+ 					m_engine->CallObjectMethod(object, ot->beh.release);
+ 				if (prop->type.IsObjectHandle())
+-					return;
++					return true;
+ 			}
+ 			else
+ 			{
+@@ -510,6 +511,7 @@
+
+ 			// Set the address to 0 as someone might try to access the variable afterwards
+ 			*obj = 0;
++			return true;
+ 		}
+ 	}
+ 	else if (prop->type.IsFuncdef())
+@@ -517,10 +519,15 @@
+ 		asCScriptFunction **func = (asCScriptFunction**)prop->GetAddressOfValue();
+ 		if (*func)
+ 		{
+-			(*func)->Release();
++			// Zodiac (altered source): cleared first here too
++			asCScriptFunction *function = *func;
+ 			*func = 0;
++			function->Release();
++			return true;
+ 		}
+ 	}
++
++	return false;
+ }
+
+ // internal
+@@ -528,11 +535,18 @@
  {
  	if( !m_isGlobalVarInitialized ) return;
 
 -	asCSymbolTableIterator<asCGlobalProperty> it = m_scriptGlobals.List();
 -	while( it )
-+	// Zodiac (altered source): the second time for the variables that a destructor gave something to after they had been cleared
-+	for( int pass = 0; pass < 2; pass++ )
- 	{
+-	{
 -		UninitializeGlobalProp(*it);
 -		it++;
++	// Zodiac (altered source): a destructor can put something into a variable that has been cleared, so this goes on until all are empty
++	bool isCleared = true;
++	for( asCDestroyRounds rounds; isCleared && rounds.Next(); )
++	{
++		isCleared = false;
 +		asCSymbolTableIterator<asCGlobalProperty> it = m_scriptGlobals.List();
 +		while( it )
 +		{
-+			UninitializeGlobalProp(*it);
++			if( UninitializeGlobalProp(*it) )
++				isCleared = true;
 +			it++;
 +		}
  	}
 
  	m_isGlobalVarInitialized = false;
+diff --git a/angelscript/source/as_module.h b/angelscript/source/as_module.h
+--- a/angelscript/source/as_module.h
++++ b/angelscript/source/as_module.h
+@@ -199,7 +199,7 @@
+ 	asCTypeInfo       *GetType(const asCString &type, asSNameSpace *ns) const;
+ 	asCObjectType     *GetObjectType(const char *type, asSNameSpace *ns) const;
+ 	asCGlobalProperty *AllocateGlobalProperty(const char *name, const asCDataType &dt, asSNameSpace *ns);
+-	void               UninitializeGlobalProp(asCGlobalProperty *prop);
++	bool               UninitializeGlobalProp(asCGlobalProperty *prop);
+
+ 	// Adds the class type to the module. The module assumes ownership of the reference without increasing it
+ 	void               AddClassType(asCObjectType*);
+diff --git a/angelscript/source/as_scriptobject.h b/angelscript/source/as_scriptobject.h
+--- a/angelscript/source/as_scriptobject.h
++++ b/angelscript/source/as_scriptobject.h
+@@ -41,6 +41,8 @@
+ #ifndef AS_SCRIPTOBJECT_H
+ #define AS_SCRIPTOBJECT_H
+
++#include <chrono> // Zodiac (altered source)
++
+ #include "as_config.h"
+ #include "as_atomic.h"
+
+@@ -70,6 +72,26 @@
+ 	DECLARECRITICALSECTION(mutable lock)
+ };
+
++// Zodiac (altered source): how often what destructors leave behind is looked for. They can go on for ever, each time with more objects, so there are
++// 100 rounds at most, and none begins more than half a second after the first one ended
++class asCDestroyRounds
++{
++public:
++	asCDestroyRounds() : count(0) {}
++	bool Next()
++	{
++		if( ++count == 1 ) return true;
++		if( count > 100 ) return false;
++		const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
++		if( count == 2 ) end = now + std::chrono::milliseconds(500);
++		return now < end;
++	}
++
++protected:
++	int                                   count;
++	std::chrono::steady_clock::time_point end;
++};
++
+ class asCScriptObject : public asIScriptObject
+ {
+ public:

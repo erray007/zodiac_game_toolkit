@@ -855,6 +855,8 @@ for(const Case& item:{
 Case{"final class thing{~thing(){node_destroyed();}}final class owner{thing@ held=thing();~owner(){@keep=held;}}thing@ keep;owner one;void main(){}",1},
 // Three, and twice an object and its copy in the array.
 Case{"int more=2;final class thing{~thing(){node_destroyed();if(!(list is null)){@keep=list;if(more>0){--more;list.insert_last(thing());}}}}array<thing>@ keep;array<thing> list;void main(){list.resize(3);}",7},
+// Each puts one more into it: the variables were cleared twice and no more.
+Case{"final class thing{int left;thing(int k){left=k;}~thing(){node_destroyed();if(left>0)@keep=thing(left-1);}}thing@ keep;thing one(20);void main(){}",21},
 }){
 CAPTURE(item.source);
 g_destroyed=0;

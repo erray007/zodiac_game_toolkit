@@ -68,7 +68,7 @@ The AngelScript in the kit is an altered version of AngelScript 2.39.0. Each cha
 - Changed its compiler so that an object which a handle assignment gives lives until the value of the assignment has been used (cmake/patches/angelscript-used-assignment.patch).
 - Changed its compiler so that an argument which a constructor cannot take is one error (cmake/patches/angelscript-constructor-argument.patch).
 - Changed its reader of compiled scripts so that an array of arrays is garbage collected only when it is so in the script compiled from source (cmake/patches/angelscript-loaded-templates.patch).
-- Changed its script module so that what a destructor puts into a global variable that was cleared already goes as well when the module goes (cmake/patches/angelscript-late-globals.patch).
+- Changed its script module, also in its header, and the header of its script object so that what a destructor puts into a global variable that was cleared already goes as well when the module goes (cmake/patches/angelscript-late-globals.patch).
 - Changed its script object so that a member which was destroyed is gone for the destructors of the members before it (cmake/patches/angelscript-cleared-member.patch).
 - Changed its compiler so that a condition with a handle assignment on both sides gives the object (cmake/patches/angelscript-assigned-condition.patch).
 - Changed its script object, also in its header, so that an object which a destructor of its members keeps stays until the last handle to it goes (cmake/patches/angelscript-kept-owner.patch).
