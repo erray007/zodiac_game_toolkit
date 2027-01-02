@@ -849,7 +849,7 @@ What a game developer can notice: `cast<body>(d["a"])` runs an operator that ret
 
 Noticed and left alone: `void opCast(?&out)` of a registered type has the same pattern as fault 1, but no type of Zodiac reaches it. A second module that deletes a constructor which the first one defines is still accepted.
 
-`test_pack_mount`, concurrent reads: its limit of 30 s is wall-clock time, and in a debug build on a fully loaded machine it can go beyond that (18 s alone, 31 to 42 s beside other heavy programs). It stays as it is. Its nine threads use 71 s of processor time together, so the same limit cannot be put on that, and processor time would hide threads that wait for each other, which is what the limit is there to show. When it fails, look first at what else was running.
+`test_pack_mount`, concurrent reads: its limit of 30 s is wall-clock time, and in a debug build on a fully loaded machine it can go beyond that (18 s alone, 31 to 42 s beside other heavy programs). It stays as it is. Its nine threads use 71 s of processor time together, so the same limit cannot be put on that, and processor time would hide threads that wait for each other, which is what the limit is there to show. When it fails, look first at what else was running. (Since 862fe2f the limit is gone: the test fails when no read ends for a minute.)
 
 2026-12-31, CI run 52949239721 on a36904f is red: all tests passed on both systems, but `string_byte_ascii` is at 1.067 of main (limit 1.06) on an EPYC 9V45. `gate-replica` on Windows (runs 52953103789 against main, 52953119943 against 35fbfef, 52954793493, 52954812743 and 52954832012 against the three commits before the last) shows two slowdowns, both being looked into. No limit is touched.
 
@@ -939,7 +939,7 @@ Both are fixed in "Test every way in which a copy can lose its object" and "Name
 After it, in 6036519, 13c2fbd and 1bfe4b4, to be checked by CI and reviewed:
 - The nit about `plainMethod` and the clause without effect in patch 58 are done. In the Windows release build of `bench_types` no function moved.
 - `test_pack_mount`'s case of a delete racing writes could fail on a busy machine, as all deletes could run before the writing thread got the processor: 94 of 200 runs beside 8 busy loops, 0 of 200 alone. The deleting thread now waits for a write after a delete that found nothing: 0 of 200 in both. No required number is lower, and with the guard in `Vfs::decide` taken out the case fails in 46 and 43 of 200 runs, where it was 51 and 68 alone before.
-- Left: the 30 s limit of "concurrent random reads" in the same file. Release needs about 1 s, AddressSanitizer took 23.8 s on the implementer's machine, so a slower one can reach the limit. It has not failed in CI so far as is known.
+- Left: the 30 s limit of "concurrent random reads" in the same file. Release needs about 1 s, AddressSanitizer took 23.8 s on the implementer's machine, so a slower one can reach the limit. It failed in CI once, in 51833542422. Gone since 862fe2f.
 
 CI run 53218066724 on a1e3470 is green: 55 of 55 on Linux, 63 and 65 on Windows, geometric mean 0.7939, hello.exe 4,721,152 bytes. `gate-replica` 53218066686 has all eight machines within every limit, geometric mean 0.747 to 0.799. Review: ready, no finding.
 
@@ -986,6 +986,22 @@ Three reviewers, 8773efe..6464e93, each with one part.
 The two important findings, the minor one and the nit about the engine are being fixed, together with two tests whose wall-clock limits fail on a busy machine ("concurrent random reads" in `test_pack_mount`, one in `test_watchdog`).
 
 CI run 53245228612 on 89c5d4a is green: 56 of 56 on Linux, 64 and 66 on Windows, geometric mean 0.7880, hello.exe 4,721,152 bytes, loop_demo.exe 4,725,760 bytes. Review of 6464e93..89c5d4a: ready. Two nits and a gap in a test, all fixed and to be checked by CI on Windows: toml++ is in the kit's tools but not in the games, which CI now checks in `hello.exe`; three lines of the patch list left out a changed part; nothing played Down past the last menu entry.
+
+CI run 53254883753 on 862fe2f, which has these three and the two tests below, is green: 56 of 56 on Linux, 64 and 66 on Windows, geometric mean 0.7780, hello.exe 4,721,152 bytes and no toml++ in it. All 100 threads of the watchdog's test were woken in time on Linux.
+
+2027-01-02, the engine's findings are fixed in 862fe2f to 1ad98e2, four patches among them (63 in all), and go to CI, `gate-replica` and a review:
+
+- An object from a handle is held for the whole call by `&inout`, and the source of a copy while the class's own `opAssign` or copy constructor runs.
+- Arrays and dictionaries hold themselves while one of their methods runs script code. The destructors of a global array's elements find the array empty at the end of the game; before, they got elements that were gone.
+- Calling what a virtual property gives works with an index, in parentheses, and for an object in a global variable or an array.
+- An object as an output argument for a handle no longer leaves a temporary behind, which stopped a debug build.
+- The two tests with wall-clock limits fail now when nothing moves on, not when the machine is busy.
+
+Measured by the implementer on Linux, against 6464e93: 56 of 56 in debug and in release; 9752 ways of passing and copying under AddressSanitizer, one of them wrong. What the fix costs: `b = crowd[3]` with the class's own `opAssign` takes 53 ns instead of 34, with its own copy constructor 104 instead of 89, a call by `&inout` with `handles[3]` 40 instead of 27. Twelve other operations are within 6 %. Of three runs of the gate the first failed, above all with `string_code_ascii` at 1.46, and the other two passed with the same program; the cause is not known, and another program was running beside it.
+
+Known and left: `f((@g=v(5)))` reads freed memory when the destructor of the replaced object sets the same handle again (the one wrong case above). Debug builds only: `E@ v=E((@loc=h));` stops with an assertion after the right compile error. Being fixed next: a funcdef that returns a funcdef declared later in the file compiles, but its bytecode does not load, so the released game does not start.
+
+For the owner to decide: `c.cb(1)` on a const object calls a get accessor that is not const, while `(c.cb)(1)` is an error.
 
 For the owner to decide: whether `zodiac build` should copy the licence texts into the release folder by itself.
 
