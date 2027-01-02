@@ -5,6 +5,8 @@
 #   seen to find them. Each archive must also define Scheduler::request_stop, their neighbour, so a listing that read nothing cannot pass.
 #   Release archives hold LLVM bitcode (full LTO), which llvm-nm reads.
 # - None of GAMES, executables that link RELEASE, holds the text of the warning, and TOOL does.
+# A script run with -P has no policy version of its own: before CMake 4, if() took the text "RELEASE" below for the variable of that name.
+cmake_minimum_required(VERSION 3.25)
 foreach(variable NM DEVELOPMENT RELEASE TOOL)
 if(NOT DEFINED ${variable} OR "${${variable}}" STREQUAL "")
 message(FATAL_ERROR "check_no_watchdog: ${variable} is not set")

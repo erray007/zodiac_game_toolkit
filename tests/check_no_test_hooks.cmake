@@ -14,6 +14,8 @@
 # - In every tree: no archive names mimalloc's functions (mi_malloc, mi_free, mi_new...) and no binary holds the text "mimalloc"; only the
 #   allocator experiment's tree (ZODIAC_BENCH_ALLOCATOR=mimalloc, which refuses to install or package) links it.
 # It fails naming each archive or executable that breaks the rule.
+# A script run with -P has no policy version of its own, and before CMake 4 if() then takes a quoted text for the variable of that name.
+cmake_minimum_required(VERSION 3.25)
 foreach(variable NM HOOKS ARCHIVES BINARIES)
 if(NOT DEFINED ${variable} OR "${${variable}}" STREQUAL "")
 message(FATAL_ERROR "check_no_test_hooks: ${variable} is not set")

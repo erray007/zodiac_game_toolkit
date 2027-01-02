@@ -6,6 +6,8 @@
 # the EPYC 7763 whenever other code moved it, which only a benchmark on that processor shows.
 # A loop that the compiler turned around (its end first, several jumps to it) or moved off its boundary counts as missing. If a new compiler
 # does that, look at the code and at the benchmarks: that is a question of speed only.
+# A script run with -P has no policy version of its own, and before CMake 4 if() then takes a quoted text for the variable of that name.
+cmake_minimum_required(VERSION 3.25)
 foreach(variable EXE MAP OBJDUMP)
 if(NOT DEFINED ${variable} OR NOT EXISTS "${${variable}}")
 message(FATAL_ERROR "check_find_string: ${variable} is not a file: \"${${variable}}\"")

@@ -11,6 +11,8 @@
 # each offending archive is named with its symbols.
 # Release archives hold LLVM bitcode (full LTO, cmake/ZodiacReleaseFlags.cmake); NM must then read bitcode, as llvm-nm (CMAKE_NM of llvm-mingw,
 # and of cmake/toolchain-clang-linux.cmake on Linux) does. llvm-nm prints a bitcode symbol with dashes in place of the address ("---------------- T name"), a native one with hex digits.
+# A script run with -P has no policy version of its own, and before CMake 4 if() then takes a quoted text for the variable of that name.
+cmake_minimum_required(VERSION 3.25)
 if(NOT DEFINED NM OR "${NM}" STREQUAL "")
 message(FATAL_ERROR "check_no_sample_addons: NM is not set")
 endif()
