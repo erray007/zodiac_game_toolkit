@@ -1,6 +1,6 @@
 # Classes
 
-What happens when your script makes an object of a class: in which order its members get their values, and what an assignment in the constructor does. Part of the [Zodiac reference](index.md).
+What happens when your script makes an object of a class: in which order its members get their values, and what an assignment in the constructor does. Also the order in which global variables get their values. Part of the [Zodiac reference](index.md).
 
 ## Contents
 
@@ -8,6 +8,7 @@ What happens when your script makes an object of a class: in which order its mem
 - [Classes with a base class](#classes-with-a-base-class)
 - [Objects that are made twice](#objects-that-are-made-twice)
 - [Members that only the constructor can make](#members-that-only-the-constructor-can-make)
+- [The order in which global variables are made](#the-order-in-which-global-variables-are-made)
 
 ## The order in which members are made
 
@@ -198,5 +199,49 @@ int power = racer.motor.power; // 200
 ```
 
 What happens to an object when its constructor throws is told in [When objects go](loop.md#when-objects-go).
+
+[Back to contents](#contents)
+
+## The order in which global variables are made
+
+Global variables get their first values before `main()` starts, and not simply from top to bottom:
+
+- First come the numbers, `bool` values and enum values.
+- Then come all others, such as strings, arrays, dictionaries, handles and objects. A string above a number is therefore still made after it.
+- Within each of the two groups they go from top to bottom. A value that names another variable directly, as in `string save_file = folder + "save.txt";`, waits until that one is there, even when it stands further down.
+
+Zodiac does not look into the functions that a value calls. When such a function uses a variable that is not there yet, a number in it is usually still `0`, and a string, an array or another object throws `Null pointer access`. So this script does not start, although `save_name` stands above `level`:
+
+```text
+string save_name = "save.txt";
+int level = first_level();
+int first_level()
+{
+return save_name.length();
+}
+```
+
+The report names the variable and the line in the function:
+
+```text
+main.zs:2:5: error: Failed to initialize global variable 'level'
+main.zs:5: runtime error: Null pointer access
+```
+
+Give the variable a simple value, or none, and call the function at the start of `main()`. All global variables are there by then:
+
+```angelscript
+string save_name = "save.txt";
+int level = 0;
+int first_level()
+{
+return save_name.length();
+}
+void main()
+{
+level = first_level();
+int now = level; // 8
+}
+```
 
 [Back to contents](#contents)
