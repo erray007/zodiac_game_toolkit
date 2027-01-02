@@ -366,19 +366,52 @@ Most objects go at once: at the end of the function whose variable held the obje
 
 Other objects can hold each other in a ring. If a player has a handle to its enemy and the enemy has one to the player, each keeps the other, even when the rest of your game has forgotten both. Zodiac looks for such rings while your game waits, and lets them go:
 
-- Every object that could be part of a ring goes this way, also when it is not in one. Its class has a member that can lead back to it: a handle to its own class or to another class that is not `final`, an array of such handles, or a `dictionary`. A `dictionary` in a variable goes this way too, with what only it holds.
-- An object of this kind that is in no ring and was made not long ago usually goes in the next moment in which your game waits. A ring, or an object that has been there for a while, usually goes within a second or two. In a game with many thousands of such objects it can take longer, up to about a minute.
+- Every object that could be part of a ring goes this way, also when it is not in one. Its class has a member that can lead back to it: a handle to its own class or to another class that is not `final`, an array of such handles, or a `dictionary`.
+- A `dictionary` in a variable goes this way too, with what only it holds.
+
+When they go:
+
+- An object of this kind that is in no ring and was made not long ago usually goes in the next moment in which your game waits.
+- A ring, or an object that has been there for a while, usually goes within a second or two. In a game with many thousands of such objects it can take longer, up to about a minute.
 - Zodiac uses the time in which your game has nothing to do, so your waits end on time. In a loop that never has such time, it takes up to a fifth of the time for this, and only while there is something to look for.
-- During one long wait in which no part of your script runs, Zodiac does not begin to look for rings. It goes on once something runs again. A script that never waits is taken care of as well, while it makes new objects.
-- Zodiac looks sooner when many such objects have been added, or when your objects, arrays, strings and dictionaries have grown by many megabytes. Until then, some thousands of forgotten objects or some tens of megabytes can still be there; in a game that uses much memory, about as much again as it uses, or one and a half times as much if it never waits. With 100 000 objects in use it can be 100 megabytes and more, and if millions of handles are in use as well, a few hundred. To let large data go at once, hold it with a handle, such as `array<uint8>@ picture`, and set that to `null`. `clear` is not enough, as it keeps the memory.
-- When a destructor makes such objects, they count as well. If each enemy makes 20 sparks as it dies, there can be 21 times as many forgotten objects as without them, for a while. So make few of them in a destructor, and none that go on making others of their kind without an end: those never run out. The same goes for large arrays: the destructors of many objects may run at about the same time, of about half as many as are in use, of about as many as are in use if your game never has idle time, or of a thousand if that is more. A megabyte from each of a thousand is a gigabyte. While your destructors go on making so much, Zodiac looks for forgotten objects sooner, so this happens mostly the first time. When each destructor in a line of objects keeps the next one for a moment, the line goes one object at a time, so a long line takes long.
+- During one long wait in which no part of your script runs, Zodiac does not begin to look for rings. It goes on once something runs again.
+- A script that never waits is taken care of as well, while it makes new objects.
+
+How much memory they can take until then:
+
+- Zodiac looks sooner when many such objects have been added, or when your objects, arrays, strings and dictionaries have grown by many megabytes.
+- Until then, some thousands of forgotten objects or some tens of megabytes can still be there. In a game that uses much memory, it can be about as much again as it uses, or one and a half times as much if it never waits.
+- With 100 000 objects in use it can be 100 megabytes and more, and if millions of handles are in use as well, a few hundred.
+- To let large data go at once, hold it with a handle, such as `array<uint8>@ picture`, and set that to `null`. `clear` is not enough, as it keeps the memory.
+
+When their destructors make new objects:
+
+- When a destructor makes such objects, they count as well. If each enemy makes 20 sparks as it dies, there can be 21 times as many forgotten objects as without them, for a while.
+- So make few of them in a destructor, and none that go on making others of their kind without an end: those never run out.
+- The same goes for large arrays, because the destructors of many objects may run at about the same time: of about half as many as are in use, of about as many as are in use if your game never has idle time, or of a thousand if that is more. A megabyte from each of a thousand is a gigabyte.
+- While your destructors go on making so much, Zodiac looks for forgotten objects sooner, so this happens mostly the first time.
+
+In which order they go, and what a destructor can keep:
+
 - An object goes before the ones that only it holds. In a ring, any object may go first, so in its destructor the others may already have run theirs.
-- A destructor may keep something that its object holds: a dying enemy can put the item it carries into a global array. The item stays whole, with everything it holds, and its destructor runs once you no longer use it. If the item is in a ring with the enemy, for example because it has a handle to its owner, its destructor may already have run before the enemy's. It stays whole then too, but its destructor does not run a second time. In rare cases this happens to other items as well, when many destructors keep something and soon let it go again.
+- A destructor may keep something that its object holds: a dying enemy can put the item it carries into a global array. The item stays whole, with everything it holds, and its destructor runs once you no longer use it.
+- If the item is in a ring with the enemy, for example because it has a handle to its owner, its destructor may already have run before the enemy's. It stays whole then too, but its destructor does not run a second time. In rare cases this happens to other items as well, when many destructors keep something and soon let it go again.
 - The same goes for an object that keeps itself from inside its own destructor: it stays whole, but its destructor has run and does not run again. Better do not rely on this.
-- Their destructors run between two turns, or when your script makes a new object of this kind. They may start and cancel coroutines and call [exit](#exit), but they cannot wait. While a destructor runs, the rest of the game stands still, so keep it short.
+- When each destructor in a line of objects keeps the next one for a moment, the line goes one object at a time, so a long line takes long.
+
+What their destructors can do:
+
+- They run between two turns, or when your script makes a new object of this kind.
+- They may start and cancel coroutines and call [exit](#exit), but they cannot wait.
+- While a destructor runs, the rest of the game stands still, so keep it short.
 - The rings that are left when the game ends go then, and their destructors run. If one of them puts an object of its ring into a global variable at that moment, Zodiac prints errors such as `GC cannot destroy an object` and `Run failed`, but the exit code stays 0.
-- The work is done in small pieces, but the handles of one array are one piece, and so are all entries of one `dictionary`, also when they are only numbers. With 100 000 of them in a single one, a turn or the making of an object can now and then take some milliseconds longer. The same goes for the list Zodiac keeps of these objects, which it has to move when it becomes too long: with a million objects in use, a turn can take some tens of milliseconds longer, a few times while their number grows.
-- A game with more to do than it has time for can stand still for a moment when many objects die whose destructors make others. Zodiac then has no idle time for them, so the making of one object may have to wait for tens of thousands of destructors. With 100 000 objects in use, single turns took 100 to 200 milliseconds when each destructor made up to five objects, and up to a second when it made twenty. Without destructors that make objects it was about five milliseconds. So make few objects in a destructor, or make them in your game loop instead.
+
+When a turn can take longer because of them:
+
+- The work is done in small pieces, but the handles of one array are one piece, and so are all entries of one `dictionary`, also when they are only numbers. With 100 000 of them in a single one, a turn or the making of an object can now and then take some milliseconds longer.
+- The same goes for the list Zodiac keeps of these objects, which it has to move when it becomes too long: with a million objects in use, a turn can take some tens of milliseconds longer, a few times while their number grows.
+- A game with more to do than it has time for can stand still for a moment when many objects die whose destructors make others. Zodiac then has no idle time for them, so the making of one object may have to wait for tens of thousands of destructors.
+- With 100 000 objects in use, single turns took 100 to 200 milliseconds when each destructor made up to five objects, and up to a second when it made twenty. Without destructors that make objects it was about five milliseconds. So make few objects in a destructor, or make them in your game loop instead.
 
 When something has to happen at a certain moment, such as saving, do it in a function that you call yourself instead of in the destructor of such an object. You can also end a ring yourself when you no longer need it, by setting one of its handles to `null`. Then nothing has to look for it, and its objects usually go sooner:
 
@@ -658,7 +691,7 @@ main.zs:6:5: error: Failed to initialize global variable 'lives'
 main.zs:3: runtime error: wait() cannot be used before main() starts
 ```
 
-Give the variable a simple value and do the rest at the start of `main()`.
+Give the variable a simple value and do the rest at the start of `main()`. This also avoids a `Null pointer access` from a variable that is not there yet; see [The order in which global variables are made](classes.md#the-order-in-which-global-variables-are-made).
 
 `wait() cannot be used in on_exit()`, or the same with `yield()`: the game is over by then; see [Saving at the end with on_exit](#saving-at-the-end-with-on_exit).
 

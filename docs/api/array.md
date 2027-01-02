@@ -49,7 +49,22 @@ The range rules are the same for every method:
 
 Arrays of `bool`, integer, `float`, `double`, enum and `string` elements are searched, compared and sorted directly in native code. Arrays of other types use the type's `opEquals` and `opCmp` methods. While such a search, comparison or sort runs (`opEquals` and `opCmp` are script code), the array may not shrink: `remove_at`, `remove_last`, `remove_range`, `clear`, a shrinking `resize` and an assignment throw `the array changed while it was searched` or `the array changed while it was sorted` and change nothing.
 
-Some objects cannot be copied: a `file` or a `pack`; an object of a class whose `opAssign` for its own type is deleted, or that has an `opAssign` for other types only; and an object of a class that inherits from such a class or has such an object as a member. A script that copies one (`a = b`, a parameter or a result by value) does not compile, and the message names the class, says why and what to write. Most often that is one of these two in your class, copying what a copy should have: the constructor `enemy(const enemy&in other)` or the method `enemy& opAssign(const enemy&in other)`. An array of such a class works as long as nothing copies its elements: `resize` it and fill the elements in place, or use an array of handles. The methods that store or make a copy (`insert_last`, `insert_at`, `slice`, `=` and the factory with a value) throw the same text as an exception, and nothing changes. The same goes for an array of such arrays. An object that has such an array as a member can be copied while that array is empty; otherwise the copy throws, and an assignment between two arrays of these objects can then have changed the left one in part. With the constructor alone you can make new objects (`enemy b = a;`), but `b = a` for an object or an array that is there already needs the `opAssign`.
+Some objects cannot be copied:
+
+- a `file` or a `pack`;
+- an object of a class whose `opAssign` for its own type is deleted, or that has an `opAssign` for other types only;
+- an object of a class that inherits from such a class or has such an object as a member.
+
+A script that copies one (`a = b`, a parameter or a result by value) does not compile, and the message names the class, says why and what to write. Most often that is one of these two in your class, copying what a copy should have:
+
+- The constructor `enemy(const enemy&in other)`. With the constructor alone you can make new objects (`enemy b = a;`), but `b = a` for an object or an array that is there already needs the `opAssign`.
+- The method `enemy& opAssign(const enemy&in other)`.
+
+An array of such a class works as long as nothing copies its elements:
+
+- `resize` it and fill the elements in place, or use an array of handles.
+- The methods that store or make a copy (`insert_last`, `insert_at`, `slice`, `=` and the factory with a value) throw the same text as an exception, and nothing changes. The same goes for an array of such arrays.
+- An object that has such an array as a member can be copied while that array is empty. Otherwise the copy throws, and an assignment between two arrays of these objects can then have changed the left one in part.
 
 ```angelscript
 class enemy
