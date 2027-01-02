@@ -1540,4 +1540,17 @@ for(const std::string code:{"table.set(\"k1\",seven);","table.set(\"new\",seven)
 CAPTURE(code);
 CHECK(value_of(fixture,"fill();thing seven;armed=true;"+code+"return \"\"+(table is null)+armed;",declarations)=="truefalse");
 }
+// It can also fail after that. The value that get could not copy is the default one then.
+const std::string failing=R"(
+bool armed=false;dictionary@ table;
+final class thing{string name="a name that does not fit into the string itself";thing(){}thing(const thing&in o){drop();}~thing(){}thing& opAssign(const thing&in o){drop();return this;}}
+bool less(const string&in a_key,const dictionary_value&in a,const string&in b_key,const dictionary_value&in b){drop();return a_key<b_key;}
+void drop(){if(armed){armed=false;@table=null;collect();throw("failed");}}
+void fill(){@table=dictionary();for(int i=0;i<20;++i)table["k"+i]=thing();}
+)";
+for(const std::string code:{"table.get(\"k1\",seven);","table.get(\"k1\",value);","table.get(\"row\",row);",
+"table.set(\"k1\",seven);","table[\"k1\"]=seven;","table.set_sorted(\"k1\",seven);","table.sort(less);","dictionary@ copy=table.clone();","dictionary copy=table;","table[\"k2\"]=table[\"k1\"];"}){
+CAPTURE(code);
+CHECK(value_of(fixture,"fill();thing seven;dictionary_value value;array<thing> row={seven};table[\"row\"]=row;armed=true;try{"+code+"return \"not failed\";}catch{}return \"\"+(table is null)+armed;",failing)=="truefalse");
+}
 }

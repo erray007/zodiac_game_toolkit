@@ -1001,9 +1001,11 @@ put(key,fresh);
 
 bool Dictionary::get(const String& key,void* out,int type_id) const
 {
+// The object's opAssign may drop the last handle to the dictionary, so nothing of it is read after the copy.
+const DictionaryCache& cache=*cache_;
 const DictionaryValue* value=find(key);
-if(value&&value->get(out,type_id,*cache_))[[likely]]return true;
-write_default(out,type_id,*cache_);
+if(value&&value->get(out,type_id,cache))[[likely]]return true;
+write_default(out,type_id,cache);
 return false;
 }
 
