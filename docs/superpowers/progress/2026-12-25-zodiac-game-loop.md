@@ -1036,6 +1036,12 @@ Measured by the implementer on Linux at the last commit: 56 of 56 in debug and i
 
 Known and left: an object is never released when a member's destructor puts it, at the end of a game, into a handle of the same object that is declared later. It crashed before.
 
+Reviews of 3499ac2..e0c1c71, the second round of fixes, and of the small changes before it: all three ready, nothing important. The findings of the earlier reviews are cured. 389 generated programs, 38,000 runs of array and dictionary methods whose script drops handles or throws, and 1066 random ends of games had no fault; two runs of 150 s without a window were flat at 7.2 to 8.0 MB with 78 million objects destroyed in the first. Fixed after them: one false sentence in `loop.md` about an array that a destructor keeps, a comment in `test_watchdog`, and `zodiacw.exe` in `THIRD_PARTY_LICENSES`.
+
+Put off until after the merge, as the owner wants this plan to come to its end: what a destructor puts into a global variable at the end of a game is still lost when the garbage collector destroys its object, for example one in a global dictionary, and longer chains of such objects are cut off. The game's memory goes back to the system anyway; only that last destructor does not run. The way found for it: clear the global variables and run the collector by turns until neither finds anything, with limits for destructors that go on for ever, and discard the module only then. It is written, with the leak named above, but not fully tested, and not on this branch.
+
+`gate-replica` 53309919490 on 01c5a32 against main: all eight Windows machines within every limit, geometric mean 0.7229 to 0.7969, one of them a Xeon Platinum 8573C.
+
 For the owner to decide, all older: `~T(){@own.t=null;}` at the end of a game uses freed memory when `t` in the global object `own` holds the object that is being destroyed. Clearing the handle first would cure it; a destructor that reads `own.t` there would then find null, as it does while the game runs, and not itself. `(@h).m=other` with a handle member `m` sets the handle, where `h.m=other` copies the object. `(c?(s="x"):(t="y"))="z"` with strings changes neither `s` nor `t`, without an error.
 
 For the owner to decide: `c.cb(1)` on a const object calls a get accessor that is not const, while `(c.cb)(1)` is an error.
