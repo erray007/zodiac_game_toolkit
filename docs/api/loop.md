@@ -397,6 +397,7 @@ In which order they go, and what a destructor can keep:
 - A destructor may keep something that its object holds: a dying enemy can put the item it carries into a global array. The item stays whole, with everything it holds, and its destructor runs once you no longer use it.
 - If the item is in a ring with the enemy, for example because it has a handle to its owner, its destructor may already have run before the enemy's. It stays whole then too, but its destructor does not run a second time. In rare cases this happens to other items as well, when many destructors keep something and soon let it go again.
 - The same goes for an object that keeps itself from inside its own destructor: it stays whole, but its destructor has run and does not run again. Better do not rely on this.
+- An array is different when the destructor of one of its own objects keeps it: unless they are in a ring, the array is empty from then on, as its objects are going.
 - When each destructor in a line of objects keeps the next one for a moment, the line goes one object at a time, so a long line takes long.
 
 What their destructors can do:
@@ -628,7 +629,7 @@ However a game ends, it cleans up in this order:
 - The objects in global variables go, and what is left besides.
 - The modules shut down, and the log is written to the end.
 
-The destructors of these objects run, so an object can also save what it holds in its destructor. None of them can wait. In all but the first step they cannot start a coroutine any more either, and `exit` stops only the destructor that calls it.
+The destructors of these objects run, so an object can also save what it holds in its destructor. None of them can wait. In all but the first step they cannot start a coroutine any more either, and `exit` stops only the destructor that calls it. A destructor should not use the global array or dictionary that its own object is in: when the objects in global variables go, such an array is empty or gone already, and a dictionary is gone. Using one that is gone throws `Null pointer access`.
 
 ```angelscript
 class Session

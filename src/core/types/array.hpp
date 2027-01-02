@@ -67,7 +67,9 @@
 //   "the array changed while it was searched" and change nothing, so script code can never free an element still being
 //   compared. Handle elements are also counted around each opEquals/opCmp call.
 // - Script code run by element destructors may use the array: removed elements are released after the array is consistent. That holds also
-//   while the array itself is destroyed, as a global variable is when the game ends: the destructors find it empty.
+//   while the array itself is destroyed, as a global variable is when the game ends: the destructors find it empty, and one that keeps a handle
+//   to it keeps it alive, with what they put into it. An array that is garbage collected is destroyed by the collector later, when the
+//   global variable is null already, so its elements' destructors get the exception "Null pointer access" there.
 // - Script code that a method runs may drop the last handle to the array or to the one that is its argument. Both live until it returns.
 // - The C++ API mirrors the script one (snake case, int indices) for Zodiac's own bindings and the plugin ABI; errors raise
 //   script exceptions on the active context (nothing happens without one) and never throw C++ exceptions. at() returns
