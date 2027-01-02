@@ -1,0 +1,80 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-handle-member.patch.
+
+The members of an object go from the last one to the first. When the destructor of one put something into a handle of the same object declared later, that
+handle had been released already, and nothing released it again: what it got stayed in memory, and its destructor never ran.
+
+The handles are released again now until all are empty, within the limits of angelscript-late-globals.patch. They are only looked at when a member went
+after a handle, so most objects go as before.
+
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -468,8 +468,14 @@
+ 	// depending on the use of inheritance and or initialization in the declaration.
+ 	// TODO: Should the order of initialization be stored by the compiler so that the
+ 	//       reverse order can be guaranteed during the destruction?
+-	if (engine)
++	// Zodiac (altered source): the destructor of a member can put something into a handle declared later, which has been released already. Those are
++	// released again, unless the object stays
++	bool isFirst = true;
++	bool isLeft  = engine != 0;
++	for( asCDestroyRounds rounds; isLeft && rounds.Next(); isFirst = false )
+ 	{
++		bool isHandlePassed = false;
++		bool isLookNeeded   = false;
+ 		for( int n = (int)objType->properties.GetLength()-1; n >= 0; n-- )
+ 		{
+ 			asCObjectProperty *prop = objType->properties[n];
+@@ -482,11 +488,20 @@
+ 					void **ptr = (void**)(((char*)this) + prop->byteOffset);
+ 					if( *ptr )
+ 					{
+-						FreeObject(*ptr, propType, engine);
+-						*ptr = 0; // Zodiac (altered source): all of it. A destructor of an earlier member can still read this one
++						// The first time the object's own destructor still finds it in the handle, later the handle may get something from it
++						void *object = *ptr;
++						if( !isFirst )
++							*ptr = 0;
++						FreeObject(object, propType, engine);
++						if( isFirst )
++							*ptr = 0; // Zodiac (altered source): all of it. A destructor of an earlier member can still read this one
++						if( !isFirst || isHandlePassed )
++							isLookNeeded = true;
+ 					}
++					if( prop->type.IsObjectHandle() )
++						isHandlePassed = true;
+ 				}
+-				else
++				else if( isFirst )
+ 				{
+ 					// The object is allocated inline. As only POD objects may be allocated inline
+ 					// it is not a problem to call the destructor even if the object may never have
+@@ -502,15 +517,25 @@
+ 			{
+ 				// Release the function descriptor
+ 				asCScriptFunction **ptr = (asCScriptFunction**)(((char*)this) + prop->byteOffset);
++				isHandlePassed = true;
+ 				if (*ptr)
+ 				{
+-					(*ptr)->Release();
++					asCScriptFunction *function = *ptr;
+ 					*ptr = 0;
++					function->Release();
++					isLookNeeded = true;
+ 				}
+ 			}
+ 		}
+-	}
+
++		isLeft = false;
++		if( isLookNeeded && refCount.get() == 0 )
++			for( asUINT n = 0; n < objType->properties.GetLength() && !isLeft; n++ )
++			{
++				asCObjectProperty *prop = objType->properties[n];
++				isLeft = (prop->type.IsObjectHandle() || prop->type.IsFuncdef()) && *(void**)(((char*)this) + prop->byteOffset) != 0;
++			}
++	}
+ }
+
+ asCScriptObject::~asCScriptObject()

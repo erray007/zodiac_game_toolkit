@@ -42,6 +42,7 @@
 // - An object that the destructor of its member keeps (cmake/patches/angelscript-kept-owner.patch).
 // - A comparison of a handle with the result of a void function, which is an error (cmake/patches/angelscript-compared-void.patch).
 // - A member of an object from a handle in parentheses (cmake/patches/angelscript-handle-member.patch).
+// - What the destructor of a member puts into a later handle of the same object (cmake/patches/angelscript-filled-handle.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -3412,6 +3413,28 @@ CHECK(script("member m;","@keep=one;all.insert_last(keep);",variables+"array<own
 CHECK(script("member m;","@keep=one;","owner@ keep;owner one;")=="owner member");
 // As a member of another object.
 CHECK(script("member m;","@keep=all.one;","final class house{owner one;}house all;last one_last;owner@ keep;")=="owner member 7 Null pointer access gone");
+}
+
+TEST_CASE("what the destructor of a member puts into a later handle of the same object goes with the object")
+{
+// That handle had been released before, and nothing released it again.
+const auto script=[](const std::string& members,const std::string& item_use,const std::string& use){
+return said_until_the_end("final class item{int k=0;string name=\"a name that does not fit into the string itself\";item(int n=0){k=n;}~item(){say(\"item\"+k);"+item_use+"}}\n"
+"final class member{~member(){say(\"member\");"+use+"}}class base{item@ inherited;}\n"
+"final class owner:base{"+members+"~owner(){say(\"owner\");}}owner one;void main(){}");
+};
+CHECK(script("member m;item@ later;","","@one.later=item();")=="owner member item0");
+CHECK(script("member@ m=member();item@ later;","","@one.later=item();")=="owner member item0");
+CHECK(script("member m;item@ later=item(1);","","@one.later=item(2);")=="owner item1 member item2");
+CHECK(script("member m;int between;string text=\"text\";item@ later;item@ last;","","@one.later=item(1);@one.last=item(2);")=="owner member item2 item1");
+CHECK(script("array<member> m(2);item@ later;","","@one.later=item();")=="owner member member item0 item0");
+CHECK(script("member m;array<item@>@ later;","","array<item@> list={item(1),item(2)};@one.later=list;")=="owner member item1 item2");
+// Into an earlier one, and the members of the base class come first.
+CHECK(script("item@ early;member m;","","@one.early=item();")=="owner member item0");
+CHECK(script("member m;","","@one.inherited=item();")=="owner member item0");
+// Each puts the next one there, or into the other one.
+CHECK(script("member m;item@ later;","if(k>0)@one.later=item(k-1);","@one.later=item(3);")=="owner member item3 item2 item1 item0");
+CHECK(script("member m;item@ later;item@ last;","if(k>0){if(k%2==0)@one.later=item(k-1);else @one.last=item(k-1);}","@one.later=item(3);")=="owner member item3 item2 item1 item0");
 }
 
 TEST_CASE("comparing handles with what has none is an error")
