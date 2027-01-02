@@ -38,6 +38,7 @@
 // - The use of what a handle assignment gives (cmake/patches/angelscript-used-assignment.patch).
 // - An argument that a constructor cannot take, which is one error (cmake/patches/angelscript-constructor-argument.patch).
 // - A member that is gone when the destructor of an earlier one reads it (cmake/patches/angelscript-cleared-member.patch).
+// - A condition with a handle assignment on both sides (cmake/patches/angelscript-assigned-condition.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -3321,4 +3322,61 @@ CHECK(said_until_the_end(types+"final class first{~first(){try{"+outer+"say(\"us
 // A handle is null, and what was declared earlier is still there.
 CHECK(said_until_the_end(types+"final class first{~first(){say(one.late is null?\"null\":\"there\");say(one.early);}}\n"
 "final class owner{string early=\"early\";first f;item@ late=item();}owner one;void main(){}")=="null early");
+}
+
+TEST_CASE("a condition with a handle assignment on both sides gives the object, wherever that comes from")
+{
+// The compiler took the object for the place of a handle when neither side had made the object for the assignment, and the script crashed.
+const std::string head=R"(
+final class part{int n;string name;part(int k){n=k;name=text(k);}part@ self(){return this;}int opIndex(int k){return n+k;}}
+final class holder{part@ m;part@ v{get{return m;}set{@m=value;}}}
+part@ g;part@ g_other=part(4);holder g_holder;array<part@> g_list(2);
+funcdef string teller();string one(){return "one";}string two(){return "two";}
+void show(part@ p){note(p is null?"null":""+number_in(p.name));}
+void show_const(const part@ p){note(""+p.n);}
+void among(part@ p,int a,part@ q){note(p.n+","+a+","+q.n);}
+part@ given(bool c,part@ l){part@ a;return c?(@a=l):(@g=l);}
+string tell(teller@ t){return t();}
+)";
+const std::string uses=R"(
+show(c?(@A=X):(@B=Y));
+part@ h=c?(@A=X):(@B=Y);show(h);
+@h=c?(@A=X):(@B=Y);show(h);
+show_const(c?(@A=X):(@B=Y));
+among(c?(@A=X):(@B=Y),1,c?(@B=Y):(@A=X));
+note(""+((c?(@A=X):(@B=Y)) is X));
+note(""+(c?(@A=X):(@B=Y))[2]);
+show((c?(@A=X):(@B=Y)).self());
+(c?(@A=X):(@B=Y)).n+=0;
+array<part@> made={c?(@A=X):(@B=Y)};show(made[0]);
+dictionary kept;@kept["a"]=c?(@A=X):(@B=Y);show(cast<part>(kept["a"]));
+show(c?(c?(@A=X):(@B=Y)):(c?(@B=Y):(@A=X)));
+show(c?(@A=@B=X):(@B=@A=Y));
+c?(@A=X):(@B=Y);show(A);show(B);
+)";
+const auto with=[](std::string text,const std::string& name,const std::string& value){
+for(std::size_t at=0;(at=text.find(name,at))!=std::string::npos;at+=value.size())text.replace(at,name.size(),value);
+return text;
+};
+for(const std::string first:{"a","g","g_holder.m","g_list[0]"})for(const std::string second:{"b","g_list[1]"})for(const std::string left:{"l","g_other"})for(const std::string right:{"k","p","g_other"}){
+std::string code=with(with(with(with(uses,"(@A=@B=X)","(@"+first+"=@"+second+"="+left+")"),"(@B=@A=Y)","(@"+second+"=@"+first+"="+right+")"),"@A=X","@"+first+"="+left),"@B=Y","@"+second+"="+right);
+code=with(with(with(code,"is X","is "+left),"show(A)","show("+first+")"),"show(B)","show("+second+")");
+// Locals, parameters and globals, each with its own number.
+const std::string x=left=="l"?"2":"4",y=right=="k"?"3":right=="p"?"5":"4";
+const bool is_same=x==y;
+const auto plus=[](const std::string& n){return std::to_string(std::stoi(n)+2);};
+const std::string body=head+"void run(bool c,part@ p){part@ a=part(1);part@ b=part(1);part@ l=part(2);part@ k=part(3);@g=part(1);@g_holder.m=part(1);@g_list[0]=@g_list[1]=part(1);"+code+"}\nvoid main(){";
+expect(body+"run(true,part(5));}",x+" "+x+" "+x+" "+x+" "+x+",1,"+y+" true "+plus(x)+" "+x+" "+x+" "+x+" "+x+" "+x+" "+x+" "+x);
+expect(body+"run(false,part(5));}",y+" "+y+" "+y+" "+y+" "+y+",1,"+x+" "+(is_same?"true":"false")+" "+plus(y)+" "+y+" "+y+" "+y+" "+x+" "+y+" "+y+" "+y);
+}
+// A property, null, funcdefs and arrays. A function gives what it has, and one side alone is as before.
+expect(head+"void main(){bool c=true;part@ l=part(5);part@ a;part@ b;show(given(c,l));show(given(!c,l));part@ none;show(c?(@a=none):(@b=l));"
+"teller@ x=one;teller@ y=two;teller@ s;teller@ t;note((c?(@s=x):(@t=y))());note(tell(!c?(@s=x):(@t=y)));"
+"array<int> i={1};array<int> j={1,2};array<int>@ m;array<int>@ n;note(\"\"+(c?(@m=i):(@n=j)).length()+(!c?(@m=i):(@n=j)).length());"
+"show(c?(@a=l):b);show(c?l:(@b=g_other));show(!c?(@a=l):g_other);}","5 5 null one two 12 5 5 4");
+// What is a place still is one.
+expect(head+"void main(){bool c=true;part@ l=part(5);part@ a=part(1);part@ b=part(2);@(c?a:b)=l;show(a);int i=1;int j=2;(c?i:j)=7;(!c?(i=3):(j=4))=9;note(i+\",\"+j);"
+"string s=\"s\";string t=\"t\";(c?s:t)+=\"z\";note(s+t);}","5 7,9 szt");
+// The value of such a condition is no place, so nothing can be assigned to it. This compiled, and failed when it ran.
+CHECK(errors_of("class part{}\nvoid main(){bool c=true;part@ a;part@ b;part@ l=part();(c?(@a=l):(@b=l))=part();}")=="2: Expression is not an l-value");
 }

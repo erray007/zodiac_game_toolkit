@@ -1,0 +1,28 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-cleared-member.patch.
+
+When both sides of a condition are places that can be assigned to, the condition is such a place as well: (c ? a : b) = d. The compiler also took
+c ? (@a = l) : (@b = l) for one. But a handle assignment leaves the object on the stack and not the place of the handle, so the script read a handle out
+of the object and crashed, or went on with whatever was there.
+
+The value of such a condition goes into a temporary handle now, as it does when one of the sides is any other handle that is no place.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -11138,6 +11138,7 @@
+ 				//  2. neither of the expressions can have any deferred arguments
+ 				//     that would have to be cleaned up after the reference
+ 				//  3. neither expression can be temporary
++				//  4. Zodiac (altered source): neither can be a handle's value without its place, which is what (@a = b) gives
+ 				//
+ 				// If either expression is local, the resulting lvalue is not valid
+ 				// for return since it is not allowed to return references to local
+@@ -11150,6 +11151,7 @@
+ 				if( le.type.isLValue && re.type.isLValue &&
+ 					le.deferredParams.GetLength() == 0 && re.deferredParams.GetLength() == 0 &&
+ 					!le.type.isTemporary && !re.type.isTemporary &&
++					(!le.type.dataType.IsObjectHandle() || le.type.dataType.IsReference()) && // Zodiac (altered source)
+ 					le.type.dataType == re.type.dataType )
+ 				{
+ 					// Put the code for the condition expression on the output

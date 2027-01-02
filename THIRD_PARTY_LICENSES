@@ -70,6 +70,7 @@ The AngelScript in the kit is an altered version of AngelScript 2.39.0. Each cha
 - Changed its reader of compiled scripts so that an array of arrays is garbage collected only when it is so in the script compiled from source (cmake/patches/angelscript-loaded-templates.patch).
 - Changed its script module so that what a destructor puts into a global variable that was cleared already goes as well when the module goes (cmake/patches/angelscript-late-globals.patch).
 - Changed its script object so that a member which was destroyed is gone for the destructors of the members before it (cmake/patches/angelscript-cleared-member.patch).
+- Changed its compiler so that a condition with a handle assignment on both sides gives the object (cmake/patches/angelscript-assigned-condition.patch).
 - Changed its script context so that a try block that catches an exception destroys all that was made within it and nothing older (cmake/patches/angelscript-caught-exception.patch).
 - Changed its script context so that an exception which an instruction raises itself, such as a division by zero, destroys every temporary object once, and a call that cannot begin is reported with its own line (cmake/patches/angelscript-exception-position.patch).
 - Changed its script context and its script object so that a request to abort a script stops it at that call and does not hide an uncaught exception that came before it (cmake/patches/angelscript-pending-abort.patch).
