@@ -30,6 +30,10 @@
 // - The place of an error in an argument that is an assignment in parentheses (cmake/patches/angelscript-argument-place.patch).
 // - A constructor that returns before its call to super(), which is refused (cmake/patches/angelscript-early-return.patch).
 // - A copy of an object in which a destructor takes one of the two objects away (cmake/patches/angelscript-copied-objects.patch).
+// - An object from a handle given to an &inout parameter of a function that clears the handle (cmake/patches/angelscript-inout-object.patch).
+// - A copy from an array's element that the class's own opAssign or copy constructor destroys (cmake/patches/angelscript-copy-source.patch).
+// - An output argument that is an object with a handle to it (cmake/patches/angelscript-output-object.patch).
+// - The call of what a virtual property gives (cmake/patches/angelscript-called-property.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -2775,4 +2779,196 @@ TEST_CASE("an error in an argument that is an assignment in parentheses is at it
 const std::string types="class thing{thing(int k){}}class user{user(const thing&in t){}}void use(const thing&in t){}\nvoid main(){thing@ h;\n";
 const std::string message="3: Can't implicitly convert from 'thing@const' to 'const thing&'.";
 for(const std::string code:{"user((@h=thing(1)));","user u((@h=thing(1)));","use((@h=thing(1)));","use(t:(@h=thing(1)));","use(((@h=thing(1))));","use(@h=thing(1));"})CHECK(errors_of(types+code+"}")==message);
+}
+
+TEST_CASE("an object from a handle lives while a function that takes it by &inout runs")
+{
+// The function ended the object by clearing the handle, and read and wrote free memory afterwards. "gone" comes from the object's destructor.
+const std::string head=R"(
+final class enemy{string name="goblin";int hp=3;~enemy(){note("gone");}
+void meet(enemy&inout e){clear();e.hp-=1;note("met "+e.hp);}
+int opIndex(enemy&inout e){clear();return e.hp;}
+int opAdd(enemy&inout e){clear();return e.hp+hp;}
+}
+final class holder{enemy@ e=enemy();enemy@ get_p() property{return e;}enemy@ give(){return e;}}
+array<enemy@> enemies;enemy@ boss;holder@ hold;array<array<enemy@>> rows;dictionary@ table;
+void clear(){enemies.resize(0);@boss=null;if(!(hold is null))@hold.e=null;@hold=null;rows.resize(0);@table=null;}
+void burn(enemy&inout e){clear();e.hp-=1;e.name+="!";note(e.name+e.hp);}
+void look(const enemy&inout e){clear();note(e.name+e.hp);}
+void later(int k,enemy&inout e){e.name+=k;note(e.name);}
+void both(enemy&inout a,enemy&inout b){clear();a.hp+=b.hp;note(""+a.hp+b.hp);}
+int cleared(){clear();return 1;}
+)";
+struct Case{std::string code,notes;};
+for(const Case& item:{
+Case{"enemies.insert_last(enemy());burn(enemies[0]);","goblin!2 gone"},
+Case{"@boss=enemy();burn(boss);","goblin!2 gone"},
+Case{"@boss=enemy();look(boss);","goblin3 gone"},
+Case{"@hold=holder();burn(hold.e);","goblin!2 gone"},
+Case{"@hold=holder();burn(hold.p);","goblin!2 gone"},
+Case{"@hold=holder();burn(hold.give());","goblin!2 gone"},
+Case{"rows.resize(1);rows[0].insert_last(enemy());burn(rows[0][0]);","goblin!2 gone"},
+Case{"@table=dictionary();@table[\"k\"]=enemy();burn(cast<enemy>(table[\"k\"]));","goblin!2 gone"},
+Case{"@boss=enemy();burn(yes()?boss:enemies[0]);","goblin!2 gone"},
+Case{"burn(@boss=enemy());","goblin!2 gone"},
+Case{"@boss=enemy();enemies.insert_last(enemy());both(boss,enemies[0]);","63 gone gone"},
+Case{"@boss=enemy();both(boss,boss);","66 gone"},
+// Another argument ends it.
+Case{"@boss=enemy();later(cleared(),boss);","goblin1 gone"},
+Case{"@boss=enemy();enemy e;e.meet(boss);note(\"-\");","met 2 gone - gone"},
+Case{"@boss=enemy();enemy e;note(\"\"+e[boss]);","gone 3 gone"},
+Case{"@boss=enemy();enemy e;note(\"\"+(e+boss));","gone 6 gone"},
+Case{"@boss=enemy();enemy@ e=boss;burn(e);note(\"-\");","goblin!2 - gone"},
+// The function gets the object itself.
+Case{"@boss=enemy();enemy@ e=boss;burn(boss);note(e.name);","goblin!2 goblin! gone"},
+}){
+CAPTURE(item.code);
+expect(head+"void main(){"+item.code+"}",item.notes);
+}
+// An array and a dictionary.
+expect(head+R"(
+void put(dictionary&inout list){clear();list["b"]=2;note("put "+list.length());}
+array<array<enemy@>@> groups;
+void drop(array<enemy@>&inout list){groups.resize(0);note("dropped "+list.length());list.insert_last(enemy());}
+void main(){
+@table=dictionary();put(table);
+groups.insert_last(array<enemy@>={enemy()});drop(groups[0]);
+})","put 1 dropped 1 gone gone");
+// A null handle is still an exception before the function runs, and everything is cleaned up after one in the function.
+for(const Case& item:{
+Case{"burn(boss);","Null pointer access"},
+Case{"enemies.resize(1);burn(enemies[0]);","Null pointer access"},
+Case{"@boss=enemy();@hold=holder();both(boss,enemies[0]);","index out of range gone gone"},
+Case{"@boss=enemy();enemy@ n;both(boss,n);","Null pointer access gone"},
+Case{"@boss=enemy();fail(boss);","gone no"},
+}){
+CAPTURE(item.code);
+expect(head+"void fail(enemy&inout e){clear();throw(\"no\");}\nvoid test(){"+item.code+"}\nvoid main(){string error;try{test();}catch{error=exception_info();}note(error);clear();}",item.notes);
+}
+// A native function.
+expect("random_generator@ source;void main(){@source=random_generator(5);array<int> list={7,7};note(\"\"+list.random_choice(source));}","7");
+}
+
+TEST_CASE("the source of a copy lives while the script's opAssign or copy constructor runs")
+{
+// An element of an array of objects went when the function emptied the array, and was read afterwards.
+const std::string head=R"(
+final class given{string name="new";given& opAssign(const given&in o){clear();note("from "+o.name);name=o.name+"er";return this;}~given(){if(name=="old")note("gone");}}
+final class made{string name="new";made(){}made(const made&in o){clear();note("from "+o.name);name=o.name+"er";}~made(){if(name=="old")note("gone");}}
+final class holder{given g;made m;}
+array<given> gs(1);array<made> ms(1);array<holder> hs(1);array<array<given>> rows={array<given>(1)};array<given@> handles={given()};given one;
+void clear(){gs.resize(0);ms.resize(0);hs.resize(0);rows.resize(0);}
+)";
+struct Case{std::string source,code,result;};
+for(const Case& item:{
+Case{"gs[0]","given v;v=gs[0];","v"},
+Case{"hs[0].g","given v;v=hs[0].g;","v"},
+Case{"rows[0][0]","given v;v=rows[0][0];","v"},
+Case{"gs[0]","handles[0]=gs[0];","handles[0]"},
+Case{"gs[0]","one=gs[0];","one"},
+Case{"gs[0]","given v;v.opAssign(gs[0]);","v"},
+Case{"ms[0]","made v=ms[0];","v"},
+Case{"ms[0]","made v(ms[0]);","v"},
+Case{"ms[0]","made@ v=made(ms[0]);","v"},
+Case{"hs[0].m","made@ v=made(hs[0].m);","v"},
+}){
+CAPTURE(item.code);
+expect(head+"void main(){"+item.source+".name=\"old\";"+item.code+"note("+item.result+".name);}","from old gone older");
+}
+// The function can end with an exception, and each assignment of several holds its own source.
+expect(R"(
+final class given{string name="new";given& opAssign(const given&in o){gs.resize(0);throw("no "+o.name);return this;}~given(){note("-"+name);}}
+array<given> gs(1);
+void test(){given v;v=gs[0];}
+void main(){gs[0].name="old";try{test();}catch{note(exception_info());}}
+)","-new -old no old");
+expect(head+"void main(){gs[0].name=\"old\";given v;given w;w=v=gs[0];note(v.name+w.name);}","from old gone from older olderolderer");
+}
+
+TEST_CASE("an output argument with an object that has a handle releases what it held")
+{
+// A debug build of the engine stopped while it compiled such a call.
+expect(R"(
+final class given{string name="new";given& opAssign(const given&in o){name=o.name;return this;}~given(){note("-"+name);}}
+array<given> gs(1);
+void make(given@&out a){@a=given();a.name="made";}
+void main(){make(gs[0]);note(gs[0].name);given v;make(v);note(v.name);note("end");}
+)","-made made -made made end -made");
+}
+
+TEST_CASE("what a virtual property gives can be called")
+{
+// The call took the object that has the property for the function, and crashed.
+const std::string head=R"(
+funcdef void action(int);funcdef int damage(int);
+void hit(int n){note("hit"+n);}int twice(int n){return n*2;}
+final class key{int v=2;}final class lock{string s=text(1);int opCall(const key&in k,int n) const{return k.v*10+n;}}
+class box{
+array<action@> list={hit};
+action@ get_opIndex(int i) const property{note("get"+i);return list[i];}
+lock@ get_at(int i) property{note("at"+i);return lock();}
+lock@ get_one() property{note("one");return lock();}
+damage@ get_cb() property{note("cb");return twice;}
+damage@ get_fixed() const property{note("fixed");return twice;}
+damage@ get_none() property{return null;}
+damage@ get_bad() property{throw("bad");return null;}
+void set_only(damage@ d) property{}
+int get_number() const property{return 1;}
+void own(){note(""+cb(1));note(""+(cb)(2));note(""+this.cb(3));note(""+at[1](k,4));}
+}
+final class inner{lock@ get_opIndex(int i) const property{note("in"+i);return lock();}}
+final class outer{inner y;}
+lock@ get_gp(int i) property{note("gp"+i);return lock();}lock@ get_gq() property{note("gq");return lock();}damage@ get_gf() property{note("gf");return twice;}
+key k;box on;outer x;array<box> boxes(1);box@ none;
+box@ make(){return box();}
+)";
+struct Case{std::string code,notes;};
+for(const Case& item:{
+Case{"on[0](5);","get0 hit5"},
+Case{"boxes[0][0](5);","get0 hit5"},
+Case{"note(\"\"+on.at[3](k,2));","at3 22"},
+Case{"note(\"\"+x.y[3](k,2));","in3 22"},
+Case{"note(\"\"+gp[3](k,2));","gp3 22"},
+Case{"note(\"\"+on.one(k,2));","one 22"},
+Case{"note(\"\"+(on.one)(k,2));","one 22"},
+Case{"note(\"\"+gq(k,2));","gq 22"},
+Case{"note(\"\"+(gq)(k,2));","gq 22"},
+Case{"note(\"\"+gf(4));","gf 8"},
+Case{"note(\"\"+(gf)(4));","gf 8"},
+Case{"note(\"\"+on.cb(4));","cb 8"},
+Case{"note(\"\"+(on.cb)(4));","cb 8"},
+Case{"note(\"\"+boxes[0].cb(4));","cb 8"},
+Case{"note(\"\"+(boxes[0].cb)(4));","cb 8"},
+Case{"note(\"\"+make().cb(4));","cb 8"},
+Case{"note(\"\"+(make().cb)(4));","cb 8"},
+Case{"box b;box@ h=b;note(\"\"+b.cb(4)+(b.cb)(5)+h.cb(6)+(h.cb)(7));","cb cb cb cb 8101214"},
+Case{"const box@ c=on;note(\"\"+(c.fixed)(4)+c.fixed(5));","fixed fixed 810"},
+Case{"on.own();","cb 2 cb 4 cb 6 at1 24"},
+Case{"int sum=0;for(int i=0;i<3;++i)sum+=(on.cb)(i);note(\"\"+sum);","cb cb cb 6"},
+Case{"int n=(on.cb)(on.cb(3));note(\"\"+n);","cb cb 12"},
+}){
+CAPTURE(item.code);
+expect(head+"void main(){"+item.code+"}",item.notes);
+}
+// A getter that gives null or throws, and one of a null handle.
+for(const Case& item:{
+Case{"on.none(1);","Unbound function called"},
+Case{"(on.none)(1);","Unbound function called"},
+Case{"on.bad(1);","bad"},
+Case{"(on.bad)(1);","bad"},
+Case{"on[7](1);","get7 index out of range"},
+Case{"none.cb(1);","Null pointer access"},
+Case{"(none.cb)(1);","Null pointer access"},
+Case{"none[0](1);","Null pointer access"},
+}){
+CAPTURE(item.code);
+expect(head+"void main(){try{"+item.code+"}catch{note(exception_info());}}",item.notes);
+}
+// A mistake is an error at its place.
+const auto error_of=[&](const std::string& code){return errors_of(head+"void main(){\n"+code+"}");};
+const std::string line=std::to_string(std::ranges::count(head,'\n')+2)+": ";
+CHECK(error_of("(on.only)(1);")==line+"The property has no get accessor");
+CHECK(error_of("(on.number)(1);")==line+"Expression doesn't evaluate to a function");
+CHECK(error_of("const box@ c=on;(c.cb)(1);").starts_with(line+"Non-const method call on read-only object reference"));
+CHECK(error_of("(on.cb)(1,2);").starts_with(line+"No matching signatures to 'damage(const int, const int)'"));
 }

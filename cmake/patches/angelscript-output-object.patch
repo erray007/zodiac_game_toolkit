@@ -1,0 +1,22 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-copy-source.patch.
+
+make(list[0]), where make takes a handle as an output argument, copies the object that the function gives into the element. The class's own opAssign
+gets it as its const &in parameter, for which the compiler takes one more handle to it (angelscript-by-value.patch), and it forgot the temporary
+variable that had the first one. A debug build of the engine stopped there, and any other kept the variable and its object until the function ended.
+The variable is released as soon as the second handle is there.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -2095,6 +2095,10 @@
+ 							ctx->bc.Instr(asBC_PopPtr);
+ 							ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
+
++							// Zodiac (altered source): the handle that a temporary variable had to the object isn't needed any more
++							if( ctx->type.isTemporary )
++								ReleaseTemporaryVariable(ctx->type.stackOffset, &ctx->bc);
++
+ 							// The type should be set to the param type instead of dt to guarantee
+ 							// that the expression keeps the correct type for variable ? args. Otherwise
+ 							// MoveArgsToStack will use the wrong bytecode to move the arg to the stack

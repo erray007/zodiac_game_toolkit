@@ -1,0 +1,77 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-inout-object.patch.
+
+An object in an array of objects was copied without a reference to it: v=crowd[0], handle=crowd[0] or other v=crowd[0]. When the class has an opAssign
+or a copy constructor of its own, that function could empty the array and went on with a source that was destroyed. With wait() in it, any other
+coroutine could do so.
+
+The compiler puts a handle to the source into a temporary variable for the call now, as it does for the argument of every other function with a const
+&in parameter. It does so only where one is missing. An object from a handle has one already, and a variable, also a global one, keeps its object. The
+copies that the engine makes itself hold both objects (angelscript-copied-objects.patch), so their bytecode is as it was.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -2481,6 +2481,42 @@
+ 	}
+ }
+
++// Zodiac (altered source): the argument of a script's own opAssign or copy constructor is the object itself. That function can take the object out of the
++// array that it is in, so a temporary variable gets a handle to it. An object from a handle has one already, and a variable keeps what it has
++int asCCompiler::HoldCopiedObject(asCExprContext *arg)
++{
++	if( ProcessPropertyGetAccessor(arg, arg->exprNode) < 0 )
++		return -1;
++
++	const asCExprValue &type = arg->type;
++	if( type.isVariable || type.isTemporary || type.isRefSafe || type.dataType.IsObjectHandle() || !type.dataType.SupportHandles() )
++		return 0;
++
++	// The object of a global variable that is no handle stays there
++	asCByteInstruction *instr = arg->bc.GetFirstInstr();
++	if( instr && instr->op == asBC_PGA && instr->next && instr->next->op == asBC_ChkRefS && instr->next->next && instr->next->next->next == 0 )
++		return 0;
++
++	asCDataType dt = type.dataType;
++	dt.MakeHandle(true);
++	dt.MakeReference(false);
++	dt.MakeReadOnly(false);
++	const int offset = AllocateVariableNotIn(dt, true, false, arg);
++
++	Dereference(arg, true);
++	arg->bc.InstrSHORT(asBC_PSF, (short)offset);
++	arg->bc.InstrPTR(asBC_REFCPY, dt.GetTypeInfo());
++	arg->bc.Instr(asBC_PopPtr);
++	arg->bc.InstrSHORT(asBC_PSF, (short)offset);
++
++	const bool isReadOnly = type.dataType.IsReadOnly();
++	arg->type.SetVariable(dt, offset, true);
++	arg->type.dataType.MakeHandle(false);
++	arg->type.dataType.MakeReadOnly(isReadOnly);
++	arg->type.dataType.MakeReference(true);
++	return 0;
++}
++
+ int asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args)
+ {
+ 	// When a match has been found, compile the final byte code using correct parameter types
+@@ -2498,6 +2534,8 @@
+ 		makingCopy = true;
+
+ 	KeepArgumentsApart(descr, args); // Zodiac (altered source)
++	if( makingCopy && descr->funcType != asFUNC_SYSTEM && descr->inOutFlags[0] == asTM_INREF && HoldCopiedObject(args[0]) < 0 ) // Zodiac (altered source)
++		return -1;
+
+ 	// Add code for arguments
+ 	asCExprContext e(engine);
+diff --git a/angelscript/source/as_compiler.h b/angelscript/source/as_compiler.h
+--- a/angelscript/source/as_compiler.h
++++ b/angelscript/source/as_compiler.h
+@@ -377,6 +377,7 @@
+ 	int  MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType *objectType, asCArray<asCExprContext*> &args, asCScriptNode *node, bool useVariable = false, int stackOffset = 0, int funcPtrVar = 0, bool onHeap = false);
+ 	int  PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args);
+ 	void KeepArgumentsApart(asCScriptFunction *descr, asCArray<asCExprContext *> &args); // Zodiac (altered source)
++	int  HoldCopiedObject(asCExprContext *arg); // Zodiac (altered source)
+ 	void KeepArgumentApart(asCExprContext *arg, asCArray<int> &used, asCArray<asCExprContext *> &args, bool alsoPrimitives); // Zodiac (altered source)
+ 	void AfterFunctionCall(int funcId, asCArray<asCExprContext*> &args, asCExprContext *ctx, bool deferAll);
+ 	void ProcessDeferredParams(asCExprContext *ctx, bool processOnlyOutRef = false);

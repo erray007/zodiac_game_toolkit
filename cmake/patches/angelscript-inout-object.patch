@@ -1,0 +1,45 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-direct-method.patch.
+
+An object from a handle went to an &inout parameter without a reference of its own. When the function took the last handle to it away, as by emptying
+the array the handle is in, it went on with an object that was destroyed. With wait() in the function, any other coroutine could do so.
+
+Only an object that stands in an array or in a member itself got a handle in a temporary variable for the call. Now one from a handle gets it too. A
+local variable still needs none. The handle is checked for null at the same place as before, and with the same error, so that the temporary variable
+keeps the type of a handle until the argument is put on the stack.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -2292,10 +2292,12 @@
+ 			// can be guaranteed to be safe. Local variables are
+ 			// already safe, so there is no need to add an extra
+ 			// references
++			// Zodiac (altered source): also when the object comes from a handle, which the function can clear
++			const bool isFromHandle = ctx->type.dataType.IsObjectHandle() && !param.IsObjectHandle();
+ 			if( !engine->ep.allowUnsafeReferences &&
+ 				!ctx->type.isVariable &&
+ 				(ctx->type.dataType.IsObject() || ctx->type.dataType.IsFuncdef()) &&
+-				!ctx->type.dataType.IsObjectHandle() &&
++				(!ctx->type.dataType.IsObjectHandle() || isFromHandle) &&
+ 				((ctx->type.dataType.GetBehaviour()->addref &&
+ 				  ctx->type.dataType.GetBehaviour()->release) ||
+ 				 (ctx->type.dataType.GetTypeInfo()->flags & asOBJ_NOCOUNT) ||
+@@ -2311,7 +2313,7 @@
+ 				offset = AllocateVariableNotIn(dt, true, false, ctx);
+
+ 				// Copy the handle
+-				if( !ctx->type.dataType.IsObjectHandle() && ctx->type.dataType.IsReference() )
++				if( ctx->type.dataType.IsReference() ) // Zodiac (altered source)
+ 					ctx->bc.Instr(asBC_RDSPtr);
+ 				ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
+ 				if( ctx->type.dataType.IsFuncdef() )
+@@ -2321,7 +2323,7 @@
+ 				ctx->bc.Instr(asBC_PopPtr);
+ 				ctx->bc.InstrWORD(asBC_PSF, (asWORD)offset);
+
+-				dt.MakeHandle(false);
++				dt.MakeHandle(isFromHandle); // Zodiac (altered source): a handle is checked for null before the call
+ 				dt.MakeReference(true);
+
+ 				// Release previous temporary variable stored in the context (if any)

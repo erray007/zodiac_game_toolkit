@@ -567,6 +567,41 @@ CHECK(loop.run(
 CHECK(loop.noted=="main main a b c main a b c late main late ");
 }
 
+TEST_CASE("an object that a waiting function was given lives when another coroutine drops it")
+{
+// The function went on with an object that was destroyed. "gone" comes from the destructor of that object.
+const std::string head=
+"final class enemy{string name=\"a goblin with a long name\";int hp=10;~enemy(){if(hp>0)note(\"gone\"+hp);}\n"
+"enemy& opAssign(const enemy&in o){wait(20);note(o.name);hp=-o.hp;return this;}}\n"
+"final class chest{string name=\"a chest with a long name\";int hp=10;chest(){}chest(const chest&in o){wait(20);note(o.name);hp=-o.hp;}~chest(){if(hp>0)note(\"gone\"+hp);}}\n"
+"array<enemy@> enemies;enemy@ boss;array<enemy> crowd;array<chest> chests;array<array<string>@> lists;dictionary@ table;\n"
+"void drop(){wait(5);note(\"drop\");enemies.resize(0);@boss=null;crowd.resize(0);chests.resize(0);lists.resize(0);@table=null;collect();}\n"
+"void burn(enemy&inout e){wait(20);e.hp-=1;note(e.name);}\n"
+"void add(array<string>&inout list){wait(20);list.insert_last(\"b\");note(\"\"+list.length());}\n"
+"void set(dictionary&inout values){wait(20);values[\"b\"]=2;note(\"\"+values.length());}\n"
+"void main(){coroutine(drop);";
+struct Case{std::string code,noted;};
+for(const Case& item:{
+Case{"enemies.insert_last(enemy());burn(enemies[0]);","drop a goblin with a long name gone9 "},
+Case{"@boss=enemy();burn(boss);","drop a goblin with a long name gone9 "},
+Case{"lists.insert_last(array<string>={\"a\"});add(lists[0]);","drop 2 "},
+Case{"@table=dictionary();table[\"a\"]=1;set(table);","drop 2 "},
+Case{"crowd.resize(1);enemy v;v=crowd[0];","drop a goblin with a long name gone10 "},
+Case{"crowd.resize(1);@boss=enemy();enemy@ b=boss;b=crowd[0];","drop a goblin with a long name gone10 "},
+Case{"chests.resize(1);chest v=chests[0];","drop a chest with a long name gone10 "},
+Case{"chests.resize(1);chest@ v=chest(chests[0]);","drop a chest with a long name gone10 "},
+}){
+CAPTURE(item.code);
+LoopFixture loop;
+CHECK(loop.run((head+item.code+"}").c_str())==MainEnd::finished);
+CHECK(loop.noted==item.noted);
+}
+// The coroutine that waits in the function is cancelled, and the object goes with it.
+LoopFixture loop;
+CHECK(loop.run((head.substr(0,head.rfind("void main"))+"void job(){@boss=enemy();burn(boss);}\nvoid main(){coroutine j(job);wait(5);@boss=null;note(\"cancel\");j.cancel();note(\"end\");}").c_str())==MainEnd::finished);
+CHECK(loop.noted=="cancel gone10 end ");
+}
+
 TEST_CASE("each coroutine keeps its own deadline, also when a sleep ends early")
 {
 LoopFixture loop;
