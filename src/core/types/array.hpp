@@ -202,6 +202,9 @@ bool make_room(std::uint32_t at,std::uint32_t count) noexcept;
 bool store_copy(std::byte* slot,const void* value) noexcept;
 void destroy_slot(std::byte* slot) noexcept;
 void erase_slots(std::uint32_t first,std::uint32_t count) noexcept;
+// For an array of objects or handles that nothing refers to any more: releases the elements. False when a destructor took a handle to the array that
+// is still there: the array then lives on for it, with what the destructors put into it.
+bool release_elements() noexcept;
 bool assign_object(void* target,const void* value) noexcept;
 // For objects that cannot be assigned (ArrayCache::assigned): raises why and returns true when this array, or one within it, holds one.
 bool raise_unassignable() const noexcept;

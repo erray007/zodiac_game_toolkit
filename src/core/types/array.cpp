@@ -542,25 +542,8 @@ asFreeMem(pointer);
 ZODIAC_STEP_IF(timed,string_free);
 }
 }
-}else if(has_objects()){
-asIScriptEngine* owner=engine();
-asITypeInfo* element_type=sub_type();
-// The elements' destructors can still use the array when it is a global variable and the game ends. They find it empty, and a handle to it that
-// they drop does not destroy it again.
-ref_count_=1;
-while(count_){
-std::byte* const elements=data_;
-const std::uint32_t count=count_;
-heap::resized(static_cast<std::size_t>(capacity_)*element_size_,0);
-data_=nullptr;
-count_=0;
-capacity_=0;
-for(std::uint32_t index=0;index<count;++index){
-if(void* pointer=load_pointer(elements+static_cast<std::size_t>(index)*element_size_))owner->ReleaseScriptObject(pointer,element_type);
 }
-heap::release(elements);
-}
-}
+// Objects and handles are gone by now (release_elements).
 heap::resized(static_cast<std::size_t>(capacity_)*element_size_,0);
 heap::release(data_);
 ZODIAC_STEP_IF(timed,slots_free);
@@ -775,6 +758,7 @@ void ScriptArray::release() const noexcept
 gc_flag_=false;
 if(asAtomicDec(ref_count_)==0){
 ScriptArray* self=const_cast<ScriptArray*>(this);
+if(kind_>Kind::string&&count_&&!self->release_elements())return;
 #if defined(ZODIAC_TEST_HOOKS)
 const bool timed=timed_;
 #endif
@@ -783,6 +767,29 @@ ZODIAC_STEP_MARK;
 give_array_block(self);
 ZODIAC_STEP_IF(timed,array_free);
 }
+}
+
+bool ScriptArray::release_elements() noexcept
+{
+asIScriptEngine* const owner=engine();
+asITypeInfo* const element_type=sub_type();
+do{
+// One reference for this call, so a handle that a destructor takes and drops again does not destroy the array in between.
+ref_count_=1;
+std::byte* const elements=data_;
+const std::uint32_t count=count_;
+heap::resized(static_cast<std::size_t>(capacity_)*element_size_,0);
+data_=nullptr;
+count_=0;
+capacity_=0;
+for(std::uint32_t index=0;index<count;++index){
+if(void* pointer=load_pointer(elements+static_cast<std::size_t>(index)*element_size_))owner->ReleaseScriptObject(pointer,element_type);
+}
+heap::release(elements);
+if(asAtomicDec(ref_count_)!=0)return false;
+// A destructor can have filled it again.
+}while(count_);
+return true;
 }
 
 int ScriptArray::array_type_id() const noexcept

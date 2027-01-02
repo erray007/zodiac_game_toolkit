@@ -785,3 +785,47 @@ fixture.engine->GetModule("test")->Discard();
 CHECK(g_destroyed==item.destroyed);
 }
 }
+
+TEST_CASE("an array that a destructor of its elements keeps lives on, empty, as long as it is kept")
+{
+// It was destroyed all the same, and the handle led to freed memory. Global variables go in the order of their
+// declaration, so the destructor of one_last sees what is left.
+struct Case{std::string declarations,use,body,notes;};
+for(const Case& item:{
+Case{"array<thing> list;last one_last;array<thing>@ keep;","@keep=list;","list.resize(3);","list 0 list 0 list 0 kept 0 "},
+Case{"array<thing@> list;last one_last;array<thing@>@ keep;","@keep=list;","list.resize(3);@list[0]=thing();@list[2]=thing();","list 0 list 0 kept 0 "},
+// What a destructor puts into it stays in it while it is kept. When that goes at last, list is null already.
+Case{"int more=1;array<thing> list;last one_last;array<thing>@ keep;","@keep=list;if(more>0){--more;list.insert_last(thing());}","list.resize(2);","list 0 list 1 list 1 kept 1 "},
+// A dictionary that the collector destroys later.
+Case{"array<thing> list;last one_last;array<thing>@ keep;","dictionary both;both[\"copy\"]=list;@both[\"list\"]=list;throw(\"failed\");","list.resize(3);","list 0 list 0 list 0 kept -1 "},
+Case{"final class owner{array<thing> list;}owner one;last one_last;array<thing>@ keep;","@keep=one.list;","one.list.resize(2);","list 0 list 0 kept 0 "},
+}){
+CAPTURE(item.declarations);
+CAPTURE(item.use);
+static std::string notes;
+notes.clear();
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void note(const string&in)",asFUNCTION(+[](const zodiac::String& text){notes.append(text.bytes()).push_back(' ');}),asCALL_CDECL)>=0);
+const std::string list=item.declarations.contains("owner")?"one.list":"list";
+const std::string source=item.declarations+"final class thing{string name=\"a name that does not fit into the string itself\";~thing(){note(\"list \"+"+list+".length());"+item.use+"}}\n"
+"final class last{~last(){note(\"kept \"+(keep is null?-1:keep.length()));@keep=null;}}void main(){"+item.body+"}";
+REQUIRE(fixture.run(source.c_str(),"void main()")==asEXECUTION_FINISHED);
+fixture.release_context();
+CHECK(notes.empty());
+fixture.engine->GetModule("test")->Discard();
+CHECK(notes==item.notes);
+}
+}
+
+TEST_CASE("the destructors of the elements of a global array that is garbage collected find it gone when the game ends")
+{
+static std::string notes;
+notes.clear();
+ScriptFixture fixture;
+REQUIRE(fixture.engine->RegisterGlobalFunction("void note(const string&in)",asFUNCTION(+[](const zodiac::String& text){notes.append(text.bytes()).push_back(';');}),asCALL_CDECL)>=0);
+REQUIRE(fixture.run("class thing{thing@ other;~thing(){try{note(\"\"+list.length());}catch{note(exception_info());}}}array<thing> list;void main(){list.resize(2);}","void main()")==asEXECUTION_FINISHED);
+fixture.release_context();
+fixture.engine->GetModule("test")->Discard();
+fixture.engine->GarbageCollect(asGC_FULL_CYCLE);
+CHECK(notes=="Null pointer access;Null pointer access;");
+}
