@@ -407,7 +407,7 @@ What their destructors can do:
 - They run between two turns, or when your script makes a new object of this kind.
 - They may start and cancel coroutines and call [exit](#exit), but they cannot wait.
 - While a destructor runs, the rest of the game stands still, so keep it short.
-- The rings that are left when the game ends go then, and their destructors run. If one of them puts an object of its ring into a global variable at that moment, Zodiac prints errors such as `GC cannot destroy an object` and `Run failed`, but the exit code stays 0.
+- The objects that are left when the game ends go then, and [their destructors run](#what-happens-at-the-end-of-a-game).
 
 When a turn can take longer because of them:
 
@@ -632,6 +632,8 @@ However a game ends, it cleans up in this order:
 - The modules shut down, and the log is written to the end.
 
 The destructors of these objects run, so an object can also save what it holds in its destructor. None of them can wait. In all but the first step they cannot start a coroutine any more either, and `exit` stops only the destructor that calls it. A destructor should not use the global array or dictionary that its own object is in: when the objects in global variables go, such an array is empty or gone already, and a dictionary is gone. Using one that is gone throws `Null pointer access`.
+
+What such a destructor puts into a global variable goes as well, after the others, and its own destructor runs. That may put something there in turn, up to about a hundred times. Zodiac gives up earlier if this takes longer than half a second, or if the destructors make more and more objects. What is left then is never destroyed. Zodiac can print a warning about `an external reference to an object` or an error that it `cannot destroy an object`, but the exit code stays as it is.
 
 ```angelscript
 class Session

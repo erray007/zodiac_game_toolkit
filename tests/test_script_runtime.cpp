@@ -334,6 +334,71 @@ INFO(join(lines));
 CHECK(texts(lines)==std::vector<std::string>{"ref_object release","ref_object shutdown"});
 }
 
+TEST_CASE("what a destructor keeps when the garbage collector calls it at the end of a game goes as well")
+{
+// The collector ran after the global variables had been cleared for the last time. What such a destructor put into one was lost, with a warning.
+const std::string head="void w(string s){append_file(\"o.txt\",s+\" \");}\nfinal class t{~t(){w(\"t\");}}\nfinal class o{~o(){w(\"o\");@k=t();}}\nt@ k;\n";
+const std::string chain="~c(){w(\"\"+n);if(n>0)@keep=c(n-1);}}\nc@ keep;c one(6);\nvoid main(){}\n";
+struct Case{std::string source,said;};
+for(const Case& item:{
+Case{head+"dictionary d={{\"a\",o()}};\nvoid main(){}\n","o t "},
+Case{head+"dictionary d;\nvoid main(){@d[\"a\"]=o();}\n","o t "},
+Case{head+"class m{o x;m@ r;m(){@r=this;}}\nm q;\nvoid main(){}\n","o t "},
+Case{head+"class m{o x;m@ r;m(){@r=this;}}\nvoid main(){m q;}\n","o t "},
+Case{head+"dictionary@ late;\nfinal class p{~p(){w(\"p\");@late=dictionary={{\"b\",o()}};}}\ndictionary d={{\"a\",p()}};\nvoid main(){}\n","p o t "},
+// One after the other, each for the collector, in a ring or not.
+Case{head+"class c{int n;c@ other;c(int k){n=k;}"+chain,"6 5 4 3 2 1 0 "},
+Case{head+"class c{int n;c@ other;c(int k){n=k;@other=this;}"+chain,"6 5 4 3 2 1 0 "},
+// A function handle with its object.
+Case{head+"funcdef void act();final class c{int n;c(int k){n=k;}void go(){}~c(){w(\"\"+n);if(n>0){c next(n-1);@g=act(next.go);}}}\nact@ g;c one(4);\nvoid main(){}\n","4 3 2 1 0 "},
+// The second of a ring is kept by the destructor of the first, which has run its own by then.
+Case{head+"class c{int n;c@ other;c(int k){n=k;if(k>0){@other=c(0);@other.other=this;}}~c(){w(\"c\");@keep=other;}}\nc@ keep;c one(1);\nvoid main(){}\n","c c "},
+// Twenty others that nothing keeps do not change it.
+Case{head+"class s{s@ other;s(){@other=this;}}\nfinal class many{~many(){for(int i=0;i<20;i++)s();@k=t();}}\ndictionary d={{\"a\",many()}};\nvoid main(){}\n","t "},
+}){
+CAPTURE(item.source);
+const TempDir folder;
+std::ofstream(folder.dir()/"main.zs",std::ios::binary)<<item.source;
+zodiac::Project project;
+project.root=folder.dir();
+project.main_script=folder.dir()/"main.zs";
+project.name="ends";
+std::vector<Line> lines;
+zodiac::Diagnostics diagnostics;
+diagnostics.add_sink(std::make_unique<MemorySink>(lines));
+std::string bytecode;
+for(const int form:{0,1,2}){
+CAPTURE(form);
+const fs::path said=folder.dir()/"said"/std::to_string(form);
+fs::create_directories(said);
+{
+zodiac::ScriptRuntime runtime(diagnostics,search());
+REQUIRE(runtime.vfs().mount_folder("/",said,true));
+if(form==0){
+REQUIRE(runtime.build(project)==0);
+auto saved=runtime.save_bytecode(false);
+REQUIRE(saved.has_value());
+bytecode=std::move(*saved);
+}
+else{
+if(form==2){
+zodiac::ScriptRuntime stripping(diagnostics,search());
+REQUIRE(stripping.vfs().mount_folder("/",said,true));
+REQUIRE(stripping.build(project)==0);
+bytecode=stripping.save_bytecode(true).value();
+}
+REQUIRE(runtime.load_bytecode(project,bytecode,{})==0);
+}
+fs::remove(said/"o.txt");
+CHECK(runtime.run()==0);
+}
+CHECK(read_file(said/"o.txt")==item.said);
+}
+INFO(join(lines));
+CHECK(lines.empty());
+}
+}
+
 TEST_CASE("missing module fails the build with code 2")
 {
 const Outcome outcome=execute("missing_module");

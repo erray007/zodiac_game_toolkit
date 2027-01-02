@@ -5,7 +5,11 @@ A module that goes clears its global variables in the order of their declaration
 variable that had been cleared before, nothing cleared that again: the object stayed in memory, its destructor never ran, and the engine warned of an
 "external reference to an object" in the module.
 
-The variables are cleared again now until all are empty. As destructors can go on for ever, there is a limit of 100 rounds and of half a second.
+The same happened with what a destructor put there when the garbage collector called it, which was after the last time the variables were cleared.
+
+The variables are cleared now until all are empty, then the garbage collector runs, and so on until neither finds anything. As destructors can go on for
+ever, there is a limit of 100 rounds and of half a second after the first collection, and it also ends with a round that leaves four megabytes more than it
+found or a collection that leaves more objects.
 
 diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
 --- a/angelscript/source/as_module.cpp
@@ -65,7 +69,7 @@ diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
  }
 
  // internal
-@@ -528,11 +535,18 @@
+@@ -528,11 +535,39 @@
  {
  	if( !m_isGlobalVarInitialized ) return;
 
@@ -74,11 +78,15 @@ diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
 -	{
 -		UninitializeGlobalProp(*it);
 -		it++;
-+	// Zodiac (altered source): a destructor can put something into a variable that has been cleared, so this goes on until all are empty
-+	bool isCleared = true;
-+	for( asCDestroyRounds rounds; isCleared && rounds.Next(); )
++	// Zodiac (altered source): a destructor can put something into a variable that has been cleared, also one that the garbage collector calls. So
++	// both go on by turns until nothing is left to do, or until a collection leaves more objects than there were before: then destructors make ever
++	// more of them
++	bool isChanged   = true;
++	bool isGrowing   = false;
++	bool isCollected = false;
++	for( asCDestroyRounds rounds; rounds.Next(); )
 +	{
-+		isCleared = false;
++		bool isCleared = false;
 +		asCSymbolTableIterator<asCGlobalProperty> it = m_scriptGlobals.List();
 +		while( it )
 +		{
@@ -86,6 +94,23 @@ diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
 +				isCleared = true;
 +			it++;
 +		}
++		if( isCleared )
++		{
++			isChanged = true;
++			continue;
++		}
++		if( !isChanged || isGrowing ) break;
++
++		asUINT sizeBefore, sizeAfter, destroyedBefore, destroyedAfter;
++		m_engine->GetGCStatistics(&sizeBefore, &destroyedBefore, 0, 0, 0);
++		m_engine->GarbageCollect();
++		m_engine->GetGCStatistics(&sizeAfter, &destroyedAfter, 0, 0, 0);
++		isChanged = destroyedAfter != destroyedBefore;
++		isGrowing = sizeAfter > sizeBefore;
++
++		// The first collection counts as a first round too, as it destroys all that the game has left
++		if( !isCollected ) rounds.EndFirst();
++		isCollected = true;
  	}
 
  	m_isGlobalVarInitialized = false;
@@ -113,12 +138,13 @@ diff --git a/angelscript/source/as_scriptobject.h b/angelscript/source/as_script
  #include "as_config.h"
  #include "as_atomic.h"
 
-@@ -70,6 +72,26 @@
+@@ -70,6 +72,34 @@
  	DECLARECRITICALSECTION(mutable lock)
  };
 
 +// Zodiac (altered source): how often what destructors leave behind is looked for. They can go on for ever, each time with more objects, so there are
-+// 100 rounds at most, and none begins more than half a second after the first one ended
++// 100 rounds at most, and none begins more than half a second after the first one ended, or after one that left four megabytes more than it found. The
++// first one can take as long and leave as much as it likes
 +class asCDestroyRounds
 +{
 +public:
@@ -127,13 +153,20 @@ diff --git a/angelscript/source/as_scriptobject.h b/angelscript/source/as_script
 +	{
 +		if( ++count == 1 ) return true;
 +		if( count > 100 ) return false;
-+		const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-+		if( count == 2 ) end = now + std::chrono::milliseconds(500);
-+		return now < end;
++		if( count == 2 ) EndFirst();
++		const asINT64 before = held;
++		held = asAddHeldMemory(0);
++		return held - before <= 4*1024*1024 && std::chrono::steady_clock::now() < end;
++	}
++	void EndFirst()
++	{
++		held = asAddHeldMemory(0);
++		end  = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
 +	}
 +
 +protected:
 +	int                                   count;
++	asINT64                               held;
 +	std::chrono::steady_clock::time_point end;
 +};
 +
