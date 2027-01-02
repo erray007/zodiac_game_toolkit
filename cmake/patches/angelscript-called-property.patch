@@ -8,17 +8,24 @@ called. The script crashed, or did not compile with an error about a conversion.
 door.opened(5), without parentheses, crashed when opened gives a function handle and door is a global variable or an element of an array: the get
 accessor was called on the place of the object in memory instead of the object. It gets the object now, as where the property gives an object.
 
+The same call of a property that has only a set accessor stopped a debug build of the engine with an assertion, before the error that the property has no
+get accessor. That error comes first now.
+
 diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
 --- a/angelscript/source/as_compiler.cpp
 +++ b/angelscript/source/as_compiler.cpp
-@@ -14056,9 +14056,15 @@
+@@ -14074,11 +14074,18 @@
+ 						Dereference(ctx, true);
+ 					}
 
- 					if( funcExpr.property_get > 0 )
+-					if( funcExpr.property_get > 0 )
++					if( funcExpr.property_get || funcExpr.property_set )
  					{
 -						if( ProcessPropertyGetAccessor(&funcExpr, node) < 0 )
 -							return -1;
 -						Dereference(&funcExpr, true);
-+						// Zodiac (altered source): the get accessor is called on the object of this expression, which can be a reference to it
++						// Zodiac (altered source): the get accessor is called on the object of this expression, which can be a reference to it.
++						// A property without one is an error there
 +						if( ctx->type.dataType.IsObject() )
 +							funcExpr.property_ref = ctx->type.dataType.IsReference();
 +						asCExprValue object = ctx->type;
@@ -30,7 +37,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  					}
  					else
  					{
-@@ -14079,7 +14085,8 @@
+@@ -14099,7 +14106,8 @@
  					ReleaseTemporaryVariable(tmp, &ctx->bc);
  				}
 
@@ -40,7 +47,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  				if( r < 0 )
  				{
  					ctx->type.SetDummy();
-@@ -15664,6 +15671,10 @@
+@@ -15684,6 +15692,10 @@
  	{
  		// TODO: Most of this is already done by CompileFunctionCall(). Can we share the code?
 

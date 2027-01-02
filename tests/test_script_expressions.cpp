@@ -3068,6 +3068,7 @@ void own(){note(""+cb(1));note(""+(cb)(2));note(""+this.cb(3));note(""+at[1](k,4
 final class inner{lock@ get_opIndex(int i) const property{note("in"+i);return lock();}}
 final class outer{inner y;}
 lock@ get_gp(int i) property{note("gp"+i);return lock();}lock@ get_gq() property{note("gq");return lock();}damage@ get_gf() property{note("gf");return twice;}
+void set_only_all(damage@ d) property{}
 key k;box on;outer x;array<box> boxes(1);box@ none;
 box@ make(){return box();}
 )";
@@ -3116,7 +3117,9 @@ expect(head+"void main(){try{"+item.code+"}catch{note(exception_info());}}",item
 // A mistake is an error at its place.
 const auto error_of=[&](const std::string& code){return errors_of(head+"void main(){\n"+code+"}");};
 const std::string line=std::to_string(std::ranges::count(head,'\n')+2)+": ";
-CHECK(error_of("(on.only)(1);")==line+"The property has no get accessor");
+for(const std::string code:{"(on.only)(1);","on.only(1);","boxes[0].only(1);","make().only(1);","int n=on.only(1)+1;","only_all(1);","(only_all)(1);"})CHECK(error_of(code)==line+"The property has no get accessor");
+CHECK(errors_of("funcdef int damage(int);class box{void set_only(damage@ d) property{}\nvoid own(){only(1);}\nvoid own_this() const{this.only(1);}}\nvoid main(){}")==
+"2: The property has no get accessor\n3: The property has no get accessor");
 CHECK(error_of("(on.number)(1);")==line+"Expression doesn't evaluate to a function");
 CHECK(error_of("const box@ c=on;(c.cb)(1);").starts_with(line+"Non-const method call on read-only object reference"));
 CHECK(error_of("(on.cb)(1,2);").starts_with(line+"No matching signatures to 'damage(const int, const int)'"));
