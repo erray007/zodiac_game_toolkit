@@ -1324,7 +1324,7 @@ TEST_CASE("watchdog thread: the end of a game does not wait for the next look")
 // The looks are 100 ms apart. Here the first one ends the script, so the thread has looked once when the game ends and goes to sleep until
 // 100 ms after that look. When it is gone before 100 ms have passed since it was made, it has been woken: no machine is too busy for that to be
 // true. The other way round it is, as a busy machine can hold up a game whose thread was woken. So 100 games must be woken, and more than are
-// late, however many that takes; where half of the threads or more sleep on, the late ones never fall behind.
+// late, however many that takes; where more than half of the threads sleep on, the woken ones never get ahead.
 constexpr std::int64_t between_looks_us=100000;
 int woken=0;
 int late=0;

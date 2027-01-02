@@ -2,9 +2,9 @@ Zodiac third-party licenses
 
 The Zodiac kit contains or is built from the software below. The license texts are copied unchanged from the sources the kit is built from.
 
-What is where:
+What is where (zodiacw.exe contains the same software as zodiac.exe):
 
-- toml++ is linked into zodiac.exe and zodiacw.exe, and not into the games.
+- toml++ is linked into zodiac.exe, and not into the games.
 - AngelScript and Monocypher are linked into zodiac.exe and into every game built with the kit.
 - So are Zodiac's tables generated from the Unicode Character Database, Zodiac's Poly1305 after poly1305-donna, and on x86-64 HACL*'s AVX2 Poly1305.
 - SDL is linked into zodiac.exe and into every game that does not exclude the window ([core] exclude in zodiac.toml).
