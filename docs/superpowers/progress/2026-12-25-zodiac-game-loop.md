@@ -1008,7 +1008,18 @@ All are being fixed, together with the funcdefs declared later and the two fault
 
 Measured on Windows: `gate-replica` 53263755383 on e859de3 against main has all eight machines within every limit, geometric mean 0.746 to 0.795, and `string_code_ascii` at 0.92 to 1.00, so the slow run on Linux does not show here. On a Xeon 6973P-C `dict_lookup_100000` is 1.050 of main's (limit 1.08), where it was 0.92 to 0.95 before patch 59. `placement-study` 53264964306 on one such machine: patch 59, the direct way for methods with one number, makes it 1.09 and `dict_insert_100000` 1.14 of what they were; the commits after it change nothing. It looks like the effect known from the shorter native calls, how far that processor looks ahead while lookups wait for memory, but that was not checked again. Left as it is: it is within the limit, only tables that large on that processor show it, and on the EPYC machines the same lookup takes 0.78 to 0.82 of main's time. A CI run on that processor is closer to the limit now than others.
 
-Known and left: `f((@g=v(5)))` reads freed memory when the destructor of the replaced object sets the same handle again (the one wrong case above). Debug builds only: `E@ v=E((@loc=h));` stops with an assertion after the right compile error. Being fixed next: a funcdef that returns a funcdef declared later in the file compiles, but its bytecode does not load, so the released game does not start.
+2027-01-02, all of these are fixed in cd6349d to f86db4d, with five more patches (68 in all), and go to CI, `gate-replica` and a review:
+
+- A funcdef can name itself or one declared later in a released game too; before, such a game compiled but did not start.
+- `f((@g=v(5)))` keeps the object alive until the value has been used. `(c?(@a=v()):(@b=v()))=d`, and such a condition as an `&out` or `&inout` handle argument, are compile errors now; they always crashed before.
+- `E@ v=E((@loc=h));` and a property without a get accessor called without parentheses give their compile error in debug builds too.
+- A member of a global object is copied without a handle to it.
+- `dictionary.get` reads nothing of the dictionary after the copy. An array that a destructor of its own elements keeps stays alive, empty. `array<array<T>>` is garbage collected in a release exactly when it is in `zodiac run`.
+- Added on the way: the global variables are cleared a second time at the end, because what a destructor put into one that was cleared already was never released.
+
+Measured by the implementer on Linux at the last commit: 56 of 56 in debug and in release; 14 test programs, 467 generated scripts and the reviewers' scripts under AddressSanitizer without a fault, except 12 cases that stop on the older assertion below; the gate against 1ad98e2 passes, geometric mean 0.9901, which means no change; 150 s without a window flat at 17.1 to 17.2 MB. One commit earlier: 100 s of the same from bytecode, flat at 15.9 MB. The full set of 52,884 ways of passing and copying last ran on the third commit. Windows was compiled only.
+
+Found on the way, all older, being fixed next: `c?(@a=l):(@b=l)` with local variables crashes; a crash at the end of a game when a member of a global object has a destructor that reads a member declared later; a member's destructor that takes a handle to its global owner while that is destroyed; `f() is g` with a void `f()` stops a debug build; three forms such as `(@h).id+1` are refused with misleading errors; `test_release_has_no_watchdog` fails with CMake 3.28.
 
 For the owner to decide: `c.cb(1)` on a const object calls a get accessor that is not const, while `(c.cb)(1)` is an error.
 
