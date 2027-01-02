@@ -941,6 +941,8 @@ After it, in 6036519, 13c2fbd and 1bfe4b4, to be checked by CI and reviewed:
 - `test_pack_mount`'s case of a delete racing writes could fail on a busy machine, as all deletes could run before the writing thread got the processor: 94 of 200 runs beside 8 busy loops, 0 of 200 alone. The deleting thread now waits for a write after a delete that found nothing: 0 of 200 in both. No required number is lower, and with the guard in `Vfs::decide` taken out the case fails in 46 and 43 of 200 runs, where it was 51 and 68 alone before.
 - Left: the 30 s limit of "concurrent random reads" in the same file. Release needs about 1 s, AddressSanitizer took 23.8 s on the implementer's machine, so a slower one can reach the limit. It has not failed in CI so far as is known.
 
+CI run 53218066724 on a1e3470 is green: 55 of 55 on Linux, 63 and 65 on Windows, geometric mean 0.7939, hello.exe 4,721,152 bytes. `gate-replica` 53218066686 has all eight machines within every limit, geometric mean 0.747 to 0.799. Review: ready, no finding.
+
 The job that reached its limit: `test_find_string_layout` is not the cause, since it cannot run for more than about 42 s. ctest stops a test after 25 minutes, or 60 for `build_e2e`, so no single hanging test explains it either. The cause stays unknown. The step has a limit of 90 minutes of its own now, so that its logs are uploaded if it happens again.
 
 Recorded without a fix, older and rare: `h i(g);` and `h(g)` use freed memory when the copy constructor of a member drops `g`, and so does a function with an `h&inout` parameter that drops the caller's only handle; `f((@g=v(5)))` uses freed memory when the destructor of the replaced object sets `g` again; an object that a destructor puts into a global handle while its module unloads can leak; `if(c){super(1);return;} super(2);` is refused, as in 2.39.0.
@@ -952,6 +954,22 @@ Seen on the way, older, not fixed yet: in a constructor, `if(c){s.v+=1;}else{...
 Recorded without a fix: a member with a declared value and `if(c)return;` in the constructor is refused, as in 2.39.0; a C++ exception that leaves a native function which is not called directly ends the program on Linux.
 
 Endless recursion in a script takes all memory and is no script error. 2026-12-30, decided by the owner: no limit on the script's stack. In `zodiac run` the watchdog's warning shows that the script does not get to `wait()`.
+
+## Task 7: a small game, end to end
+
+Written in 1c207a2, to be checked by CI and reviewed: `examples/loop_demo`, "Your first game loop" in `docs/api/index.md` with parts of the example that a test compares with it, `tests/e2e/test_loop_demo.py` (CTest `loop_demo_e2e`) and a play-through with keys in `tests/test_window.cpp`. The kit ships the example.
+
+- No key reaches a game from outside on the dummy driver. The e2e test ends the example by a stop after the door has opened, and with its own exit code 1 when it gets no window; exit code 0 is checked only in the play-through, which runs inside the test.
+- Sizes: the game cross-built for Windows 4,725,248 bytes, without the example module 4,723,712, its data 2,556. `zodiac` for Linux has 5,165,360 bytes, `zodiac.exe` cross-built 5,427,200.
+- An empty `wait(5)` loop over 5 s takes 56 to 65 ms of processor time with a window and 46 to 59 ms without, start and end included (Linux, release).
+- On the implementer's Linux machine 56 of 56 tests pass in debug and release. Not run on Windows yet.
+
+What the example showed, for the owner to decide, nothing changed:
+- While the game's window has the keyboard, a screen reader probably does not read new lines of the console. Not checked with NVDA. The screen reader module comes next after the checkers.
+- `example_print` into a pipe arrives only when the game ends, as it is not flushed.
+- `while(true)` at the end of a function that returns a value needs a `return` behind it, or it does not compile.
+- Each game writes its own menu and text entry, and typed text needs `clear_input` before and after it. A ready menu and text field could take that over.
+- The order of typed text and Backspace within one round is lost. At 5 ms a round that matters only when the game stalls.
 
 ## After the plan
 

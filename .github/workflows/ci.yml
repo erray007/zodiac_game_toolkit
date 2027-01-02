@@ -486,6 +486,12 @@ jobs:
       # ends long before the kit jobs do, and the steps below need a part of the build.
       - name: Build and test the release preset
         run: .tools/cmake/bin/cmake --workflow --preset linux-release
+      # As in the kit-windows job.
+      - name: Show the example game's size and an idle loop's processor time
+        run: |
+          .tools/cmake/bin/ctest --test-dir build/linux-release -R '^loop_demo_e2e$' -V | tee loop-demo.txt
+          [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::loop_demo_e2e failed"; exit 1; }
+          grep -qF "an idle wait(5) loop of 5 seconds, release:" loop-demo.txt || { echo "::error::the idle loop was not measured"; exit 1; }
       # As in the windows job.
       - name: Probe the first bench process (report-only)
         continue-on-error: true
@@ -608,6 +614,14 @@ jobs:
       - name: Build and test the release preset
         timeout-minutes: 90
         run: .tools/cmake/bin/cmake --workflow --preset windows-release
+      # ctest shows no output of a passing test: run the example game's test again, so its lines show the release's size and the processor
+      # time of an idle game loop.
+      - name: Show the example game's size and an idle loop's processor time
+        run: |
+          $out = & .tools/cmake/bin/ctest --test-dir build/windows-release -R "^loop_demo_e2e$" -V 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { throw "loop_demo_e2e failed with exit code $LASTEXITCODE" }
+          if (-not $out.Contains("an idle wait(5) loop of 5 seconds, release:")) { throw "the idle loop was not measured" }
       - name: Show how the release build reads number literals
         run: |
           & build/windows-release/tests/test_script_literals.exe "--test-case=the literal scanner reports how it reads literals"
