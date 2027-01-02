@@ -33,22 +33,31 @@ return 7;
 """
 
 
-def processor_time(command, env):
-    """The exit code of a program and the seconds of processor time it took, its start and end included."""
+def process_times(process):
+    """The seconds of processor time of a process that has ended; on POSIX systems, of all the ended processes this one has started."""
     if WINDOWS:
         import ctypes
         from ctypes import wintypes
-        with subprocess.Popen(command, env=env) as process:
-            process.wait(PATIENCE)
-            times = [wintypes.FILETIME() for _ in range(4)]
-            if not ctypes.WinDLL("kernel32", use_last_error=True).GetProcessTimes(wintypes.HANDLE(int(process._handle)), *map(ctypes.byref, times)):
-                raise ctypes.WinError(ctypes.get_last_error())
-        return process.returncode, sum((each.dwHighDateTime << 32) + each.dwLowDateTime for each in times[2:]) / 1e7
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not ctypes.WinDLL("kernel32", use_last_error=True).GetProcessTimes(wintypes.HANDLE(int(process._handle)), *map(ctypes.byref, times)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return sum((each.dwHighDateTime << 32) + each.dwLowDateTime for each in times[2:]) / 1e7
     import resource
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    code = subprocess.run(command, env=env, timeout=PATIENCE).returncode
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    return code, after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def processor_time(command, env, patience=PATIENCE):
+    """The exit code of a program and the seconds of processor time it took, its start and end included."""
+    before = 0 if WINDOWS else process_times(None)
+    with subprocess.Popen(command, env=env) as process:
+        try:
+            process.wait(patience)
+        except BaseException:
+            # The end of the with block waits for the process without a limit.
+            process.kill()
+            raise
+        return process.returncode, process_times(process) - before
 
 
 def commands(folder, env):
@@ -60,6 +69,8 @@ def commands(folder, env):
         subprocess.run([EXE, "build", str(folder), "--no-window", "--module-dir", MODULE_DIR], check=True, env=env, stdout=subprocess.DEVNULL, timeout=300)
         release = folder / "release" / (folder.name + ".exe")
         command = [str(release)]
+        # Only here: what stub_game runs is the game's data and no whole game.
+        print("the release %s has %d bytes" % (release.name, release.stat().st_size), flush=True)
     else:
         # stub_game finds the modules in the project's folder.
         for module in Path(MODULE_DIR).glob("zodiac_mod_example.*"):
@@ -67,7 +78,6 @@ def commands(folder, env):
         release = folder / "game"
         subprocess.run([STUB_GAME, "make", str(folder), str(release)], check=True, env=env, timeout=PATIENCE)
         command = [STUB_GAME, "run", str(release)]
-    print("the release %s/%s has %d bytes" % (folder.name, release.name, release.stat().st_size), flush=True)
     return [("run", [EXE, "run", str(folder), "--module-dir", MODULE_DIR]), ("release", command)]
 
 
@@ -121,6 +131,12 @@ class LoopDemoTest(unittest.TestCase):
                 self.assertEqual(code, 7)
                 # Printed only: a shared machine decides too much of it.
                 print("an idle wait(5) loop of 5 seconds, %s: %.0f ms of processor time, start and end included" % (kind, seconds * 1000), flush=True)
+
+    def test_a_game_that_never_ends_is_ended_and_not_waited_for(self):
+        endless = self.root / "endless.zs"
+        endless.write_text("void main()\n{\nwhile(true)\n{\nwait(1000);\n}\n}\n", encoding="utf-8")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            processor_time([EXE, "run", str(endless)], self.env, patience=1)
 
     def test_the_manual_quotes_the_example(self):
         # docs/api/index.md explains the example with pieces of it, each in a block marked "angelscript quote".

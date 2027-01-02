@@ -487,8 +487,8 @@ jobs:
       # ends long before the kit jobs do, and the steps below need a part of the build.
       - name: Build and test the release preset
         run: .tools/cmake/bin/cmake --workflow --preset linux-release
-      # As in the kit-windows job.
-      - name: Show the example game's size and an idle loop's processor time
+      # As in the kit-windows job, without the example game's size: there are no releases for Linux yet.
+      - name: Show an idle loop's processor time
         run: |
           .tools/cmake/bin/ctest --test-dir build/linux-release -R '^loop_demo_e2e$' -V | tee loop-demo.txt
           [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::loop_demo_e2e failed"; exit 1; }
@@ -622,6 +622,7 @@ jobs:
           $out = & .tools/cmake/bin/ctest --test-dir build/windows-release -R "^loop_demo_e2e$" -V 2>&1 | Out-String
           Write-Output $out
           if ($LASTEXITCODE -ne 0) { throw "loop_demo_e2e failed with exit code $LASTEXITCODE" }
+          if (-not $out.Contains("the release loop_demo.exe has ")) { throw "the example game's size was not shown" }
           if (-not $out.Contains("an idle wait(5) loop of 5 seconds, release:")) { throw "the idle loop was not measured" }
       - name: Show how the release build reads number literals
         run: |
