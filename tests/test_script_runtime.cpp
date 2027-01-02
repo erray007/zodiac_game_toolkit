@@ -470,6 +470,19 @@ CHECK(bytecode.run==7);
 CHECK(bytecode.lines.empty());
 }
 
+TEST_CASE("bytecode of a script whose funcdefs name themselves or later ones runs the same")
+{
+// The game compiled and its release did not start: "the game data does not match the modules it was built with".
+CHECK(execute("later_funcdefs").run==18);
+for(const bool strip:{false,true}){
+CAPTURE(strip);
+const BytecodeOutcome bytecode=execute_bytecode("later_funcdefs",bytecode_of("later_funcdefs",strip));
+INFO(join(bytecode.lines));
+CHECK(bytecode.load==0);
+CHECK(bytecode.run==18);
+}
+}
+
 TEST_CASE("bytecode using a module runs the same")
 {
 const BytecodeOutcome bytecode=execute_bytecode("uses_module",bytecode_of("uses_module"));

@@ -34,6 +34,7 @@
 // - A copy from an array's element that the class's own opAssign or copy constructor destroys (cmake/patches/angelscript-copy-source.patch).
 // - An output argument that is an object with a handle to it (cmake/patches/angelscript-output-object.patch).
 // - The call of what a virtual property gives (cmake/patches/angelscript-called-property.patch).
+// - A funcdef that names itself or one declared later (cmake/patches/angelscript-later-funcdef.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -2971,4 +2972,137 @@ CHECK(error_of("(on.only)(1);")==line+"The property has no get accessor");
 CHECK(error_of("(on.number)(1);")==line+"Expression doesn't evaluate to a function");
 CHECK(error_of("const box@ c=on;(c.cb)(1);").starts_with(line+"Non-const method call on read-only object reference"));
 CHECK(error_of("(on.cb)(1,2);").starts_with(line+"No matching signatures to 'damage(const int, const int)'"));
+}
+
+namespace {
+// What "void main()" notes in a module made from this script, from source (form 0), from bytecode (1) or from bytecode without debug info (2).
+// The bytecode comes from an engine of its own, as in a release, in which the modules of earlier were there before.
+std::string notes_of(ScriptFixture& fixture,const char* name,const std::string& body,int form,const std::vector<std::string>& earlier={})
+{
+CAPTURE(body);
+CAPTURE(form);
+const auto build=[](ScriptFixture& place,const char* module_name,const std::string& script){
+asIScriptModule* const module=place.engine->GetModule(module_name,asGM_ALWAYS_CREATE);
+REQUIRE(module->AddScriptSection(module_name,(std::string(prelude)+script).c_str())>=0);
+const int built=module->Build();
+CAPTURE(place.messages);
+REQUIRE(built>=0);
+return module;
+};
+asIScriptModule* module=nullptr;
+if(form==0)module=build(fixture,name,body);
+else{
+zodiac_test::ByteCode saved;
+{
+ScriptFixture other;
+for(std::size_t n=0;n<earlier.size();++n)build(other,("earlier"+std::to_string(n)).c_str(),earlier[n]);
+REQUIRE(build(other,name,body)->SaveByteCode(&saved,form==2)>=0);
+}
+module=fixture.engine->GetModule(name,asGM_ALWAYS_CREATE);
+const int loaded=module->LoadByteCode(&saved);
+CAPTURE(fixture.messages);
+REQUIRE(loaded>=0);
+}
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(module->GetFunctionByDecl("void main()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+context->Release();
+return std::string(static_cast<const zodiac::String*>(module->GetAddressOfGlobalVar(static_cast<asUINT>(module->GetGlobalVarIndexByName("g_notes"))))->bytes());
+}
+}
+
+TEST_CASE("a funcdef can name itself or one that is declared later")
+{
+// The script compiled and ran, but its bytecode did not load: "Object type 'damage' doesn't exist".
+const std::string twice="int twice(int n){return n*2;}";
+struct Case{std::string script,notes;};
+for(const Case& item:{
+// As what it returns, and as each kind of parameter. A handle of a function cannot be an &inout parameter.
+Case{"funcdef damage@ maker();funcdef int damage(int);"+twice+"damage@ give(){return @twice;}void main(){maker@ m=give;note(\"\"+m()(4));}","8"},
+Case{"funcdef damage@& maker();funcdef int damage(int);"+twice+"damage@ held=twice;damage@& give(){return held;}void main(){maker@ m=give;note(\"\"+m()(4));}","8"},
+Case{"funcdef int user(damage@);funcdef int damage(int);"+twice+"int use(damage@ d){return d(5);}void main(){user@ u=use;note(\"\"+u(twice));}","10"},
+Case{"funcdef int user(const damage@);funcdef int damage(int);"+twice+"int use(const damage@ d){return d(5);}void main(){user@ u=use;note(\"\"+u(twice));}","10"},
+Case{"funcdef int user(damage@&in);funcdef int damage(int);"+twice+"int use(damage@&in d){return d(5);}void main(){user@ u=use;damage@ d=twice;note(\"\"+u(d));}","10"},
+Case{"funcdef int user(const damage@&in);funcdef int damage(int);"+twice+"int use(const damage@&in d){return d(5);}void main(){user@ u=use;damage@ d=twice;note(\"\"+u(d));}","10"},
+Case{"funcdef void giver(damage@&out);funcdef int damage(int);"+twice+"void give(damage@&out d){@d=twice;}void main(){giver@ g=give;damage@ d;g(@d);note(\"\"+d(5));}","10"},
+// Several after one another, two and three that name each other, and one that names itself.
+Case{"funcdef second@ first();funcdef third@ second();funcdef int third(int);"+twice+"third@ two(){return @twice;}second@ one(){return @two;}void main(){first@ f=one;note(\"\"+f()()(4));}","8"},
+Case{"funcdef second@ first();funcdef first@ second();second@ one(){return @two;}first@ two(){note(\"two\");return @one;}void main(){first@ f=one;note(\"\"+(f()() is f));}","two true"},
+Case{"funcdef int first(second@,int);funcdef int second(first@,int);int one(second@ f,int n){return n<=0?0:1+f(one,n-1);}int two(first@ f,int n){return n<=0?0:10+f(two,n-1);}void main(){first@ f=one;note(\"\"+f(two,4));}","22"},
+Case{"funcdef second@ first();funcdef third@ second();funcdef first@ third();second@ one(){return @two;}third@ two(){return @three;}first@ three(){note(\"three\");return @one;}void main(){first@ f=one;f()()();}","three"},
+Case{"funcdef state@ state(int);state@ one(int n){note(\"one\"+n);return n>0?@two:null;}state@ two(int n){note(\"two\"+n);return @one;}void main(){state@ s=one;int n=2;while(s !is null)@s=s(n--);}","one2 two1 one0"},
+Case{"funcdef int step(step@,int);int down(step@ s,int n){return n==0?0:n+s(s,n-1);}void main(){step@ s=down;note(\"\"+s(s,4));}","10"},
+// In namespaces, also with the same name in each.
+Case{"namespace a{funcdef b::damage@ maker();namespace c{funcdef maker@ outer();}}namespace b{funcdef int damage(int);}"+twice+"b::damage@ give(){return @twice;}a::maker@ more(){return @give;}void main(){a::c::outer@ o=more;note(\"\"+o()()(4));}","8"},
+Case{"namespace a{funcdef b::damage@ damage();}namespace b{funcdef int damage(int);}funcdef a::damage@ damage();"+twice+"b::damage@ give(){return @twice;}a::damage@ more(){return @give;}void main(){damage@ d=more;note(\"\"+d()()(4));}","8"},
+// In classes, where one of a class can name one outside it and the other way round.
+Case{"class door{funcdef damage@ maker();funcdef int damage(int);maker@ m;}"+twice+"door::damage@ give(){return @twice;}void main(){door d;@d.m=give;note(\"\"+d.m()(4));}","8"},
+Case{"class door{funcdef damage@ maker();maker@ m;}funcdef int damage(int);"+twice+"damage@ give(){return @twice;}void main(){door d;@d.m=give;note(\"\"+d.m()(4));}","8"},
+Case{"funcdef door::damage@ maker();class door{funcdef int damage(int);}"+twice+"door::damage@ give(){return @twice;}void main(){maker@ m=give;note(\"\"+m()(4));}","8"},
+Case{"class door{funcdef state@ state(int);state@ s;}door::state@ next(int n){note(\"\"+n);return n>0?@next:null;}void main(){door d;@d.s=next;d.s(1)(0);}","1 0"},
+Case{"class door{funcdef gate::opened@ closed();closed@ c;}class gate{funcdef door::closed@ opened();}door::closed@ open(){note(\"open\");return null;}gate::opened@ close(){return @open;}void main(){door d;@d.c=close;d.c()();}","open"},
+// In arrays and dictionaries.
+Case{"funcdef array<damage@>@ maker(const array<damage@>&in);funcdef int damage(int);"+twice+"array<damage@>@ more(const array<damage@>&in l){array<damage@> r=l;r.insert_last(twice);return r;}void main(){maker@ m=more;array<damage@> e;note(\"\"+m(e)[0](4));}","8"},
+Case{"funcdef int user(const array<array<damage@>>&in);funcdef int damage(int);"+twice+"int use(const array<array<damage@>>&in l){damage@ d=l[0][0];return d(3);}void main(){user@ u=use;array<array<damage@>> e={{@twice}};note(\"\"+u(e));}","6"},
+Case{"funcdef array<step@>@ step(const array<step@>&in);array<step@>@ more(const array<step@>&in l){array<step@> r=l;r.insert_last(more);return r;}void main(){step@ s=more;array<step@> e;note(\"\"+s(s(e)).length());}","2"},
+Case{"funcdef outer@ user();funcdef bool outer(array<damage@>::less@);funcdef int damage(int);bool use(array<damage@>::less@ l){damage@ d;return l(d,d);}outer@ give(){return @use;}void main(){user@ u=give;note(\"\"+u()(function(a,b){return true;}));}","true"},
+Case{"funcdef damage@ maker(dictionary@);funcdef int damage(int);"+twice+"damage@ give(dictionary@ d){return cast<damage>(d[\"a\"]);}void main(){dictionary d;maker@ m=give;@d[\"m\"]=m;damage@ t=twice;@d[\"a\"]=t;note(\"\"+cast<maker>(d[\"m\"])(d)(4));}","8"},
+// With delegates and lambdas, in a global variable, with overloads, and next to an interface.
+Case{"funcdef damage@ maker();funcdef int damage(int);class player{int n=3;int more(int a){return a+n;}}damage@ give(){player p;return damage(p.more);}void main(){maker@ m=give;note(\"\"+m()(4));maker@ l=function(){return function(n){return n*5;};};note(\"\"+l()(2));}","7 10"},
+Case{"funcdef damage@ maker();funcdef int damage(int);maker@ m=give;"+twice+"damage@ give(){return @twice;}void main(){note(\"\"+m()(4));}","8"},
+Case{"funcdef damage@ maker();funcdef naming@ namer();funcdef int damage(int);funcdef int naming(string);"+twice+"int size(string s){return s.length();}damage@ give(){return @twice;}naming@ name(){return @size;}int use(maker@ m){return m()(4);}int use(namer@ n){return n()(\"abc\");}void main(){note(\"\"+use(maker(give))+use(namer(name)));}","83"},
+Case{"funcdef damage@ maker(thing@);funcdef int damage(int);interface thing{damage@ get();}class sword:thing{damage@ get(){return @twice;}}"+twice+"damage@ give(thing@ t){return t.get();}void main(){maker@ m=give;sword s;note(\"\"+m(s)(4));}","8"},
+}){
+CAPTURE(item.script);
+expect(item.script,item.notes);
+for(const int form:{1,2}){
+ScriptFixture fixture;
+CHECK(notes_of(fixture,"script",item.script,form)==item.notes);
+}
+}
+}
+
+TEST_CASE("a module takes the funcdefs of an earlier one also when they name themselves or later ones")
+{
+// From source, the later module used the type that it had just freed, and an external funcdef was not found.
+const std::string twice="int twice(int n){return n*2;}";
+const std::string use="damage@ give(){return @twice;}void main(){maker@ m=give;note(\"\"+m()(4));}";
+const std::string shared_pair="shared funcdef damage@ maker();shared funcdef int damage(int);shared "+twice+"shared int run(maker@ m){return m()(4);}shared damage@ give(){return @twice;}void main(){maker@ m=give;note(\"\"+run(m));}";
+const std::string self="shared funcdef state@ state(int);shared int run(state@ s){return s(1) is null?1:2;}";
+struct Case{std::string first,second,notes;};
+for(const Case& item:{
+Case{shared_pair,shared_pair,"8"},
+Case{"funcdef damage@ maker();funcdef int damage(int);void main(){}","funcdef damage@ maker();funcdef int damage(int);"+twice+use,"8"},
+Case{"funcdef int damage(int);void main(){}","funcdef damage@ maker();funcdef int damage(int);"+twice+use,"8"},
+Case{"funcdef int damage(int);funcdef damage@ maker();void main(){}","funcdef damage@ maker();funcdef int damage(int);"+twice+use,"8"},
+// Others of the same name stay apart.
+Case{"funcdef string damage(string);funcdef damage@ maker();void main(){}","funcdef damage@ maker();funcdef int damage(int);"+twice+use,"8"},
+Case{"funcdef second@ first();funcdef int second();void main(){}","funcdef second@ first();funcdef first@ second();second@ one(){return @two;}first@ two(){note(\"two\");return @one;}void main(){first@ f=one;f()();}","two"},
+Case{"class enemy{}funcdef damage@ maker();funcdef int damage(enemy@);void main(){}","class enemy{}funcdef damage@ maker();funcdef int damage(enemy@);int hit(enemy@ e){return 4;}damage@ give(){return @hit;}void main(){maker@ m=give;note(\"\"+m()(null));}","4"},
+Case{self+"void main(){}",self+"state@ one(int n){return null;}void main(){note(\"\"+run(one));}","1"},
+Case{self+"void main(){}","external shared funcdef state@ state(int);external shared int run(state@ s);state@ one(int n){return null;}void main(){note(\"\"+run(one));}","1"},
+Case{"shared funcdef int damage(int);shared funcdef damage@ maker();void main(){}","external shared funcdef damage@ maker();external shared funcdef int damage(int);"+twice+use,"8"},
+Case{"funcdef array<damage@>@ maker();funcdef int damage(int);void main(){}","funcdef array<damage@>@ maker();funcdef int damage(int);"+twice+"array<damage@>@ give(){array<damage@> l={twice};return l;}void main(){maker@ m=give;note(\"\"+m()[0](4));}","8"},
+Case{"funcdef outer@ user();funcdef bool outer(array<damage@>::less@);funcdef int damage(int);void main(){}","funcdef outer@ user();funcdef bool outer(array<damage@>::less@);funcdef int damage(int);bool use(array<damage@>::less@ l){damage@ d;return l(d,d);}outer@ give(){return @use;}void main(){user@ u=give;note(\"\"+u()(function(a,b){return true;}));}","true"},
+Case{"shared class door{funcdef damage@ maker();funcdef int damage(int);maker@ m;int run(){return m()(4);}}void main(){}","shared class door{funcdef damage@ maker();funcdef int damage(int);maker@ m;int run(){return m()(4);}}"+twice+"door::damage@ give(){return @twice;}void main(){door d;@d.m=give;note(\"\"+d.run());}","8"},
+})
+for(int form=0;form<3;++form)
+for(int next=0;next<3;++next){
+CAPTURE(item.first);
+CAPTURE(item.second);
+CAPTURE(form);
+CAPTURE(next);
+ScriptFixture fixture;
+notes_of(fixture,"first",item.first,form);
+CHECK(notes_of(fixture,"second",item.second,next,{item.first})==item.notes);
+// What the modules share goes on without the first one.
+fixture.engine->DiscardModule("first");
+asIScriptModule* const second=fixture.engine->GetModule("second");
+asIScriptContext* const context=fixture.engine->CreateContext();
+REQUIRE(context->Prepare(second->GetFunctionByDecl("void main()"))>=0);
+CHECK(context->Execute()==asEXECUTION_FINISHED);
+context->Release();
+}
+// A missing one is an error still.
+CHECK(errors_of("external shared funcdef state@ state(int);").contains("External shared entity 'state' not found"));
 }

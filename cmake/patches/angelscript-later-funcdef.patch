@@ -1,0 +1,600 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-called-property.patch.
+
+A script with a funcdef that names itself, or one declared later, compiled and ran, but its bytecode did not load: the funcdefs are saved in the order
+of their declaration, each with its whole signature, and the reader looked up the types in a signature before it had read the later ones. Such a game
+ran with "zodiac run", and its release did not start. The reader now makes the type of a funcdef where it is named first and gives it its signature
+when it comes to it. What is saved is the same as before.
+
+With several modules in one engine, a funcdef was compared with those of the other modules as soon as its own signature was known. One that names a
+later funcdef, or itself, did not match the identical one of another module then, so that an external funcdef was not found. When the later one did
+match and was replaced, the earlier one went on using its freed type. The builder and the reader now compare the funcdefs when all signatures are
+known, and two that name others are identical when those are as well.
+
+diff --git a/angelscript/source/as_builder.cpp b/angelscript/source/as_builder.cpp
+--- a/angelscript/source/as_builder.cpp
++++ b/angelscript/source/as_builder.cpp
+@@ -693,6 +693,7 @@ void asCBuilder::ParseScripts()
+ 		// Complete function definitions (defining returntype and parameters)
+ 		for( n = 0; n < funcDefs.GetLength(); n++ )
+ 			CompleteFuncDef(funcDefs[n]);
++		UseSharedFuncDefs(); // Zodiac (altered source)
+
+ 		// Find other global nodes
+ 		for (n = 0; n < scripts.GetLength(); n++)
+@@ -2156,48 +2157,40 @@ void asCBuilder::CompleteFuncDef(sFuncDef *funcDef)
+ 		}
+ 	func->SetShared(funcTraits.GetTrait(asTRAIT_SHARED));
+
+-	// Check if there is another identical funcdef from another module and if so reuse that instead
+-	bool found = false;
+-	if( func->IsShared() )
+-	{
+-		for( asUINT n = 0; n < engine->funcDefs.GetLength(); n++ )
+-		{
+-			asCFuncdefType *fdt2 = engine->funcDefs[n];
+-			if( fdt2 == 0 || fdt == fdt2 )
+-				continue;
+-
+-			if( !fdt2->funcdef->IsShared() )
+-				continue;
+-
+-			if( fdt2->name == fdt->name &&
+-				fdt2->nameSpace == fdt->nameSpace &&
+-				fdt2->parentClass == fdt->parentClass &&
+-				fdt2->funcdef->IsSignatureExceptNameEqual(func) )
+-			{
+-				// Replace our funcdef for the existing one
+-				module->ReplaceFuncDef(fdt, fdt2);
+-				fdt2->AddRefInternal();
+-
+-				engine->funcDefs.RemoveValue(fdt);
++	// Remember if the type was declared as external so the saved bytecode can be flagged accordingly
++	funcDef->isExternal = funcTraits.GetTrait(asTRAIT_EXTERNAL);
++}
+
+-				fdt->ReleaseInternal();
+-				found = true;
+-				break;
+-			}
+-		}
+-	}
++// Zodiac (altered source): a funcdef can name one that is declared later or itself, so the ones of other modules are looked for when all
++// signatures are known
++void asCBuilder::UseSharedFuncDefs()
++{
++	asUINT n;
++	asCArray<asCFuncdefType*> defs, found;
++	for( n = 0; n < funcDefs.GetLength(); n++ )
++		defs.PushLast(module->m_funcDefs[funcDefs[n]->idx]);
++	module->FindSharedFuncDefs(defs, found);
+
+-	// If the funcdef was declared as external then the existing shared declaration must have been found
+-	if (funcTraits.GetTrait(asTRAIT_EXTERNAL) && !found)
++	for( n = 0; n < funcDefs.GetLength(); n++ )
+ 	{
+-		asCString str;
+-		str.Format(TXT_EXTERNAL_SHARED_s_NOT_FOUND, funcDef->name.AddressOf());
+-		WriteError(str, funcDef->script, funcDef->node);
++		// If there is another identical funcdef from another module then reuse that instead
++		if( found[n] )
++		{
++			module->ReplaceFuncDef(defs[n], found[n]);
++			found[n]->AddRefInternal();
++			engine->funcDefs.RemoveValue(defs[n]);
++			defs[n]->ReleaseInternal();
++			if( funcDefs[n]->isExternal )
++				module->m_externalTypes.PushLast(found[n]);
++		}
++		else if( funcDefs[n]->isExternal )
++		{
++			// If the funcdef was declared as external then the existing shared declaration must have been found
++			asCString str;
++			str.Format(TXT_EXTERNAL_SHARED_s_NOT_FOUND, funcDefs[n]->name.AddressOf());
++			WriteError(str, funcDefs[n]->script, funcDefs[n]->node);
++		}
+ 	}
+-
+-	// Remember if the type was declared as external so the saved bytecode can be flagged accordingly
+-	if (funcTraits.GetTrait(asTRAIT_EXTERNAL) && found)
+-		module->m_externalTypes.PushLast(engine->scriptFunctions[module->m_funcDefs[funcDef->idx]->GetFuncdefSignature()->GetId()]->funcdefType);
+ }
+
+ int asCBuilder::RegisterGlobalVar(asCScriptNode *node, asCScriptCode *file, asSNameSpace *ns)
+diff --git a/angelscript/source/as_builder.h b/angelscript/source/as_builder.h
+--- a/angelscript/source/as_builder.h
++++ b/angelscript/source/as_builder.h
+@@ -122,6 +122,7 @@ struct sFuncDef
+ 	asCScriptNode *node;
+ 	asCString      name;
+ 	int            idx;
++	bool           isExternal; // Zodiac (altered source)
+ };
+
+ #endif // AS_NO_COMPILER
+@@ -231,6 +232,7 @@ protected:
+ 	int                RegisterFuncDef(asCScriptNode *node, asCScriptCode *file, asSNameSpace *ns, asCObjectType *parent);
+ 	asCScriptFunction *RegisterLambda(asCScriptNode *node, asCScriptCode *file, asCScriptFunction *funcDef, const asCString &name, asSNameSpace *ns, bool isShared);
+ 	void               CompleteFuncDef(sFuncDef *funcDef);
++	void               UseSharedFuncDefs(); // Zodiac (altered source)
+ 	void               CompileInterfaces();
+ 	void               CompileClasses(asUINT originalNumTempl);
+ 	void               DetermineTypeRelations();
+diff --git a/angelscript/source/as_module.cpp b/angelscript/source/as_module.cpp
+--- a/angelscript/source/as_module.cpp
++++ b/angelscript/source/as_module.cpp
+@@ -1565,6 +1565,170 @@ void asCModule::ReplaceFuncDef(asCFuncdefType* type, asCFuncdefType* newType)
+ 	}
+ }
+
++// Zodiac (altered source): two funcdefs are identical when their signatures are, and these can name each other or funcdefs that are declared
++// later. So every pair with the same name is taken for identical at first, and a pair whose signatures differ is dropped until none does
++struct asSFuncDefPair
++{
++	asCFuncdefType *type;
++	asCFuncdefType *other;
++};
++
++static bool IsSameType(asCTypeInfo *type, asCTypeInfo *other, const asCArray<asSFuncDefPair> &pairs)
++{
++	if( type == other ) return true;
++	if( type == 0 || other == 0 ) return false;
++
++	asCFuncdefType *fdt = CastToFuncdefType(type);
++	if( fdt )
++	{
++		for( asUINT n = 0; n < pairs.GetLength(); n++ )
++			if( pairs[n].type == fdt && pairs[n].other == other )
++				return true;
++
++		// The funcdef of a template, such as array<T>::less, has an instance with each instance of the template
++		asCFuncdefType *fdt2 = CastToFuncdefType(other);
++		return fdt2 && fdt->parentClass && fdt2->parentClass && fdt->name == fdt2->name &&
++			fdt->parentClass->templateSubTypes.GetLength() && IsSameType(fdt->parentClass, fdt2->parentClass, pairs);
++	}
++
++	asCObjectType *ot  = CastToObjectType(type);
++	asCObjectType *ot2 = CastToObjectType(other);
++	if( ot == 0 || ot2 == 0 || ot->templateSubTypes.GetLength() == 0 ||
++		ot->templateSubTypes.GetLength() != ot2->templateSubTypes.GetLength() ||
++		ot->name != ot2->name || ot->nameSpace != ot2->nameSpace )
++		return false;
++	for( asUINT n = 0; n < ot->templateSubTypes.GetLength(); n++ )
++	{
++		asCDataType dt = ot->templateSubTypes[n];
++		dt.SetTypeInfo(ot2->templateSubTypes[n].GetTypeInfo());
++		if( dt != ot2->templateSubTypes[n] ||
++			!IsSameType(ot->templateSubTypes[n].GetTypeInfo(), dt.GetTypeInfo(), pairs) )
++			return false;
++	}
++	return true;
++}
++
++static bool IsSameSignature(asCScriptFunction *func, asCScriptFunction *other, const asCArray<asSFuncDefPair> &pairs)
++{
++	if( func->parameterTypes.GetLength() != other->parameterTypes.GetLength() )
++		return false;
++
++	// Everything but the types is compared with the other's types in place of these
++	asCDataType returnType = func->returnType;
++	returnType.SetTypeInfo(other->returnType.GetTypeInfo());
++	asCArray<asCDataType> parameterTypes = func->parameterTypes;
++	for( asUINT n = 0; n < parameterTypes.GetLength(); n++ )
++		parameterTypes[n].SetTypeInfo(other->parameterTypes[n].GetTypeInfo());
++	if( !other->IsSignatureExceptNameEqual(returnType, parameterTypes, func->inOutFlags, func->objectType, func->IsReadOnly(), func->IsVariadic()) )
++		return false;
++
++	if( !IsSameType(func->returnType.GetTypeInfo(), returnType.GetTypeInfo(), pairs) )
++		return false;
++	for( asUINT n = 0; n < parameterTypes.GetLength(); n++ )
++		if( !IsSameType(func->parameterTypes[n].GetTypeInfo(), parameterTypes[n].GetTypeInfo(), pairs) )
++			return false;
++	return true;
++}
++
++// internal
++void asCModule::FindSharedFuncDefs(const asCArray<asCFuncdefType*> &defs, asCArray<asCFuncdefType*> &found)
++{
++	asUINT n, p;
++	found.SetLength(defs.GetLength());
++	for( n = 0; n < found.GetLength(); n++ )
++		found[n] = 0;
++
++	asCArray<asSFuncDefPair> pairs;
++	for( p = 0; p < m_engine->funcDefs.GetLength(); p++ )
++	{
++		asCFuncdefType *other = m_engine->funcDefs[p];
++		if( other == 0 || other->module == this || !other->funcdef->IsShared() )
++			continue;
++		for( n = 0; n < defs.GetLength(); n++ )
++			if( defs[n]->name == other->name && defs[n]->nameSpace == other->nameSpace &&
++				defs[n]->parentClass == other->parentClass && defs[n]->funcdef->IsShared() )
++			{
++				asSFuncDefPair pair = {defs[n], other};
++				pairs.PushLast(pair);
++			}
++	}
++	if( pairs.GetLength() == 0 )
++		return;
++
++	bool dropped;
++	do
++	{
++		dropped = false;
++		for( p = 0; p < pairs.GetLength(); )
++			if( IsSameSignature(pairs[p].type->funcdef, pairs[p].other->funcdef, pairs) )
++				p++;
++			else
++			{
++				pairs.RemoveIndexUnordered(p);
++				dropped = true;
++			}
++	} while( dropped );
++
++	for( p = 0; p < pairs.GetLength(); p++ )
++	{
++		n = defs.IndexOf(pairs[p].type);
++		if( found[n] == 0 )
++			found[n] = pairs[p].other;
++	}
++
++	for( n = 0; n < defs.GetLength(); n++ )
++	{
++		if( found[n] )
++			continue;
++		asCScriptFunction *func = defs[n]->funcdef;
++		func->returnType.SetTypeInfo(FindSharedType(func->returnType.GetTypeInfo(), defs, found));
++		for( p = 0; p < func->parameterTypes.GetLength(); p++ )
++			func->parameterTypes[p].SetTypeInfo(FindSharedType(func->parameterTypes[p].GetTypeInfo(), defs, found));
++	}
++}
++
++// internal
++asCTypeInfo *asCModule::FindSharedType(asCTypeInfo *type, const asCArray<asCFuncdefType*> &defs, const asCArray<asCFuncdefType*> &found)
++{
++	asCFuncdefType *fdt = CastToFuncdefType(type);
++	if( fdt )
++	{
++		int idx = defs.IndexOf(fdt);
++		if( idx >= 0 )
++			return found[idx] ? found[idx] : fdt;
++
++		asCObjectType *parent = fdt->parentClass;
++		if( parent && parent->templateSubTypes.GetLength() )
++		{
++			asCObjectType *other = CastToObjectType(FindSharedType(parent, defs, found));
++			if( other != parent )
++				for( asUINT n = 0; n < other->childFuncDefs.GetLength(); n++ )
++					if( other->childFuncDefs[n]->name == fdt->name )
++						return other->childFuncDefs[n];
++		}
++		return type;
++	}
++
++	asCObjectType *ot = CastToObjectType(type);
++	if( ot == 0 || ot->templateSubTypes.GetLength() == 0 )
++		return type;
++
++	asCArray<asCDataType> subTypes = ot->templateSubTypes;
++	bool changed = false;
++	for( asUINT n = 0; n < subTypes.GetLength(); n++ )
++	{
++		asCTypeInfo *subType = FindSharedType(subTypes[n].GetTypeInfo(), defs, found);
++		if( subType != subTypes[n].GetTypeInfo() )
++		{
++			subTypes[n].SetTypeInfo(subType);
++			changed = true;
++		}
++	}
++	asCObjectType *tmpl = changed ? CastToObjectType(m_engine->GetRegisteredType(ot->name, ot->nameSpace)) : 0;
++	asCObjectType *instance = tmpl ? m_engine->GetTemplateInstanceType(tmpl, subTypes, this) : 0;
++	return instance ? instance : type;
++}
++
+ // internal
+ asCTypeInfo *asCModule::GetType(const asCString &type, asSNameSpace *ns) const
+ {
+diff --git a/angelscript/source/as_module.h b/angelscript/source/as_module.h
+--- a/angelscript/source/as_module.h
++++ b/angelscript/source/as_module.h
+@@ -211,6 +211,11 @@ public:
+ 	void               AddFuncDef(asCFuncdefType*);
+ 	// Replaces an existing funcdef with another (used for shared funcdefs). Doesn't add or release refCounts
+ 	void               ReplaceFuncDef(asCFuncdefType *oldType, asCFuncdefType *newType);
++	// Zodiac (altered source): finds for each of these new funcdefs of the module, whose signatures are all known, the identical shared one
++	// of another module, or null. The signatures of the others then name the types of those found, which stay until the caller replaces them
++	void               FindSharedFuncDefs(const asCArray<asCFuncdefType*> &defs, asCArray<asCFuncdefType*> &found);
++	// The type that stands for this one once the funcdefs are replaced by those found
++	asCTypeInfo       *FindSharedType(asCTypeInfo *type, const asCArray<asCFuncdefType*> &defs, const asCArray<asCFuncdefType*> &found);
+
+ 	asCString         m_name;
+ 	asCScriptEngine  *m_engine;
+diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.cpp
+--- a/angelscript/source/as_restore.cpp
++++ b/angelscript/source/as_restore.cpp
+@@ -49,7 +49,7 @@ BEGIN_AS_NAMESPACE
+ #define LOAD_FROM_BIT(dst, val, bit) ((dst) = ((val) >> (bit)) & 1)
+
+ asCReader::asCReader(asCModule* _module, asIBinaryStream* _stream, asCScriptEngine* _engine)
+-	: module(_module), stream(_stream), engine(_engine), noDebugInfo(false), error(false), bytesRead(0), lastCompositeProp(0)
++	: module(_module), stream(_stream), engine(_engine), noDebugInfo(false), error(false), bytesRead(0), readingFuncDefs(false), lastCompositeProp(0)
+ {
+ }
+
+@@ -309,83 +309,9 @@ int asCReader::ReadInner()
+ 	if( error ) return asERROR;
+
+ 	// Read func defs
+-	count = SanityCheck(ReadEncodedUInt(), 1000000);
+-	module->m_funcDefs.Allocate(count, false);
+-	for( i = 0; i < count && !error; i++ )
+-	{
+-		bool isNew, isExternal;
+-		asCScriptFunction *funcDef = ReadFunction(isNew, false, true, true, &isExternal);
+-		if(funcDef)
+-		{
+-			funcDef->module = module;
+-
+-			asCFuncdefType *fdt = funcDef->funcdefType;
+-			fdt->module = module;
+-
+-			module->AddFuncDef(fdt);
+-			engine->funcDefs.PushLast(fdt);
+-
+-			// TODO: clean up: This is also done by the builder. It should probably be moved to a method in the module
+-			// Check if there is another identical funcdef from another module and if so reuse that instead
+-			if(funcDef->IsShared())
+-			{
+-				for( asUINT n = 0; n < engine->funcDefs.GetLength(); n++ )
+-				{
+-					asCFuncdefType *f2 = engine->funcDefs[n];
+-					if( f2 == 0 || fdt == f2 )
+-						continue;
+-
+-					if( !f2->funcdef->IsShared() )
+-						continue;
+-
+-					if( f2->name == fdt->name &&
+-						f2->nameSpace == fdt->nameSpace &&
+-						f2->parentClass == fdt->parentClass &&
+-						f2->funcdef->IsSignatureExceptNameEqual(funcDef) )
+-					{
+-						// Replace our funcdef for the existing one
+-						module->ReplaceFuncDef(fdt, f2);
+-						f2->AddRefInternal();
+-
+-						if (isExternal)
+-							module->m_externalTypes.PushLast(f2);
+-
+-						engine->funcDefs.RemoveValue(fdt);
+-
+-						savedFunctions[savedFunctions.IndexOf(funcDef)] = f2->funcdef;
+-
+-						if (fdt->parentClass)
+-						{
+-							// The real funcdef should already be in the object
+-							asASSERT(fdt->parentClass->childFuncDefs.IndexOf(f2) >= 0);
+-
+-							fdt->parentClass = 0;
+-						}
++	ReadFuncDefs();
+
+-						fdt->ReleaseInternal();
+-						funcDef = 0;
+-						break;
+-					}
+-				}
+-			}
+-
+-			// Add the funcdef to the parentClass if this is a child funcdef
+-			if (funcDef && fdt->parentClass)
+-				fdt->parentClass->childFuncDefs.PushLast(fdt);
+-
+-			// Check if an external shared funcdef was really found
+-			if (isExternal && funcDef)
+-			{
+-				asCString msg;
+-				msg.Format(TXT_EXTERNAL_SHARED_s_NOT_FOUND, funcDef->name.AddressOf());
+-				engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, msg.AddressOf());
+-				error = true;
+-				return asERROR;
+-			}
+-		}
+-		else
+-			Error(TXT_INVALID_BYTECODE_d);
+-	}
++	if( error ) return asERROR;
+
+ 	// Read interface methods
+ 	for( i = 0; i < module->m_classTypes.GetLength() && !error; i++ )
+@@ -663,6 +589,117 @@ int asCReader::ReadInner()
+ 	return error ? asERROR : asSUCCESS;
+ }
+
++// Zodiac (altered source): a funcdef can name itself or one that comes later in the bytecode. The type of such a one is made where it is
++// named first, and gets its signature when it is read. Only then can those that other modules share be recognized
++void asCReader::ReadFuncDefs()
++{
++	asUINT n;
++	asUINT count = SanityCheck(ReadEncodedUInt(), 1000000);
++	module->m_funcDefs.Allocate(count, false);
++	asCArray<asCFuncdefType*> defs, found;
++	asCArray<bool> externals;
++	readingFuncDefs = true;
++	for( n = 0; n < count && !error; n++ )
++	{
++		bool isNew, isExternal;
++		asCScriptFunction *funcDef = ReadFunction(isNew, false, true, true, &isExternal);
++		if( funcDef == 0 || !isNew || funcDef->funcdefType == 0 )
++		{
++			Error(TXT_INVALID_BYTECODE_d);
++			break;
++		}
++		funcDef->module = module;
++
++		asCFuncdefType *fdt = funcDef->funcdefType;
++		fdt->module = module;
++
++		module->AddFuncDef(fdt);
++		engine->funcDefs.PushLast(fdt);
++		defs.PushLast(fdt);
++		externals.PushLast(isExternal);
++
++		// Add the funcdef to the parentClass if this is a child funcdef. A class from another module has its own
++		if( fdt->parentClass && fdt->parentClass->module == module )
++			fdt->parentClass->childFuncDefs.PushLast(fdt);
++	}
++	readingFuncDefs = false;
++
++	// What was named must have been there
++	if( laterFuncDefs.GetLength() )
++	{
++		if( !error )
++		{
++			asCString msg;
++			msg.Format(TXT_OBJECT_TYPE_s_DOESNT_EXIST, laterFuncDefs[0].type->name.AddressOf());
++			engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, msg.AddressOf());
++			Error(TXT_INVALID_BYTECODE_d);
++		}
++		for( n = 0; n < laterFuncDefs.GetLength(); n++ )
++			laterFuncDefs[n].type->ReleaseInternal();
++		laterFuncDefs.SetLength(0);
++	}
++	if( error ) return;
++
++	// If there is an identical funcdef from another module then that is used instead
++	module->FindSharedFuncDefs(defs, found);
++	bool replaced = false;
++	for( n = 0; n < defs.GetLength(); n++ )
++	{
++		if( found[n] )
++		{
++			module->ReplaceFuncDef(defs[n], found[n]);
++			found[n]->AddRefInternal();
++			if( externals[n] )
++				module->m_externalTypes.PushLast(found[n]);
++			engine->funcDefs.RemoveValue(defs[n]);
++			savedFunctions[savedFunctions.IndexOf(defs[n]->funcdef)] = found[n]->funcdef;
++			replaced = true;
++		}
++		else if( externals[n] && !error )
++		{
++			asCString msg;
++			msg.Format(TXT_EXTERNAL_SHARED_s_NOT_FOUND, defs[n]->name.AddressOf());
++			engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, msg.AddressOf());
++			error = true;
++		}
++		else if( defs[n]->parentClass && defs[n]->parentClass->module != module )
++			defs[n]->parentClass->childFuncDefs.PushLast(defs[n]);
++	}
++	if( !replaced ) return;
++
++	for( n = 0; n < savedDataTypes.GetLength(); n++ )
++		savedDataTypes[n].SetTypeInfo(module->FindSharedType(savedDataTypes[n].GetTypeInfo(), defs, found));
++	for( n = 0; n < defs.GetLength(); n++ )
++		if( found[n] )
++		{
++			// The class has the one that was found
++			defs[n]->parentClass = 0;
++			defs[n]->ReleaseInternal();
++		}
++}
++
++// Zodiac (altered source)
++asCFuncdefType *asCReader::GetLaterFuncDef(const asCString &name, asSNameSpace *ns, asCObjectType *parentClass, bool take)
++{
++	for( asUINT n = 0; n < laterFuncDefs.GetLength(); n++ )
++		if( laterFuncDefs[n].type->name == name && laterFuncDefs[n].type->nameSpace == ns && laterFuncDefs[n].parentClass == parentClass )
++		{
++			asCFuncdefType *type = laterFuncDefs[n].type;
++			if( take )
++				laterFuncDefs.RemoveIndex(n);
++			return type;
++		}
++	if( take || !readingFuncDefs || error )
++		return 0;
++
++	asCScriptFunction *func = asNEW(asCScriptFunction)(engine, 0, asFUNC_FUNCDEF);
++	func->name      = name;
++	func->nameSpace = ns;
++	SLaterFuncDef later = {asNEW(asCFuncdefType)(engine, func), parentClass};
++	laterFuncDefs.PushLast(later);
++	return later.type;
++}
++
+ void asCReader::ReadUsedStringConstants()
+ {
+ 	TimeIt("asCReader::ReadUsedStringConstants");
+@@ -1475,8 +1512,22 @@ asCScriptFunction *asCReader::ReadFunction(bool &isNew, bool addToModule, bool a
+ 		if ((bits & 2) && isExternal)
+ 			*isExternal = true;
+
+-		// The asCFuncdefType constructor adds itself to the func->funcdefType member
+-		asCFuncdefType *fdt = asNEW(asCFuncdefType)(engine, func);
++		// Zodiac (altered source): the type is there already if an earlier funcdef or this one names it
++		asCFuncdefType *fdt = GetLaterFuncDef(func->name, func->nameSpace, parentClass, true);
++		if( fdt )
++		{
++			fdt->funcdef->funcdefType = 0;
++			fdt->funcdef->ReleaseInternal();
++			fdt->funcdef = func;
++			func->funcdefType = fdt;
++			if( func->IsShared() )
++				fdt->flags |= asOBJ_SHARED;
++		}
++		else
++		{
++			// The asCFuncdefType constructor adds itself to the func->funcdefType member
++			fdt = asNEW(asCFuncdefType)(engine, func);
++		}
+ 		fdt->parentClass = parentClass;
+ 	}
+
+@@ -2484,6 +2535,8 @@ asCTypeInfo* asCReader::ReadTypeInfo()
+ 			ot = module->GetType(typeName.AddressOf(), nameSpace);
+ 			if (!ot)
+ 				ot = engine->GetRegisteredType(typeName.AddressOf(), nameSpace);
++			if( !ot )
++				ot = GetLaterFuncDef(typeName, nameSpace, 0, false); // Zodiac (altered source)
+
+ 			if( ot == 0 )
+ 			{
+@@ -2525,6 +2578,8 @@ asCTypeInfo* asCReader::ReadTypeInfo()
+ 			if (parentClass->childFuncDefs[n]->name == typeName)
+ 				ot = parentClass->childFuncDefs[n];
+ 		}
++		if( ot == 0 )
++			ot = GetLaterFuncDef(typeName, 0, parentClass, false); // Zodiac (altered source)
+
+ 		if (ot == 0)
+ 		{
+diff --git a/angelscript/source/as_restore.h b/angelscript/source/as_restore.h
+--- a/angelscript/source/as_restore.h
++++ b/angelscript/source/as_restore.h
+@@ -81,6 +81,10 @@ protected:
+ 	asUINT             SanityCheck(asUINT val, asUINT max);
+ 	int                SanityCheck(int val, asUINT max);
+
++	// Zodiac (altered source): reads all funcdefs, and gives the type of one that is named before it is read
++	void            ReadFuncDefs();
++	asCFuncdefType *GetLaterFuncDef(const asCString &name, asSNameSpace *ns, asCObjectType *parentClass, bool take);
++
+ 	void ReadUsedTypeIds();
+ 	void ReadUsedFunctions();
+ 	void ReadUsedGlobalProps();
+@@ -120,6 +124,15 @@ protected:
+ 	};
+ 	asCArray<SObjProp> usedObjectProperties;
+
++	// Zodiac (altered source): the funcdefs that are named but not read yet, while the funcdefs are read
++	struct SLaterFuncDef
++	{
++		asCFuncdefType *type;
++		asCObjectType  *parentClass;
++	};
++	asCArray<SLaterFuncDef> laterFuncDefs;
++	bool                    readingFuncDefs;
++
+ 	asCMap<void*,bool>              existingShared;
+ 	asCMap<asCScriptFunction*,bool> dontTranslate;
+
