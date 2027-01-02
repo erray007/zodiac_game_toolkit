@@ -1,0 +1,40 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-constructor-argument.patch.
+
+An array of arrays, such as array<array<int>>, was garbage collected in a module loaded from bytecode also when it can never be part of a ring, and not
+in the same module compiled from source. Whether it is depends on the type of its elements. The reader asked for the outer type first, when every type
+still counts as garbage collected, and never for an inner one that the script does not use by itself. It asks in the order in which the types were made
+now, so the inner ones come first, as the builder does. The bytecode is the same.
+
+diff --git a/angelscript/source/as_restore.cpp b/angelscript/source/as_restore.cpp
+--- a/angelscript/source/as_restore.cpp
++++ b/angelscript/source/as_restore.cpp
+@@ -145,6 +145,7 @@
+ 	// responsible for cleaning up the partially loaded entities.
+
+ 	engine->deferValidationOfTemplateTypes = true;
++	const asUINT firstTemplateType = engine->templateInstanceTypes.GetLength(); // Zodiac (altered source)
+
+ 	unsigned long i, count;
+ 	asCScriptFunction* func;
+@@ -521,9 +522,18 @@
+ 	// Validate the template types
+ 	if( !error )
+ 	{
+-		for( i = 0; i < usedTypes.GetLength() && !error; i++ )
++		// Zodiac (altered source): those that were made here come first, in the order in which they were made. In it a type always stands behind
++		// its subtypes, whose flags its callback asks for, and no type is left out that is only a subtype
++		asCArray<asCTypeInfo*> templateTypes;
++		for( i = firstTemplateType; i < engine->templateInstanceTypes.GetLength(); i++ )
++			templateTypes.PushLast(engine->templateInstanceTypes[i]);
++		for( i = 0; i < usedTypes.GetLength(); i++ )
++			if( !templateTypes.Exists(usedTypes[i]) )
++				templateTypes.PushLast(usedTypes[i]);
++
++		for( i = 0; i < templateTypes.GetLength() && !error; i++ )
+ 		{
+-			asCObjectType *ot = CastToObjectType(usedTypes[i]);
++			asCObjectType *ot = CastToObjectType(templateTypes[i]);
+ 			if( !ot ||
+ 				!(ot->flags & asOBJ_TEMPLATE) ||
+ 				!ot->beh.templateCallback )

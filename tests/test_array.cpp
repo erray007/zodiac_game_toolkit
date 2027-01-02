@@ -491,6 +491,36 @@ CHECK_FALSE(collected("array<Fin@>"));
 CHECK(collected("array<Node@>"));
 }
 
+TEST_CASE("an array of arrays is garbage collected in a release as it is when the game runs from source")
+{
+// An array of arrays was given to the collector in a release whatever it held. It was made before it was known that the inner one cannot be in a ring.
+struct Expected{const char* declaration;bool is_collected;};
+for(const std::string source:{
+"final class fin{string name;}class node{}final class owner{array<array<fin>> rows;}array<array<array<int>>> cubes;array<array<node@>> nodes;array<array<fin>@> handles;array<owner> owners;void main(){array<array<string>> texts;}",
+"array<array<array<int>>> cubes;array<array<node@>> nodes;array<array<fin>@> handles;array<owner> owners;void main(){array<array<string>> texts;}final class fin{string name;}class node{}final class owner{array<array<fin>> rows;}"}){
+CAPTURE(source);
+ScriptFixture compiled;
+// An engine of its own, as a release has: array<array<int>> is one type for all modules of an engine.
+ScriptFixture loaded;
+asIScriptModule* const from_source=compiled.engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(from_source->AddScriptSection("test",source.c_str())>=0);
+REQUIRE(from_source->Build()>=0);
+zodiac_test::ByteCode saved;
+REQUIRE(from_source->SaveByteCode(&saved,true)>=0);
+asIScriptModule* const from_bytecode=loaded.engine->GetModule("test",asGM_ALWAYS_CREATE);
+REQUIRE(from_bytecode->LoadByteCode(&saved)>=0);
+for(const Expected& item:{Expected{"array<array<fin>>",false},Expected{"array<fin>",false},Expected{"owner",false},Expected{"array<owner>",false},Expected{"array<array<fin>@>",false},
+Expected{"array<array<array<int>>>",false},Expected{"array<array<int>>",false},Expected{"array<array<string>>",false},Expected{"array<node@>",true},Expected{"array<array<node@>>",true}}){
+CAPTURE(std::string(item.declaration));
+for(asIScriptModule* const module:{from_source,from_bytecode}){
+const asITypeInfo* const type=module->GetTypeInfoByDecl(item.declaration);
+REQUIRE(type!=nullptr);
+CHECK(((type->GetFlags()&asOBJ_GC)!=0)==item.is_collected);
+}
+}
+}
+}
+
 TEST_CASE("callback sorts are stable")
 {
 ScriptFixture fixture;
