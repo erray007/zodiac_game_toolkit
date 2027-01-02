@@ -1,0 +1,21 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-compared-void.patch.
+
+(@h).n is the member n of the object, as h.n is. But the compiler kept the mark of the @ on the member, so (@h).n + 1 was taken for a comparison of handles
+and (@g = h).n = 1 for an assignment of one, and neither compiled. (@h).m == other.m with members that are objects compared whether they are the same object
+instead of calling opEquals, with a warning.
+
+A member that is no handle has no such mark now. One that is a handle keeps it: (@h).m = other still sets the handle m, where h.m = other copies the object.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -15482,6 +15482,8 @@
+ 					ctx->type.dataType.MakeReference(true);
+ 					ctx->type.isVariable = false;
+ 					ctx->type.isTemporary = false;
++					if( !ctx->type.dataType.IsObjectHandle() )
++						ctx->type.isExplicitHandle = false; // Zodiac (altered source): (@h).n is h.n, no handle
+
+ 					if( (ctx->type.dataType.IsObject() || ctx->type.dataType.IsFuncdef()) && !ctx->type.dataType.IsObjectHandle() )
+ 					{

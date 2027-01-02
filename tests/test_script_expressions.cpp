@@ -41,6 +41,7 @@
 // - A condition with a handle assignment on both sides (cmake/patches/angelscript-assigned-condition.patch).
 // - An object that the destructor of its member keeps (cmake/patches/angelscript-kept-owner.patch).
 // - A comparison of a handle with the result of a void function, which is an error (cmake/patches/angelscript-compared-void.patch).
+// - A member of an object from a handle in parentheses (cmake/patches/angelscript-handle-member.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -3428,4 +3429,30 @@ for(const std::string code:{"bool r=@h<@h;","bool r=@h+@h;","bool r=@h&&null;","
 CAPTURE(code);
 CHECK(errors_of(types+code+"}").starts_with("3: Illegal operation on this datatype"));
 }
+}
+
+TEST_CASE("a member of an object from a handle in parentheses is the member, not a handle")
+{
+// "Both operands must be handles when comparing identity" and "Not a valid reference": the @ went on to the member.
+const std::string head=R"(
+class size{int w=1;string name="size";size(){}size(int k){w=k;}bool opEquals(const size&in o){return w==o.w;}int opCmp(const size&in o){return w-o.w;}}
+class part{int id;double d=1.5;bool b=true;string name="part";size s;size@ h=size(4);array<int> list={1,2};part(int k){id=k;}}
+part@ made(int k){return part(k);}
+void main(){part@ g=part(1);part@ h=part(2);part@ q=part(3);bool c=true;
+)";
+for(const std::string left:{"(@g=h)","(@h)","(@g=@h)","(c?@h:@g)","((@h))","(@g=(@h))"}){
+std::string code=R"(
+note(""+(L.id+q.id)+(L.id + 1)+(1+L.id)+(-L.id)+(L.id+L.id));
+L.id=9;note(""+h.id);L.id+=4;L.id++;++L.id;note(""+h.id);L.id=2;
+note(""+(L.d*2)+(L.id==2)+(L.id<1)+(L.b&&c)+(!L.b));
+L.name="new";L.name+="er";note(h.name+"!"+L.name+(L.name=="newer"));
+L.s=size(3);note(""+h.s.w+(L.s.w+1)+(L.s==q.s)+(L.s==size(3))+(L.s<size(4)));
+L.s.w=5;note(h.s.w+L.s.name);
+L.list[0]=8;L.list[1]++;note(""+(L.list[0]+1)+h.list[1]+L.list.length());
+note(""+(L.h.w+1)+(c?L.id:3));
+)";
+for(std::size_t at;(at=code.find("L."))!=std::string::npos;)code.replace(at,1,left);
+expect(head+code+"}","533-24 9 15 3truefalsetruefalse newer!newertrue 34falsetruetrue 5size 932 52");
+}
+expect(head+"note(\"\"+((@g=made(5)).id+q.id)+((@made(6)).id+1));(@g=made(5)).id=7;note(\"\"+g.id);}","87 7");
 }
