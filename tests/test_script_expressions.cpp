@@ -3005,6 +3005,33 @@ void test(){given v;v=gs[0];}
 void main(){gs[0].name="old";try{test();}catch{note(exception_info());}}
 )","-new -old no old");
 expect(head+"void main(){gs[0].name=\"old\";given v;given w;w=v=gs[0];note(v.name+w.name);}","from old gone from older olderolderer");
+// An object that is a member of a global one stays there, and is copied without a handle to it. Behind a handle or an element it can go.
+const std::string parts=R"(
+final class given{string name="new";given& opAssign(const given&in o){if(g_clear){g_clear=false;clear();}name=o.name+"er";return this;}~given(){name="gone";}}
+class inner{given g;given@ h=given();}
+class outer{int n;inner i;inner@ h=inner();array<given> a(1);given@ get_p() property{return h.g;}}
+final class derived:outer{given last;}
+bool g_clear=false;derived one;outer@ two=outer();derived other;namespace space{outer one;}
+void clear(){one.a.resize(0);@one.h=null;@one.i.h=null;@two=null;if(other.last.name=="other")one=other;}
+)";
+expect(parts+"void main(){one.last.name=\"old\";other.last.name=\"other\";g_clear=true;given v;v=one.last;note(v.name);}","othererer");
+struct Source{std::string text;bool is_held;};
+for(const Source& source:{
+Source{"one.last",false},Source{"one.i.g",false},Source{"space::one.i.g",false},
+Source{"one.i.h",true},Source{"one.h.g",true},Source{"two.i.g",true},Source{"one.a[0]",true},Source{"one.p",true},
+}){
+CAPTURE(source.text);
+const std::string script=parts+"void copy(){given v;v="+source.text+";note(v.name);}\nvoid main(){"+source.text+".name=\"old\";g_clear=true;copy();}";
+expect(script,"older");
+ScriptFixture fixture;
+asIScriptModule* const module=zodiac_test::compile_in_every_form(fixture.engine,fixture.messages,std::string(prelude)+script)[0];
+asUINT length=0;
+const asDWORD* const code=module->GetFunctionByDecl("void copy()")->GetByteCode(&length);
+bool is_held=false;
+for(asUINT at=0;at<length;at+=static_cast<asUINT>(asBCTypeSize[asBCInfo[*reinterpret_cast<const asBYTE*>(code+at)].type]))
+if(*reinterpret_cast<const asBYTE*>(code+at)==asBC_RefCpyV)is_held=true;
+CHECK(is_held==source.is_held);
+}
 }
 
 TEST_CASE("an output argument with an object that has a handle releases what it held")

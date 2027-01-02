@@ -6,13 +6,14 @@ or a copy constructor of its own, that function could empty the array and went o
 coroutine could do so.
 
 The compiler puts a handle to the source into a temporary variable for the call now, as it does for the argument of every other function with a const
-&in parameter. It does so only where one is missing. An object from a handle has one already, and a variable, also a global one, keeps its object. The
-copies that the engine makes itself hold both objects (angelscript-copied-objects.patch), so their bytecode is as it was.
+&in parameter. It does so only where one is missing. An object from a handle has one already, and a variable, also a global one, keeps its object and
+the objects that are members of it, as long as no handle, element or property is on the way to them. The copies that the engine makes itself hold both
+objects (angelscript-copied-objects.patch), so their bytecode is as it was.
 
 diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
 --- a/angelscript/source/as_compiler.cpp
 +++ b/angelscript/source/as_compiler.cpp
-@@ -2481,6 +2481,42 @@
+@@ -2481,6 +2481,62 @@
  	}
  }
 
@@ -27,10 +28,30 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
 +	if( type.isVariable || type.isTemporary || type.isRefSafe || type.dataType.IsObjectHandle() || !type.dataType.SupportHandles() )
 +		return 0;
 +
-+	// The object of a global variable that is no handle stays there
++	// The object of a global variable that is no handle stays there (only such a variable is checked), and so do the members of a script object that are
++	// objects and no handles. They are made with it, and assigning one changes the object that is there
 +	asCByteInstruction *instr = arg->bc.GetFirstInstr();
-+	if( instr && instr->op == asBC_PGA && instr->next && instr->next->op == asBC_ChkRefS && instr->next->next && instr->next->next->next == 0 )
-+		return 0;
++	if( instr && instr->op == asBC_PGA && instr->next && instr->next->op == asBC_ChkRefS )
++	{
++		instr = instr->next->next;
++		if( instr && instr->op == asBC_RDSPtr )
++			instr = instr->next;
++		while( instr && instr->op == asBC_ADDSi )
++		{
++			asCObjectType *owner = CastToObjectType(engine->GetDataTypeFromTypeId(*(int*)ARG_DW(instr->arg)).GetTypeInfo());
++			const asCObjectProperty *member = 0;
++			for( asUINT n = 0; owner && (owner->flags & asOBJ_SCRIPT_OBJECT) && n < owner->properties.GetLength(); n++ )
++				if( owner->properties[n]->byteOffset == instr->wArg[0] )
++					member = owner->properties[n];
++			if( member == 0 || !member->type.IsObject() || member->type.IsObjectHandle() )
++				break;
++			instr = instr->next;
++			if( instr && instr->op == asBC_RDSPtr )
++				instr = instr->next;
++		}
++		if( instr == 0 )
++			return 0;
++	}
 +
 +	asCDataType dt = type.dataType;
 +	dt.MakeHandle(true);
@@ -55,7 +76,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  int asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCExprContext *> &args)
  {
  	// When a match has been found, compile the final byte code using correct parameter types
-@@ -2498,6 +2534,8 @@
+@@ -2498,6 +2554,8 @@
  		makingCopy = true;
 
  	KeepArgumentsApart(descr, args); // Zodiac (altered source)

@@ -8,7 +8,7 @@ and stopped a debug build of the engine with an assertion. The expression now en
 diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
 --- a/angelscript/source/as_compiler.cpp
 +++ b/angelscript/source/as_compiler.cpp
-@@ -13702,10 +13702,12 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
+@@ -13722,10 +13722,12 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
  			// Add the default values for arguments not explicitly supplied
  			int r = CompileDefaultAndNamedArgs(node, args, funcs[0], CastToObjectType(dt.GetTypeInfo()), &namedArgs);
 
@@ -23,7 +23,7 @@ diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler
  				if (!(dt.GetTypeInfo()->flags & asOBJ_REF))
  				{
  					// The constructor doesn't return anything,
-@@ -13719,7 +13721,10 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
+@@ -13739,7 +13741,10 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
  				MergeExprBytecodeAndType(ctx, &tempCtx);
  			}
  			else

@@ -14,7 +14,7 @@ the object itself, and no destructor can change it.
 diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
 --- a/angelscript/source/as_compiler.cpp
 +++ b/angelscript/source/as_compiler.cpp
-@@ -10671,7 +10671,19 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+@@ -10691,7 +10691,19 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
 
  			PerformAssignment(&lctx->type, &rctx->type, &ctx->bc, opNode);
 
