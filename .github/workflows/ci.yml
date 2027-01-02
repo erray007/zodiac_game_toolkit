@@ -453,6 +453,7 @@ jobs:
       #   angelscript-output-arguments.patch, angelscript-constructed-value.patch, angelscript-property-object.patch,
       #   angelscript-property-index.patch, angelscript-method-object.patch and angelscript-handle-comparison.patch).
       # - test_loop, whose coroutines are started, cancelled and cleaned up from callbacks and destructors, also at random.
+      # - test_on_exit, whose scripts run on_exit late in the clean-up, after a return, an exit, a crash or a stop from outside.
       # - test_watchdog, whose second thread interrupts scripts and contexts that come and go.
       # - test_window, which starts and ends SDL again and again on its dummy driver.
       # - test_input, whose keys and texts come in bursts, broken and out of order.
@@ -471,8 +472,8 @@ jobs:
           deps="$PWD/.deps/linux-debug"
           lld=$(command -v ld.lld-18)
           .tools/cmake/bin/cmake --preset linux-debug -B build/asan "-DFETCHCONTENT_SOURCE_DIR_SDL3=$deps/sdl3-src" -DZODIAC_TEST_HOOKS=ON "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld --ld-path=$lld -nostdlib++ -static-libgcc -fsanitize=address" "-DFETCHCONTENT_BASE_DIR=$PWD/build/asan/_deps" "-DFETCHCONTENT_SOURCE_DIR_ANGELSCRIPT_SDK=$deps/angelscript_sdk-src" "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$deps/doctest-src" "-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=$deps/tomlplusplus-src" "-DFETCHCONTENT_SOURCE_DIR_MONOCYPHER=$deps/monocypher-src" "-DFETCHCONTENT_SOURCE_DIR_HACL_PACKAGES=$deps/hacl_packages-src"
-          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_caught_exceptions test_script_expressions test_stopped_scripts test_loop test_watchdog test_window test_input test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding test_native_calls
-          for test in test_nested_exceptions test_caught_exceptions test_script_expressions test_stopped_scripts test_loop test_watchdog test_window test_input test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding test_native_calls; do
+          .tools/cmake/bin/cmake --build build/asan --target test_nested_exceptions test_caught_exceptions test_script_expressions test_stopped_scripts test_loop test_on_exit test_watchdog test_window test_input test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding test_native_calls
+          for test in test_nested_exceptions test_caught_exceptions test_script_expressions test_stopped_scripts test_loop test_on_exit test_watchdog test_window test_input test_engine_memory test_array test_dictionary test_pack test_pack_mount test_vfs test_files test_elevation test_payload test_host test_string_binding test_native_calls; do
             echo "== $test"
             build/asan/tests/$test | tee "asan-$test.txt"
             [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "::error::$test failed under AddressSanitizer"; exit 1; }
@@ -746,7 +747,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "hello.exe failed with exit code $LASTEXITCODE" }
           $size = (Get-Item -LiteralPath $hello).Length
           "hello.exe ran and exited with 0. Size: $size bytes."
-          # Size gate (spec 8.9): a core-only hello world release is at most 8 MB.
+          # Size gate (the kit design's 8.9 with 5 MB, raised by the game loop design's section 5): a core-only hello world release is at most 8 MB.
           if ($size -gt 8MB) { throw "hello.exe is $size bytes, more than the 8 MB limit" }
           # The test hooks (ZODIAC_TEST_HOOKS) never reach a game: its executable holds the core (serialize()'s header) but not the
           # seed hook's environment variable.
