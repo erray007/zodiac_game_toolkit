@@ -512,7 +512,7 @@ What was found before it:
 2. Then `on_exit` and the stop from outside, also a task of its own, before Task 5.
 3. Then the leak of an array handed to a plugin's native function, a small task of its own, before Task 5.
 
-## An array handed to a plugin's function by handle (being done, before Task 5)
+## An array handed to a plugin's function by handle (done, before Task 5)
 
 The leak is real. 20 000 calls of a plugin's function with an `array<string>@` keep 20 000 references: 240 bytes per call for a small array made for the call. The same for the kit's other types (`dictionary@` about 1 668 bytes, `file@` 144), also when the function raises. `@+` and `&in` do not leak.
 
@@ -592,7 +592,7 @@ Found, not fixed, different causes:
 - A function that sets its result with `ret_array` or `ret_object` and then raises leaks the result when the script catches the exception; a debug engine stops on an assertion.
 - `array<string>@ &in` can be registered, but the plugin gets the address of the handle instead of the array and reads wrong memory.
 
-## Task 5, the keyboard (written, being reviewed)
+## Task 5, the keyboard (done)
 
 6826d58, the nits of the last review: CI 52482809976 is green on every job.
 
@@ -945,7 +945,7 @@ CI run 53218066724 on a1e3470 is green: 55 of 55 on Linux, 63 and 65 on Windows,
 
 The job that reached its limit: `test_find_string_layout` is not the cause, since it cannot run for more than about 42 s. ctest stops a test after 25 minutes, or 60 for `build_e2e`, so no single hanging test explains it either. The cause stays unknown. The step has a limit of 90 minutes of its own now, so that its logs are uploaded if it happens again.
 
-Recorded without a fix, older and rare: `h i(g);` and `h(g)` use freed memory when the copy constructor of a member drops `g`, and so does a function with an `h&inout` parameter that drops the caller's only handle; `f((@g=v(5)))` uses freed memory when the destructor of the replaced object sets `g` again; an object that a destructor puts into a global handle while its module unloads can leak; `if(c){super(1);return;} super(2);` is refused, as in 2.39.0.
+Recorded without a fix, older and called rare here, which was wrong for the `&inout` case: with coroutines an ordinary game reaches it, see "The review of the whole branch". `h i(g);` and `h(g)` use freed memory when the copy constructor of a member drops `g`, and so does a function with an `h&inout` parameter that drops the caller's only handle; `f((@g=v(5)))` uses freed memory when the destructor of the replaced object sets `g` again; an object that a destructor puts into a global handle while its module unloads can leak; `if(c){super(1);return;} super(2);` is refused, as in 2.39.0.
 
 Found by the implementer, part of the same question: the compiler forgets that the first path of an `if` with an `else` read a member, when neither path initializes it, so a later assignment is still taken for its initialization. `int k=5;` read there gives 0, an object ends in "Null pointer access". Not fixed, separate: with `if(c){return;}else{}` before the first assignment, a member is never made when `c` is true.
 
@@ -970,6 +970,22 @@ What the example showed, for the owner to decide, nothing changed:
 - `while(true)` at the end of a function that returns a value needs a `return` behind it, or it does not compile.
 - Each game writes its own menu and text entry, and typed text needs `clear_input` before and after it. A ready menu and text field could take that over.
 - The order of typed text and Backspace within one round is lost. At 5 ms a round that matters only when the game stalls.
+
+CI run 53230594523 on 6464e93 is green: 56 of 56 on Linux, 64 and 66 on Windows, geometric mean 0.7722, hello.exe 4,721,152 bytes, loop_demo.exe 4,725,760 bytes. The idle `wait(5)` loop of 5 s took 21 ms of processor time on Linux, and on Windows 47 ms as a release and 16 ms with `zodiac run`.
+
+Review of a1e3470..6464e93: ready, no critical or important finding. Two minor ones and two nits, fixed in b7030b1 to b9e65bc and not reviewed yet: the manual's command worked only in the kit's own folder; the play-through did not notice five changes to the example; a hung game would have blocked the Windows test for 25 minutes; the size shown on Linux was not that of a game.
+
+## The review of the whole branch
+
+Three reviewers, 8773efe..6464e93, each with one part.
+
+- **Tests, documentation, CI, packaging:** ready. Seven minor findings and seven nits. Fixed in aed6390 to 6886f97, not reviewed yet: `releases.md` tells which licence texts a shipped game needs; the design has the later decisions; the list of patches in `THIRD_PARTY_LICENSES` has one line per patch; the order of global variables is documented; `test_on_exit` runs under AddressSanitizer in CI (18 of 18 clean before it was added). Left: actions are pinned by major tag; README and CONTRIBUTING do not say that a Linux build needs lld and the LLVM tools.
+- **The engine's C++:** not ready. Important: an object passed by handle to an `&inout` parameter is not kept alive, so a `wait()` in the called function lets another coroutine drop it, and the game crashes. Minor: the same for the source of a copy from an `array<T>` while the script's `opAssign` or copy constructor waits. Nit: one relaxed read in `scheduler.cpp`. Clean: 160 stops at random times, each with exactly one `on_exit`; 5.7 million coroutines in 40 s without a window at 8.7 MB; all on Linux.
+- **The AngelScript patches, read as one change:** they do not contradict each other, and nothing got worse. Important, older than the branch: calling what a virtual property gives crashes when the property has an index or stands in parentheses, as in `on[0](5)`.
+
+The two important findings, the minor one and the nit about the engine are being fixed, together with two tests whose wall-clock limits fail on a busy machine ("concurrent random reads" in `test_pack_mount`, one in `test_watchdog`).
+
+For the owner to decide: whether `zodiac build` should copy the licence texts into the release folder by itself.
 
 ## After the plan
 
