@@ -1023,6 +1023,21 @@ Measured by the implementer on Linux at the last commit: 56 of 56 in debug and i
 
 Found on the way, all older, being fixed next: `c?(@a=l):(@b=l)` with local variables crashes; a crash at the end of a game when a member of a global object has a destructor that reads a member declared later; a member's destructor that takes a handle to its global owner while that is destroyed; `f() is g` with a void `f()` stops a debug build; three forms such as `(@h).id+1` are refused with misleading errors; `test_release_has_no_watchdog` fails with CMake 3.28.
 
+2027-01-02, these are fixed too, with five more patches (73 in all), and go to CI and a review of their own:
+
+- A member that was destroyed is gone for the destructors of the members before it: `Null pointer access`, where 232 of 304 test scripts crashed.
+- A condition with a handle assignment on both sides gives the object. `(c?(@a=l):(@b=l))=d` is a compile error; it always failed when it ran.
+- An object that a destructor of its members keeps stays, without its members, until the last handle to it goes.
+- A comparison of handles ends after an error in it, so a debug build of the engine goes on.
+- `(@h).n` is the member `n` and no handle. One result changes: `(@h).o==q.o` with members that are objects calls `opEquals`; it asked before whether both are the same object, and warned.
+- The check scripts of the tests work with CMake 3.25 to 4.5.
+
+Measured by the implementer on Linux at the last commit: 56 of 56 in debug and in release; 15 test programs, 53,820 ways of passing and copying and 467 generated scripts under AddressSanitizer with nothing new; the gate against f86db4d passes with geometric mean 1.0035, in one run; creating and destroying script objects within 3 % of 1ad98e2; 140 s without a window at 17.5 to 18.0 MB, no growth. Windows was compiled only.
+
+Known and left: an object is never released when a member's destructor puts it, at the end of a game, into a handle of the same object that is declared later. It crashed before.
+
+For the owner to decide, all older: `~T(){@own.t=null;}` at the end of a game uses freed memory when `t` in the global object `own` holds the object that is being destroyed. Clearing the handle first would cure it; a destructor that reads `own.t` there would then find null, as it does while the game runs, and not itself. `(@h).m=other` with a handle member `m` sets the handle, where `h.m=other` copies the object. `(c?(s="x"):(t="y"))="z"` with strings changes neither `s` nor `t`, without an error.
+
 For the owner to decide: `c.cb(1)` on a const object calls a get accessor that is not const, while `(c.cb)(1)` is an error.
 
 For the owner to decide: whether `zodiac build` should copy the licence texts into the release folder by itself.
