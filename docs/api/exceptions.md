@@ -33,7 +33,7 @@ When a `catch` block begins, the variables of the `try` block are gone: their ob
 
 [exit](loop.md#exit) is no exception: `try` cannot catch it, and no `catch` block begins because of it.
 
-An exception nobody catches ends `main()`. The game then reports `<script>:<line>: runtime error: <text>`, followed by one line per function on the call stack, `  at <function> (<script>:<line>)`, and exits with code 1. When a class's constructor throws while Zodiac creates an array with a length, as in `array<Enemy> enemies(2)`, the first line names only the main script, without a line number, and the call stack below it shows where the array was created. A release built with `[build] strip_debug_info` cannot name lines: it reports ` (line unknown)` after the text.
+An exception nobody catches ends `main()`. The game then reports `<script>:<line>: runtime error: <text>`, followed by one line per function on the call stack, `  at <function> (<script>:<line>)`, and exits with code 1. When a class's constructor throws while Zodiac creates an array with a length, as in `array<Enemy> enemies(2)`, the first line names only the main script, without a line number, and the call stack below it shows where the array was created. That call stack then begins with the line `  at $fact`, which names no place in your script: it is Zodiac's own step that makes the object. The line below it is the one to look at. A release built with `[build] strip_debug_info` cannot name lines: it reports ` (line unknown)` after the text.
 
 In a [coroutine](loop.md#when-a-coroutine-crashes), an exception nobody catches is reported in the same way, but ends only that coroutine; the game goes on.
 
