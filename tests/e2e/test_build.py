@@ -25,7 +25,7 @@ SCRIPT_FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "scripts
 # and the kit ships no test modules, so these cannot be built. Every other fixture takes part in the identity test.
 FIXTURES_NEEDING_TEST_MODULES = {"holds_plugin_object"}
 # The fixtures that build; the identity test fails if this set changes, so a fixture can never drop out of it silently.
-BUILDABLE_FIXTURES = {"blood_bath_style", "int_main", "non_ascii_include", "runtime_error", "uses_module", "void_main"}
+BUILDABLE_FIXTURES = {"blood_bath_style", "int_main", "later_funcdefs", "non_ascii_include", "runtime_error", "uses_module", "void_main"}
 SIZE_LIMIT = 8388608
 KEY_CREATED = "created .zodiac/pack.key; back it up, later builds and patches need it"
 TRAILER_MAGIC = b"ZDTRAIL1"

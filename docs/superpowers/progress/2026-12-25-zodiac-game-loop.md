@@ -1019,6 +1019,8 @@ Measured on Windows: `gate-replica` 53263755383 on e859de3 against main has all 
 
 Measured by the implementer on Linux at the last commit: 56 of 56 in debug and in release; 14 test programs, 467 generated scripts and the reviewers' scripts under AddressSanitizer without a fault, except 12 cases that stop on the older assertion below; the gate against 1ad98e2 passes, geometric mean 0.9901, which means no change; 150 s without a window flat at 17.1 to 17.2 MB. One commit earlier: 100 s of the same from bytecode, flat at 15.9 MB. The full set of 52,884 ways of passing and copying last ran on the third commit. Windows was compiled only.
 
+`gate-replica` 53294864036 on 1755390 against main: all eight Windows machines (six EPYC 7763, two EPYC 9V45) within every limit, geometric mean 0.7533 to 0.7876. CI run 53294865584 on the same commit: 56 of 56 on Linux, one failure on Windows, so the release build was not tested. The game with funcdefs declared later was built and ran there as in `zodiac run`, but `test_identity_with_run` lists the fixtures that build, and the new one was missing in that list. Added.
+
 Found on the way, all older, being fixed next: `c?(@a=l):(@b=l)` with local variables crashes; a crash at the end of a game when a member of a global object has a destructor that reads a member declared later; a member's destructor that takes a handle to its global owner while that is destroyed; `f() is g` with a void `f()` stops a debug build; three forms such as `(@h).id+1` are refused with misleading errors; `test_release_has_no_watchdog` fails with CMake 3.28.
 
 For the owner to decide: `c.cb(1)` on a const object calls a get accessor that is not const, while `(c.cb)(1)` is an error.
