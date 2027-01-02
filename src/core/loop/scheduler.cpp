@@ -118,7 +118,7 @@ asInterruptScripts(interrupted);
 
 bool Scheduler::ended() noexcept
 {
-if(phase_==Phase::running&&stop_requested_.load(std::memory_order_relaxed)){
+if(phase_==Phase::running&&stop_requested_.load()){
 phase_=Phase::over;
 exited_=true;
 stopped_=true;
