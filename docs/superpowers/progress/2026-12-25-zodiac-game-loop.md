@@ -1044,6 +1044,12 @@ The hunt for older faults of AngelScript ends here, as the owner wants the plan 
 
 CI run 53309921423 on 01c5a32, with the six older faults fixed, is green on Linux, on Windows, for the release build and on the clean machine. `gate-replica` 53309919490 on the same commit against main: all eight Windows machines within every limit, geometric mean 0.7229 to 0.7969, one of them a Xeon Platinum 8573C.
 
+CI run 53319406826 on 8be43ef, with the end of a game as it is now, is green on all jobs, geometric mean 0.7560. `gate-replica` 53319404373 on the same commit: all eight Windows machines within every limit, 0.7348 to 0.7949.
+
+The last review of e0c1c71..8be43ef: both reviewers say ready, nothing that this branch broke. 1,072 and about 6,700 random ends of games gave no crash and no destructor that ran twice; memory without a window stays at 7 to 8 MB over 150 s. One serious fault was found that is older than the branch: making a function handle to a method, as in `callback(target.hit)`, lets the garbage collector run a step before the object is held, and a destructor that clears `target` in that step leaves the handle with freed memory. It is fixed before the merge.
+
+Left as they are, both minor: a destructor that makes two new objects in two members each time it runs, without an end, keeps a game from closing (`loop.md` says so now); in about 1 of 600 random endings an object is left because the collector stops when a collection leaves more objects than the one before.
+
 For the owner to decide, all older: `~T(){@own.t=null;}` at the end of a game uses freed memory when `t` in the global object `own` holds the object that is being destroyed. Clearing the handle first would cure it; a destructor that reads `own.t` there would then find null, as it does while the game runs, and not itself. `(@h).m=other` with a handle member `m` sets the handle, where `h.m=other` copies the object. `(c?(s="x"):(t="y"))="z"` with strings changes neither `s` nor `t`, without an error.
 
 For the owner to decide: `c.cb(1)` on a const object calls a get accessor that is not const, while `(c.cb)(1)` is an error.

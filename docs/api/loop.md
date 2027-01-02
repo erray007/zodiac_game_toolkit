@@ -633,7 +633,7 @@ However a game ends, it cleans up in this order:
 
 The destructors of these objects run, so an object can also save what it holds in its destructor. None of them can wait. In all but the first step they cannot start a coroutine any more either, and `exit` stops only the destructor that calls it. A destructor should not use the global array or dictionary that its own object is in: when the objects in global variables go, such an array is empty or gone already, and a dictionary is gone. Using one that is gone throws `Null pointer access`.
 
-What such a destructor puts into a global variable goes as well, after the others, and its own destructor runs. That may put something there in turn, up to about a hundred times. Zodiac gives up earlier if this takes longer than half a second, or if the destructors make more and more objects. What is left then is never destroyed. Zodiac can print a warning about `an external reference to an object` or an error that it `cannot destroy an object`, but the exit code stays as it is.
+What such a destructor puts into a global variable goes as well, after the others, and its own destructor runs. That may put something there in turn, up to about a hundred times. Zodiac gives up earlier if this takes longer than half a second, or if the destructors make more and more objects. What is left then is never destroyed. It can only give up between two rounds: a destructor that creates two or more new objects each time it runs, without an end, can keep the game from closing. Zodiac can print a warning about `an external reference to an object` or an error that it `cannot destroy an object`, but the exit code stays as it is.
 
 ```angelscript
 class Session
