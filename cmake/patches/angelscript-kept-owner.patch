@@ -1,0 +1,117 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-assigned-condition.patch.
+
+When the object in a global variable goes, the destructors of its members can still reach it through that variable and keep a handle to it. The object was
+freed all the same, so the handle led to freed memory, and a debug build of the engine stopped.
+
+An object that has a handle to it once its members are gone stays until the last of those handles goes. Its own destructor has run by then and does not run
+again. Its numbers are as they were, its handles are null, and using another member gives "Null pointer access". The engine's error about an object that
+is "being resurrected illegally" is still there. Nothing changes for an object that nobody keeps, apart from one look at its count, and the object is no
+larger.
+
+The destruction of the members is a function of its own for that, outside the C++ destructor.
+
+diff --git a/angelscript/source/as_scriptobject.cpp b/angelscript/source/as_scriptobject.cpp
+--- a/angelscript/source/as_scriptobject.cpp
++++ b/angelscript/source/as_scriptobject.cpp
+@@ -351,6 +351,7 @@
+ 	objType = ot;
+ 	objType->AddRef();
+ 	isDestructCalled = false;
++	isKept = false; // Zodiac (altered source)
+ 	extra = 0;
+ 	hasRefCountReachedZero = false;
+ 	asAddHeldMemory(objType->size); // Zodiac (altered source)
+@@ -404,8 +405,17 @@
+ 	}
+ }
+
+-void asCScriptObject::Destruct()
+-{
++void asCScriptObject::Destruct(bool wasKept)
++{
++	// Zodiac (altered source): the destructor of a member can put a handle to this object somewhere. The object, without its members, then stays
++	// until that handle goes
++	DestroyMembers(wasKept);
++	if( refCount.get() != 0 )
++	{
++		isKept = true;
++		return;
++	}
++
+ 	// Call the destructor, which will also call the GCObject's destructor
+ 	this->~asCScriptObject();
+
+@@ -419,7 +429,8 @@
+ #endif
+ }
+
+-asCScriptObject::~asCScriptObject()
++// Zodiac (altered source)
++void asCScriptObject::DestroyMembers(bool wasKept)
+ {
+ 	if( extra )
+ 	{
+@@ -444,6 +455,7 @@
+ 		}
+
+ 		asDELETE(extra, SExtra);
++		extra = 0;
+ 	}
+
+ 	// The engine pointer should be available from the objectType
+@@ -482,7 +494,7 @@
+ 					asASSERT( propType->flags & asOBJ_POD );
+
+ 					void *ptr = (void**)(((char*)this) + prop->byteOffset);
+-					if( propType->beh.destruct )
++					if( propType->beh.destruct && !wasKept )
+ 						engine->CallObjectMethod(ptr, propType->beh.destruct);
+ 				}
+ 			}
+@@ -499,6 +511,10 @@
+ 		}
+ 	}
+
++}
++
++asCScriptObject::~asCScriptObject()
++{
+ 	asAddHeldMemory(-asINT64(objType->size)); // Zodiac (altered source)
+ 	objType->Release();
+ 	objType = 0;
+@@ -667,6 +683,12 @@
+
+ 			// This cast is OK since we are the last reference
+ 			const_cast<asCScriptObject*>(this)->Destruct();
++		}
++		// Zodiac (altered source): the last handle that the destructor of a member took
++		else if( isKept )
++		{
++			isKept = false;
++			const_cast<asCScriptObject*>(this)->Destruct(true);
+ 		}
+ 		return 0;
+ 	}
+diff --git a/angelscript/source/as_scriptobject.h b/angelscript/source/as_scriptobject.h
+--- a/angelscript/source/as_scriptobject.h
++++ b/angelscript/source/as_scriptobject.h
+@@ -112,7 +112,9 @@
+ 	asCScriptObject &operator=(const asCScriptObject &other) = delete;
+
+ 	// GC methods
+-	void Destruct();
++	// Zodiac (altered source): wasKept for an object whose members are gone already
++	void Destruct(bool wasKept = false);
++	void DestroyMembers(bool wasKept);
+ 	int  GetRefCount();
+ 	void SetFlag();
+ 	bool GetFlag();
+@@ -149,6 +151,7 @@
+ 	mutable asBYTE    gcFlag:1;
+ 	mutable asBYTE    hasRefCountReachedZero:1;
+ 	bool              isDestructCalled;
++	mutable bool      isKept; // Zodiac (altered source): the members are gone, but there is a handle to the object
+
+ 	// Most script classes instances won't have neither the weakRefFlags nor
+ 	// userData so we only allocate this if requested. Even when used it is

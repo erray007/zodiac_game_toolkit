@@ -39,6 +39,7 @@
 // - An argument that a constructor cannot take, which is one error (cmake/patches/angelscript-constructor-argument.patch).
 // - A member that is gone when the destructor of an earlier one reads it (cmake/patches/angelscript-cleared-member.patch).
 // - A condition with a handle assignment on both sides (cmake/patches/angelscript-assigned-condition.patch).
+// - An object that the destructor of its member keeps (cmake/patches/angelscript-kept-owner.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -3379,4 +3380,34 @@ expect(head+"void main(){bool c=true;part@ l=part(5);part@ a=part(1);part@ b=par
 "string s=\"s\";string t=\"t\";(c?s:t)+=\"z\";note(s+t);}","5 7,9 szt");
 // The value of such a condition is no place, so nothing can be assigned to it. This compiled, and failed when it ran.
 CHECK(errors_of("class part{}\nvoid main(){bool c=true;part@ a;part@ b;part@ l=part();(c?(@a=l):(@b=l))=part();}")=="2: Expression is not an l-value");
+}
+
+TEST_CASE("an object that the destructor of its member keeps stays, without its members, as long as it is kept")
+{
+// It was freed all the same, and the handle led to freed memory. Its own destructor runs once, before those of its members.
+const std::string types="final class item{int k=4;~item(){say(\"item\");}}final class member{~member(){say(\"member\");USE}}\n"
+"final class owner{string early=\"a text that does not fit into the string itself\";item@ other;MEMBER int number=7;~owner(){say(\"owner\");}string both(){return \"\"+number+early;}}\n";
+const auto script=[&](const std::string& member,const std::string& use,const std::string& variables){
+std::string text=types;
+text.replace(text.find("MEMBER"),6,member);
+text.replace(text.find("USE"),3,use);
+return said_until_the_end(text+"final class last{~last(){say(keep is null?\"null\":\"\"+keep.number);try{say(keep.both());}catch{say(exception_info());}@keep=null;say(\"gone\");}}\n"+variables+"void main(){}");
+};
+// Global variables go in the order of their declaration, so the destructor of one_last sees what is left.
+const std::string variables="owner one;last one_last;owner@ keep;";
+CHECK(script("member m;","@keep=one;",variables)=="owner member 7 Null pointer access gone");
+CHECK(script("array<member> m(2);","@keep=one;",variables)=="owner member member 7 Null pointer access gone");
+CHECK(script("member@ m=member();","@keep=one;",variables)=="owner member 7 Null pointer access gone");
+// A handle that it gets then goes with the members declared before this one, or else with the object.
+CHECK(script("member m;","@keep=one;@keep.other=item();",variables)=="owner member item 7 Null pointer access gone");
+CHECK(script("member m;item@ later;","@keep=one;@keep.later=item();",variables)=="owner member 7 Null pointer access item gone");
+// Kept and let go before the end of the destructor, for a moment only, and by several handles.
+CHECK(script("member m;","@keep=one;@keep=null;",variables)=="owner member null Null pointer access gone");
+CHECK(script("member m;","owner@ o=one;say(\"\"+o.number);",variables)=="owner member 7 null Null pointer access gone");
+CHECK(script("member m;","@keep=one;@more=keep;",variables+"owner@ more;")=="owner member 7 Null pointer access gone");
+CHECK(script("member m;","@keep=one;all.insert_last(keep);",variables+"array<owner@> all;")=="owner member 7 Null pointer access gone");
+// In a variable that is declared earlier.
+CHECK(script("member m;","@keep=one;","owner@ keep;owner one;")=="owner member");
+// As a member of another object.
+CHECK(script("member m;","@keep=all.one;","final class house{owner one;}house all;last one_last;owner@ keep;")=="owner member 7 Null pointer access gone");
 }
