@@ -36,6 +36,7 @@
 // - The call of what a virtual property gives (cmake/patches/angelscript-called-property.patch).
 // - A funcdef that names itself or one declared later (cmake/patches/angelscript-later-funcdef.patch).
 // - The use of what a handle assignment gives (cmake/patches/angelscript-used-assignment.patch).
+// - An argument that a constructor cannot take, which is one error (cmake/patches/angelscript-constructor-argument.patch).
 // Each script runs from source, from bytecode and from bytecode without debug info, as a release has it, with and without the engine's line cues.
 // CI also runs this test under AddressSanitizer (ci.yml).
 #include "script_fixture.hpp"
@@ -2887,6 +2888,19 @@ TEST_CASE("an error in an argument that is an assignment in parentheses is at it
 const std::string types="class thing{thing(int k){}}class user{user(const thing&in t){}}void use(const thing&in t){}\nvoid main(){thing@ h;\n";
 const std::string message="3: Can't implicitly convert from 'thing@const' to 'const thing&'.";
 for(const std::string code:{"user((@h=thing(1)));","user u((@h=thing(1)));","use((@h=thing(1)));","use(t:(@h=thing(1)));","use(((@h=thing(1))));","use(@h=thing(1));"})CHECK(errors_of(types+code+"}")==message);
+}
+
+TEST_CASE("an object whose constructor cannot take the argument is one error")
+{
+// The expression went on without a type, which gave a second error about an unrecognized token, and stopped a debug build of the engine.
+const std::string types="class thing{int n;thing(){}thing(const thing&in t){}thing(int k){}}\nthing@ h;void use(thing@ t){}bool b=true;void main(){thing@ l;\n";
+const std::string message="3: Can't implicitly convert from 'thing@const' to 'const thing&'.";
+for(const std::string code:{"thing((@l=h));","thing@ m=thing((@l=h));","@l=thing((@l=h));","thing m=thing((@l=h));","thing m(thing((@l=h)));","use(thing((@l=h)));","thing(thing((@l=h)));",
+"thing((@l=h)).n=2;","int k=thing((@l=h)).n+1;","if(thing((@l=h)) is null){}","@l=b?thing((@l=h)):thing();","array<thing> m={thing((@l=h))};","thing(t:(@l=h));"})CHECK(errors_of(types+code+"}")==message);
+CHECK(errors_of("class thing{thing(const thing&in t){}}\nthing@ h;thing@ give(){thing@ l;\nreturn thing((@l=h));}\nthing@ g=thing((@h=h));void main(){}")==
+"4: Can't implicitly convert from 'thing@const' to 'const thing&'.\n"+message);
+// Other errors are all there.
+CHECK(errors_of(types+"thing m=thing((@l=h));m=missing;\nuse(thing((@l=h)));use(yes());}").starts_with(message+"\n3: No matching symbol 'missing'\n4"+message.substr(1)+"\n4: No matching signatures to 'use(bool)'\n"));
 }
 
 TEST_CASE("an object from a handle lives while a function that takes it by &inout runs")

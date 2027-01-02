@@ -1,0 +1,36 @@
+Zodiac's change to AngelScript 2.39.0 (altered source, zlib licence term 2; listed in THIRD_PARTY_LICENSES).
+Applied by cmake/ZodiacApplyPatch.cmake to the fetched SDK (cmake/Dependencies.cmake) after angelscript-used-assignment.patch.
+
+When the argument of a constructor could not be converted to the type of its parameter, as in thing((@h = other)) with a constructor that takes a
+const thing &in, the compiler gave the error and went on with an expression that had no type. That gave further errors about an "<unrecognized token>",
+and stopped a debug build of the engine with an assertion. The expression now ends with the first error, as a call of a function does.
+
+diff --git a/angelscript/source/as_compiler.cpp b/angelscript/source/as_compiler.cpp
+--- a/angelscript/source/as_compiler.cpp
++++ b/angelscript/source/as_compiler.cpp
+@@ -13702,10 +13702,12 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
+ 			// Add the default values for arguments not explicitly supplied
+ 			int r = CompileDefaultAndNamedArgs(node, args, funcs[0], CastToObjectType(dt.GetTypeInfo()), &namedArgs);
+
++			// Zodiac (altered source): a call whose argument can't be converted has no type. Its error is the only one, as with other calls
+ 			if( r == asSUCCESS )
+-			{
+-				MakeFunctionCall(&tempCtx, funcs[0], 0, args, node, false, tempObj.stackOffset, 0, onHeap);
++				r = MakeFunctionCall(&tempCtx, funcs[0], 0, args, node, false, tempObj.stackOffset, 0, onHeap);
+
++			if( r >= 0 )
++			{
+ 				if (!(dt.GetTypeInfo()->flags & asOBJ_REF))
+ 				{
+ 					// The constructor doesn't return anything,
+@@ -13719,7 +13721,10 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
+ 				MergeExprBytecodeAndType(ctx, &tempCtx);
+ 			}
+ 			else
++			{
++				ctx->type.SetDummy();
+ 				error = true;
++			}
+ 		}
+ 	}
+ 	else
