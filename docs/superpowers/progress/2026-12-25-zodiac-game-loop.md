@@ -985,6 +985,8 @@ Three reviewers, 8773efe..6464e93, each with one part.
 
 The two important findings, the minor one and the nit about the engine are being fixed, together with two tests whose wall-clock limits fail on a busy machine ("concurrent random reads" in `test_pack_mount`, one in `test_watchdog`).
 
+CI run 53245228612 on 89c5d4a is green: 56 of 56 on Linux, 64 and 66 on Windows, geometric mean 0.7880, hello.exe 4,721,152 bytes, loop_demo.exe 4,725,760 bytes. The review of 6464e93..89c5d4a is under way.
+
 For the owner to decide: whether `zodiac build` should copy the licence texts into the release folder by itself.
 
 ## After the plan
