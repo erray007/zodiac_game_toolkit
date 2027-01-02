@@ -756,6 +756,11 @@ jobs:
           if (-not $bytes.Contains('zodiac-dictionary 1')) { throw "hello.exe does not hold the core's text 'zodiac-dictionary 1', so the scan below proves nothing" }
           if ($bytes.Contains('ZODIAC_TABLE_HASH_SEED')) { throw "hello.exe holds ZODIAC_TABLE_HASH_SEED, a test hook" }
           "hello.exe holds no test hook."
+          # toml++ reads project files in the kit's tools only, as THIRD_PARTY_LICENSES says: a game does not hold the start of its error messages.
+          $toml = 'Error while parsing'
+          if (-not [IO.File]::ReadAllText($zodiac, [Text.Encoding]::Latin1).Contains($toml)) { throw "zodiac.exe does not hold toml++'s text '$toml', so the scan of hello.exe proves nothing" }
+          if ($bytes.Contains($toml)) { throw "hello.exe holds toml++, which THIRD_PARTY_LICENSES says is not in the games" }
+          "hello.exe holds no toml++."
           # mimalloc (the allocator experiment's, ZODIAC_BENCH_ALLOCATOR) never ships: no kit executable or game holds its name.
           foreach ($file in @($hello, $zodiac, (Join-Path $root 'Zodiac\bin\zodiacw.exe'))) {
             if ([IO.File]::ReadAllText($file, [Text.Encoding]::Latin1).Contains('mimalloc')) { throw "$file holds the text 'mimalloc'" }

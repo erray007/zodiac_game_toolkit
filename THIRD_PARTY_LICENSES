@@ -4,7 +4,8 @@ The Zodiac kit contains or is built from the software below. The license texts a
 
 What is where:
 
-- AngelScript, toml++ and Monocypher are linked into zodiac.exe and into every game built with the kit.
+- toml++ is linked into zodiac.exe and zodiacw.exe, and not into the games.
+- AngelScript and Monocypher are linked into zodiac.exe and into every game built with the kit.
 - So are Zodiac's tables generated from the Unicode Character Database, Zodiac's Poly1305 after poly1305-donna, and on x86-64 HACL*'s AVX2 Poly1305.
 - SDL is linked into zodiac.exe and into every game that does not exclude the window ([core] exclude in zodiac.toml).
 - Zodiac's script array (array<T>) is derived from AngelScript's scriptarray add-on and is covered by the AngelScript license below.
@@ -33,14 +34,14 @@ The AngelScript in the kit is an altered version of AngelScript 2.39.0. Each cha
 - Changed its compiler so that a parameter that is a reference to a handle gets the handle that an object's opImplCast gives (cmake/patches/angelscript-handle-argument.patch).
 - Changed its compiler so that an array's list takes an object of a derived class whatever its base class has for copies (cmake/patches/angelscript-list-element.patch).
 - Changed its builder of classes so that a mixin class can bring the opAssign of the class that includes it (cmake/patches/angelscript-mixin-assignment.patch).
-- Changed its builder of classes, its compiler, its script engine, its script object, its bytecode format's type flags and its public header so that a script does not copy an object of a class that cannot be copied (cmake/patches/angelscript-not-copyable.patch).
+- Changed its builder of classes, its compiler, its script engine, its script object, its object type, its bytecode format's type flags and its public header so that a script does not copy an object of a class that cannot be copied (cmake/patches/angelscript-not-copyable.patch).
 - Changed its builder, its compiler, its reader of compiled scripts and its script object so that a copy constructor can take a handle (cmake/patches/angelscript-handle-constructor.patch).
 - Changed its compiler and its script object so that an opAssign can take a reference to a handle (cmake/patches/angelscript-handle-assignment.patch).
 - Changed its reader of compiled scripts so that the engine copies a script's objects as it does when the script is compiled from source (cmake/patches/angelscript-loaded-copies.patch).
-- Changed its script engine so that a cast by the application runs the cast operator of a script's class (cmake/patches/angelscript-script-cast.patch).
+- Changed its script engine and its public header so that a cast by the application runs the cast operator of a script's class (cmake/patches/angelscript-script-cast.patch).
 - Changed its script engine and its compiler so that such a cast operator can return a reference (cmake/patches/angelscript-cast-reference.patch).
 - Changed its parser and its builder so that a script function that takes any number of arguments is an error in place of a crash (cmake/patches/angelscript-variadic-script.patch).
-- Changed its builder and its loader so that a shared class with a deleted opAssign can be declared in several modules (cmake/patches/angelscript-shared-deleted.patch).
+- Changed its builder, its loader and its public header so that a shared class with a deleted opAssign can be declared in several modules (cmake/patches/angelscript-shared-deleted.patch).
 - Changed its compiler so that an assignment with an inherited opAssign also copies the members which its class does not have (cmake/patches/angelscript-inherited-assignment.patch).
 - Changed its calls of registered functions so that a copy which the engine makes itself calls an opAssign that is a method of another object on that object (cmake/patches/angelscript-auxiliary-copy.patch).
 - Changed its calls of registered functions so that a copy which makes an object calls a factory that is a method of another object on that object (cmake/patches/angelscript-method-factory.patch).

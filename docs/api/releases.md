@@ -52,7 +52,7 @@ Every game built with the kit has software by others inside its executable. Some
 So copy the file `THIRD_PARTY_LICENSES` from the kit's own folder into the release folder, next to `<game>.exe`, and ship it unchanged. `zodiac build` does not do this for you. A later build leaves the file there, unless you delete the release folder yourself.
 
 - The file holds the licence texts of the software that the kit puts into a game, and its first list says what is in every game.
-- Licences that ask for their text in every copy of the program are, for example, those of Monocypher, toml++ and the MinGW-w64 runtime, which are in every game.
+- Licences that ask for their text in every copy of the program are, for example, those of Monocypher and the MinGW-w64 runtime, which are in every game.
 - SDL is in every game that has the window. It brings code by others, such as yuv2rgb, whose licence asks for the same. A game that [leaves the window out](window.md#leaving-the-window-out) has no SDL in it, but still needs the file for the rest.
 - The file also names software that is only in the kit's tools, such as the linker. That does no harm in your game.
 - Zodiac's own licence, in the file `LICENSE`, does not ask you to ship its text or to name Zodiac in your game.
